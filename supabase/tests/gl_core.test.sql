@@ -312,7 +312,10 @@ END $$;
 -- S2: locking rules hold for direct SQL on gl_periods, not only through gl_lock_period.
 DO $$ BEGIN
   PERFORM pg_temp.expect_error($q$INSERT INTO gl_periods (entity_id, period_start, status, locked_at, locked_by) VALUES ('e0000000-0000-4000-8000-000000000001', '2027-06-01', 'locked', now(), ' ')$q$, 'created open');
-  PERFORM pg_temp.expect_error($q$UPDATE gl_periods SET status = 'locked', locked_at = now(), locked_by = 'x' WHERE entity_id = 'e0000000-0000-4000-8000-000000000001' AND period_start = '2026-11-01'$q$, 'has ended');
+  -- The month must not have ended yet, so use the CURRENT US Central month (gl_today()); a
+  -- hardcoded month (it was 2026-11-01) starts failing the day that month ends.
+  INSERT INTO gl_periods (entity_id, period_start) VALUES ('e0000000-0000-4000-8000-000000000001', date_trunc('month', gl_today())::date) ON CONFLICT DO NOTHING;
+  PERFORM pg_temp.expect_error(format($q$UPDATE gl_periods SET status = 'locked', locked_at = now(), locked_by = 'x' WHERE entity_id = 'e0000000-0000-4000-8000-000000000001' AND period_start = %L$q$, date_trunc('month', gl_today())::date), 'has ended');
   INSERT INTO gl_periods (entity_id, period_start) VALUES ('e0000000-0000-4000-8000-000000000001', '2026-07-01');
   PERFORM pg_temp.expect_error($q$UPDATE gl_periods SET status = 'locked', locked_at = now(), locked_by = '  ' WHERE entity_id = 'e0000000-0000-4000-8000-000000000001' AND period_start = '2026-07-01'$q$, 'locked_by is required');
   IF gl_today() <> (now() AT TIME ZONE 'America/Chicago')::date THEN

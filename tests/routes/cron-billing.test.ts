@@ -503,6 +503,12 @@ function postBilling() {
 
 beforeEach(() => {
   vi.clearAllMocks()
+  // OI-390: monthly-billing now refuses any period other than the current or previous
+  // America/New_York month (older only with allow_backfill=1, never a future one). postBilling()
+  // bills 2026-06, so pin "now" inside that month; describes that need another instant call
+  // their own setSystemTime. Date only: timers stay real.
+  vi.useFakeTimers({ toFake: ['Date'] })
+  vi.setSystemTime(new Date('2026-06-15T16:00:00Z'))
   state.leases = [AUTOPAY_LEASE]
   state.charges = []
   state.payments = []
@@ -2013,5 +2019,98 @@ describe('monthly-billing: ?dryRun=1 (Phase 7)', () => {
   it('rejects any dryRun value other than 0 or 1', async () => {
     expect((await dry('dryRun=true')).status).toBe(400)
     expect(upsertChargesSpy).not.toHaveBeenCalled()
+  })
+})
+
+// ---------------------------------------------------------------------------
+// OI-390: the billing period is bounded server-side. Anyone holding CRON_SECRET (or able to
+// dispatch monthly-billing-backup.yml) could otherwise post rent/CAM charges for any future
+// period onto every active lease, which autopay would then debit. The period must be the current
+// or previous America/New_York month; an older one needs allow_backfill=1 and is capped at 12
+// months back; a future one is always refused.
+// ---------------------------------------------------------------------------
+describe('monthly-billing: billing period bound (OI-390)', () => {
+  const bill = (q: string) => app.request(`/api/cron/monthly-billing?${q}`, { method: 'POST', headers: { Authorization: 'Bearer test' } }, env)
+  const nowIs = (iso: string) => vi.setSystemTime(new Date(iso))
+
+  it('bills the current ET month', async () => {
+    expect((await bill('year=2026&month=6')).status).toBe(200)
+  })
+
+  it('bills the previous ET month (catch-up after a missed run)', async () => {
+    expect((await bill('year=2026&month=5')).status).toBe(200)
+  })
+
+  it('bills the previous month across a year boundary', async () => {
+    nowIs('2027-01-10T16:00:00Z')
+    expect((await bill('year=2026&month=12')).status).toBe(200)
+  })
+
+  it.each([
+    ['next month', 'year=2026&month=7'],
+    ['next year', 'year=2027&month=6'],
+    ['far future', 'year=9999&month=1'],
+  ])('refuses a future period (%s) and writes nothing', async (_l, q) => {
+    const res = await bill(q)
+    expect(res.status).toBe(400)
+    expect(upsertChargesSpy).not.toHaveBeenCalled()
+    expect(mockStripe.paymentIntents.create).not.toHaveBeenCalled()
+  })
+
+  it('refuses a future period even with allow_backfill=1', async () => {
+    expect((await bill('year=2026&month=7&allow_backfill=1')).status).toBe(400)
+    expect(upsertChargesSpy).not.toHaveBeenCalled()
+  })
+
+  it('refuses a period older than the previous month without allow_backfill', async () => {
+    const res = await bill('year=2026&month=4')
+    expect(res.status).toBe(400)
+    expect(upsertChargesSpy).not.toHaveBeenCalled()
+  })
+
+  it('bills an older period with allow_backfill=1', async () => {
+    expect((await bill('year=2026&month=4&allow_backfill=1')).status).toBe(200)
+  })
+
+  it('caps backfill at 12 months back', async () => {
+    expect((await bill('year=2025&month=6&allow_backfill=1')).status).toBe(200)
+    expect((await bill('year=2025&month=5&allow_backfill=1')).status).toBe(400)
+    expect((await bill('year=1999&month=1&allow_backfill=1')).status).toBe(400)
+  })
+
+  it.each([
+    ['allow_backfill=true', 'year=2026&month=4&allow_backfill=true'],
+    ['allow_backfill=0', 'year=2026&month=4&allow_backfill=0'],
+  ])('only allow_backfill=1 opens a backfill (%s refused)', async (_l, q) => {
+    expect((await bill(q)).status).toBe(400)
+  })
+
+  it.each([
+    ['trailing junk on year', 'year=2026abc&month=6'],
+    ['trailing junk on month', 'year=2026&month=6x'],
+    ['decimal month', 'year=2026&month=6.5'],
+    ['negative year', 'year=-2026&month=6'],
+    ['month 0', 'year=2026&month=0'],
+    ['month 13', 'year=2026&month=13'],
+    ['empty year', 'year=&month=6'],
+  ])('rejects a malformed period (%s)', async (_l, q) => {
+    expect((await bill(q)).status).toBe(400)
+    expect(upsertChargesSpy).not.toHaveBeenCalled()
+  })
+
+  // The Worker runs in UTC. 03:00Z on Dec 1 is still Nov 30 in New York, so December is a
+  // FUTURE period at that instant and November is the current one.
+  it('uses the America/New_York month, not the UTC month', async () => {
+    nowIs('2026-12-01T03:00:00Z')
+    expect((await bill('year=2026&month=12')).status).toBe(400)
+    expect((await bill('year=2026&month=11')).status).toBe(200)
+  })
+
+  it('defaults an omitted year/month to the current ET month', async () => {
+    nowIs('2026-12-01T03:00:00Z')
+    const res = await app.request('/api/cron/monthly-billing', { method: 'POST', headers: { Authorization: 'Bearer test' } }, env)
+    expect(res.status).toBe(200)
+    const body = await res.json() as { year: number; month: number }
+    expect([body.year, body.month]).toEqual([2026, 11])
   })
 })

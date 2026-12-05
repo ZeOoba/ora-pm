@@ -271,7 +271,7 @@ The API CORS allowlist in `server/index.ts` names both hosts and `ora-pm.pages.d
 The Worker sends no email; digest endpoints return an `email` field for the caller to deliver. The primary triggers are scheduled tasks on the ORA laptop, outside this repo: monthly billing on days 1–3 of the month (`scripts/trigger-billing.ps1`), and the alerts plus delinquency check weekly on Mondays (`ping-crons.ps1`, which also delivers the digests). The comments in `wrangler.toml` and `server/routes/cron.ts` match this. The backups POST to the same endpoints and are safe to double-fire.
 
 > [!WARNING]
-> The daily delinquency backup is the only daily database traffic. Supabase pauses a free-plan project after 7 days without activity; a paused project makes every database-backed route fail, and the cron routes return HTTP 500 with Cloudflare `error code: 1016`. Restore the project from the Supabase dashboard. To catch up a missed month, run `monthly-billing-backup.yml` manually **with explicit `year` and `month` inputs**: a plain re-run bills the current month.
+> The daily delinquency backup is the only daily database traffic. Supabase pauses a free-plan project after 7 days without activity; a paused project makes every database-backed route fail, and the cron routes return HTTP 500 with Cloudflare `error code: 1016`. Restore the project from the Supabase dashboard. To catch up a missed month, run `monthly-billing-backup.yml` manually **with explicit `year` and `month` inputs**: a plain re-run bills the current month. The endpoint bills only the current or previous America/New_York month by default; for an older month (up to 12 back) also set the `allow_backfill` input to `1`. A future month is always refused (OI-390).
 
 ## Security and operational notes
 

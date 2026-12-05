@@ -31,8 +31,15 @@ beforeEach(() => {
 type UpdateCall = { patch: Record<string, unknown>; filters: Array<[method: string, col: string, val: unknown]> }
 type UpdateResult = { data: Array<{ id: string }> | null; error: { message: string } | null }
 
-function makeDb(script: UpdateResult[] = [{ data: [{ id: 'p1' }], error: null }]) {
+// OI-389: after a payment_intent.succeeded matches nothing, the handler asks whether ANY payments
+// row carries this PI id (or its client_request_id). `exists` scripts that lookup: by default a row
+// exists (a late/replayed event, the pre-OI-389 tests' situation); set a key false to model the
+// orphan case, or `error` to make the lookup itself fail.
+type ExistsScript = { byPi?: boolean; byCrid?: boolean; error?: { message: string } | null }
+
+function makeDb(script: UpdateResult[] = [{ data: [{ id: 'p1' }], error: null }], exists: ExistsScript = {}) {
   const calls: UpdateCall[] = []
+  const lookups: Array<[col: string, val: unknown]> = []
   const update = vi.fn().mockImplementation((patch: Record<string, unknown>) => {
     const call: UpdateCall = { patch, filters: [] }
     calls.push(call)
@@ -45,8 +52,20 @@ function makeDb(script: UpdateResult[] = [{ data: [{ id: 'p1' }], error: null }]
     }
     return builder
   })
-  const from = vi.fn().mockReturnValue({ update })
-  return { db: { from } as unknown as DB, calls, update }
+  const select = vi.fn().mockImplementation(() => {
+    let col = ''
+    const b = {
+      eq: vi.fn().mockImplementation((c: string, v: unknown) => { col = c; lookups.push([c, v]); return b }),
+      limit: vi.fn().mockImplementation(async () => {
+        if (exists.error) return { data: null, error: exists.error }
+        const hit = col === 'stripe_payment_intent_id' ? (exists.byPi ?? true) : (exists.byCrid ?? true)
+        return { data: hit ? [{ id: 'p_existing' }] : [], error: null }
+      }),
+    }
+    return b
+  })
+  const from = vi.fn().mockReturnValue({ update, select })
+  return { db: { from } as unknown as DB, calls, update, lookups }
 }
 
 const MATCHED: UpdateResult = { data: [{ id: 'p1' }], error: null }
@@ -297,6 +316,75 @@ describe('handleStripeEvent — DB error propagation', () => {
   })
 })
 
+// OI-389: a payment that SUCCEEDED at Stripe but has no payments row anywhere (the row was never
+// created, or its insert failed after confirm) used to be acknowledged with a 200, so the tenant
+// was debited while AR still showed the balance owed (late fee, second autopay debit). Now, for a
+// PaymentIntent this app created (metadata.lease_id), a succeeded event that matches nothing AND
+// finds no row by PI id or client_request_id throws -> webhook 500 -> Stripe retries, and the event
+// shows as failing in Stripe and in stripe_webhook_events. A zero match on a row that EXISTS (a
+// late or replayed event the transition table refuses) stays a quiet no-op, as before.
+describe('handleStripeEvent — succeeded with no payments row (OI-389)', () => {
+  const succeeded = (id: string, metadata: Record<string, string>) =>
+    ({ type: 'payment_intent.succeeded', data: { object: { id, metadata } } }) as unknown as Stripe.Event
+
+  it('throws when no row carries the PI id and the PI has no client_request_id', async () => {
+    const { db, lookups } = makeDb([NO_MATCH], { byPi: false })
+    await expect(handleStripeEvent(succeeded('pi_lost', { lease_id: 'l1', tenant_id: 't1' }), db, fakeStripe)).rejects.toThrow(/OI-389.*pi_lost/)
+    expect(lookups).toEqual([['stripe_payment_intent_id', 'pi_lost']])
+  })
+
+  it('throws when neither the PI id nor the client_request_id finds any row', async () => {
+    const { db, lookups } = makeDb([NO_MATCH, NO_MATCH], { byPi: false, byCrid: false })
+    await expect(handleStripeEvent(succeeded('pi_lost2', { lease_id: 'l1', client_request_id: 'crid-z' }), db, fakeStripe)).rejects.toThrow(/OI-389/)
+    expect(lookups).toEqual([['stripe_payment_intent_id', 'pi_lost2'], ['client_request_id', 'crid-z']])
+  })
+
+  it('stays a no-op when a row with the PI id exists in a status the transition refuses (late/replayed event)', async () => {
+    const { db } = makeDb([NO_MATCH], { byPi: true })
+    await expect(handleStripeEvent(succeeded('pi_late', { lease_id: 'l1' }), db, fakeStripe)).resolves.toBeUndefined()
+  })
+
+  it('stays a no-op when the reservation row exists by client_request_id (e.g. released as failed)', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    const { db } = makeDb([NO_MATCH, NO_MATCH], { byPi: false, byCrid: true })
+    await expect(handleStripeEvent(succeeded('pi_rel', { lease_id: 'l1', client_request_id: 'crid-r' }), db, fakeStripe)).resolves.toBeUndefined()
+    warn.mockRestore()
+  })
+
+  it('does not throw for a PaymentIntent this app did not create (no metadata.lease_id): warns instead', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    const { db, lookups } = makeDb([NO_MATCH], { byPi: false })
+    await expect(handleStripeEvent(succeeded('pi_foreign', {}), db, fakeStripe)).resolves.toBeUndefined()
+    expect(lookups).toEqual([])
+    expect(warn.mock.calls.flat().join(' ')).toMatch(/pi_foreign/)
+    warn.mockRestore()
+  })
+
+  it('throws (Stripe retries) when the existence lookup itself fails', async () => {
+    const { db } = makeDb([NO_MATCH], { error: { message: 'connection refused' } })
+    await expect(handleStripeEvent(succeeded('pi_x', { lease_id: 'l1' }), db, fakeStripe)).rejects.toThrow('DB read failed')
+  })
+
+  it.each([
+    ['payment_intent.payment_failed', { last_payment_error: { message: 'NSF' } }],
+    ['payment_intent.canceled', {}],
+    ['payment_intent.processing', {}],
+  ])('%s with no row anywhere does not throw (no money was collected)', async (type, extra) => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    const { db } = makeDb([NO_MATCH], { byPi: false })
+    const event = { type, data: { object: { id: 'pi_nf', metadata: { lease_id: 'l1' }, ...extra } } } as unknown as Stripe.Event
+    await expect(handleStripeEvent(event, db, fakeStripe)).resolves.toBeUndefined()
+    warn.mockRestore()
+  })
+
+  it('stateful: a succeeded event for an unknown app PI throws and writes nothing', async () => {
+    const other: PayRow = { id: 'p1', stripe_payment_intent_id: 'pi_other', client_request_id: null, stripe_status: 'processing' }
+    const db = statefulDb([other])
+    await expect(run(db, ev.succeeded('pi_unknown', { lease_id: 'l1' }))).rejects.toThrow(/OI-389/)
+    expect(other.stripe_status).toBe('processing')
+  })
+})
+
 describe('handleStripeEvent — expanded payment_intent object', () => {
   it('extracts .id when charge.payment_intent is an expanded object', async () => {
     const { db, calls } = makeDb([MATCHED])
@@ -368,6 +456,14 @@ describe('allowed-transition table', () => {
 type PayRow = { id: string; stripe_payment_intent_id: string | null; client_request_id?: string | null; stripe_status: string | null; notes?: string | null }
 function statefulDb(rows: PayRow[]) {
   const from = vi.fn().mockImplementation(() => ({
+    select: () => {
+      const preds: Array<(r: PayRow) => boolean> = []
+      const b = {
+        eq: (col: string, val: unknown) => { preds.push((r) => (r as Record<string, unknown>)[col] === val); return b },
+        limit: async (n: number) => ({ data: rows.filter((r) => preds.every((p) => p(r))).slice(0, n).map((r) => ({ id: r.id })), error: null }),
+      }
+      return b
+    },
     update: (patch: Record<string, unknown>) => {
       const preds: Array<(r: PayRow) => boolean> = []
       const b = {
