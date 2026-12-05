@@ -37,7 +37,8 @@ DO $$ BEGIN
     IF SQLERRM NOT LIKE '%period 2026-09-01 is locked%' THEN RAISE; END IF;
   END;
   BEGIN
-    PERFORM gl_lock_period('e0000000-0000-4000-8000-000000000001', '2027-03-01', 'attacker');
+    -- Far-future month: a near-future literal (it was 2027-03-01) stops being future and rots.
+    PERFORM gl_lock_period('e0000000-0000-4000-8000-000000000001', '2099-03-01', 'attacker');
     RAISE EXCEPTION 'F1: a shadowed date_trunc let a future month be locked';
   EXCEPTION WHEN check_violation THEN
     IF SQLERRM NOT LIKE '%has ended%' THEN RAISE; END IF;
