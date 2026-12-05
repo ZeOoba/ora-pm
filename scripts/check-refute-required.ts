@@ -63,6 +63,9 @@ export const FINANCIAL_SOURCE_PATHS: ReadonlySet<string> = new Set([
   // Lease abstraction Phase 7: groups the 0020 rows the cron bills from (NUMERIC coercion, superseded
   // rows kept so they fail closed) and the autopay variance guard that holds a surprise debit.
   'server/lib/billing-run.ts',
+  // OI-390: decides which month monthly-billing posts charges for (and autopay then debits): the
+  // current/previous America/New_York month, backfill bound, future periods refused.
+  'server/lib/billing-period.ts',
   // Lease abstraction Phase 4/7: builds the approve payload whose rent schedule, concessions and recurring
   // charges monthly billing then bills, and refuses a schedule the billing engine cannot bill.
   'server/lib/lease-approve.ts',

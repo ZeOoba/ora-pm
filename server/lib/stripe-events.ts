@@ -146,20 +146,53 @@ async function updatePaymentByIntent(
   if (matched && matched.length > 0) return
 
   const clientRequestId = pi.metadata?.client_request_id
-  if (!clientRequestId) return
+  if (clientRequestId) {
+    const { data: fallback, error: fallbackError } = await db.from('payments')
+      .update({ ...patch, stripe_payment_intent_id: pi.id })
+      .eq('client_request_id', clientRequestId)
+      .is('stripe_payment_intent_id', null)
+      .in('stripe_status', allowedFrom)
+      .select('id')
+    if (fallbackError) throw new Error(`DB update failed: ${fallbackError.message}`)
+    if (fallback && fallback.length > 0) return
+  }
 
-  const { data: fallback, error: fallbackError } = await db.from('payments')
-    .update({ ...patch, stripe_payment_intent_id: pi.id })
-    .eq('client_request_id', clientRequestId)
-    .is('stripe_payment_intent_id', null)
-    .in('stripe_status', allowedFrom)
-    .select('id')
-  if (fallbackError) throw new Error(`DB update failed: ${fallbackError.message}`)
-  if ((!fallback || fallback.length === 0) && !opts.quietOnNoMatch) {
+  // OI-389: money was collected and nothing recorded it. For a PaymentIntent this app created
+  // (every one carries metadata.lease_id: cron.ts autopay and the portal route both stamp it), a
+  // succeeded event that matched no row is only safe to acknowledge if a row EXISTS and the
+  // transition table refused it (a late or replayed event). With no row at all, throw: the webhook
+  // returns 500, Stripe retries for ~3 days, and the event stays visible as failing in Stripe and in
+  // stripe_webhook_events instead of being silently acknowledged while AR shows the balance owed.
+  // Both routes reserve the payments row BEFORE calling Stripe, so a normal flow never lands here.
+  // Only 'succeeded': a failed/canceled/processing event moved no money, and retrying it for days
+  // would add noise without protecting a tenant.
+  if (transition === 'succeeded') {
+    if (pi.metadata?.lease_id) {
+      if (!(await paymentRowExists(db, pi.id, clientRequestId))) {
+        throw new Error(`[OI-389] payment_intent.succeeded for ${pi.id} (lease ${pi.metadata.lease_id}) has no payments row by PI id${clientRequestId ? ` or client_request_id=${clientRequestId}` : ''}; refusing to acknowledge so Stripe retries`)
+      }
+    } else {
+      console.warn(`[ORA PM][OI-389] payment_intent.succeeded for ${pi.id} matched no payments row and carries no metadata.lease_id (not created by ORA PM?); acknowledged without a write`)
+      return
+    }
+  }
+
+  if (clientRequestId && !opts.quietOnNoMatch) {
     // Also the expected outcome of a late/replayed event against a row whose status no longer
     // permits this transition (ALLOWED_FROM) — not necessarily a missing row.
     console.warn(`[ORA PM][OI-233] ${eventType} for ${pi.id} matched no payments row by PI id or client_request_id=${clientRequestId} in an allowed-from status (${allowedFrom.join(',')})`)
   }
+}
+
+// OI-389: does ANY payments row (any status) carry this PI id or this client_request_id?
+async function paymentRowExists(db: Db, piId: string, clientRequestId: string | undefined): Promise<boolean> {
+  const byPi = await db.from('payments').select('id').eq('stripe_payment_intent_id', piId).limit(1)
+  if (byPi.error) throw new Error(`DB read failed: ${byPi.error.message}`)
+  if (byPi.data && byPi.data.length > 0) return true
+  if (!clientRequestId) return false
+  const byCrid = await db.from('payments').select('id').eq('client_request_id', clientRequestId).limit(1)
+  if (byCrid.error) throw new Error(`DB read failed: ${byCrid.error.message}`)
+  return !!byCrid.data && byCrid.data.length > 0
 }
 
 // Guarded UPDATE by PI id for the charge-level events (ACH return, dispute). No client_request_id

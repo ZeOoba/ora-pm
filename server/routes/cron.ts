@@ -12,6 +12,7 @@ import { cronAuthMiddleware } from '../middleware/auth'
 import { checkRateLimit } from '../lib/rate-limit'
 import { fetchChunked, fetchAllPages, POSTGREST_MAX_ROWS } from '../lib/postgrest-paging'
 import { MAX_PAYMENT_CENTS } from '../lib/schemas'
+import { resolveBillingPeriod } from '../lib/billing-period'
 
 
 type Env = {
@@ -165,18 +166,19 @@ cronRouter.use('/*', async (c, next) => {
 cronRouter.post('/monthly-billing', async (c) => {
   const db = getDb(c.env)
   const now = new Date()
-  const year  = parseInt(c.req.query('year')  ?? String(now.getFullYear()))
-  const month = parseInt(c.req.query('month') ?? String(now.getMonth() + 1))
+  const period = resolveBillingPeriod(now, c.req.query('year'), c.req.query('month'), c.req.query('allow_backfill'))
+  if ('error' in period) return c.json({ error: period.error }, 400)
+  const { year, month } = period
   const dryRunParam = c.req.query('dryRun')
   if (dryRunParam !== undefined && dryRunParam !== '0' && dryRunParam !== '1') {
     return c.json({ error: 'dryRun must be 0 or 1' }, 400)
   }
   const dryRun = dryRunParam === '1'
+  // Still the UTC date (unchanged by OI-390). The billing PERIOD is now resolved in America/New_York,
+  // so a call with NO year/month between 00:00Z and ~05:00Z on the 1st bills the ET month that is
+  // ending while today is already the next UTC day. Both callers always pass year/month
+  // (trigger-billing.ps1, monthly-billing-backup.yml), so this only reaches a hand-made call.
   const todayIso = now.toISOString().slice(0, 10)
-
-  if (isNaN(year) || isNaN(month) || month < 1 || month > 12) {
-    return c.json({ error: 'Invalid year or month' }, 400)
-  }
 
   // --- Step A: pending → active (migration 0034), as of the EARLIER of today and the billing month's first
   // day (REFUTE C8b). Activating a successor that starts mid-month expires the unit's prior lease, which then

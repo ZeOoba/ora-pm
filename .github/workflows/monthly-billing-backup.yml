@@ -34,7 +34,10 @@ name: Monthly billing (off-host backup trigger)
 # the project, then catch the month up with a
 # workflow_dispatch that sets year/month explicitly: a plain re-run of a
 # scheduled run has no inputs, so it bills the CURRENT America/New_York month,
-# which is the wrong one once the month has rolled over.
+# which is the wrong one once the month has rolled over. The endpoint bills only
+# the current or previous America/New_York month by default (OI-390); for an
+# older month (max 12 back) also set the allow_backfill input to 1. A future
+# month is always refused.
 #
 # Required repo secret: ORA_PM_CRON_SECRET (same value as the Cloudflare Pages
 # CRON_SECRET). Set it in GitHub -> Settings -> Secrets -> Actions. The
@@ -51,6 +54,12 @@ on:
       month:
         description: 'Billing month 1-12 (default: current, America/New_York)'
         required: false
+      allow_backfill:
+        description: 'Set to 1 to bill a month OLDER than the previous one (max 12 months back; OI-390). The current and previous month never need it.'
+        required: false
+        default: '0'
+        type: choice
+        options: ['0', '1']
 
 permissions:
   contents: read
@@ -66,6 +75,7 @@ jobs:
           BASE_URL: https://ora-pm.pages.dev
           IN_YEAR: ${{ github.event.inputs.year }}
           IN_MONTH: ${{ github.event.inputs.month }}
+          IN_BACKFILL: ${{ github.event.inputs.allow_backfill }}
         run: |
           set -uo pipefail
           if [ -z "${CRON_SECRET}" ]; then
@@ -74,12 +84,22 @@ jobs:
           fi
           YEAR="${IN_YEAR:-$(TZ=America/New_York date +%Y)}"
           MONTH="${IN_MONTH:-$(TZ=America/New_York date +%-m)}"
+          # OI-390: the endpoint bills only the current or previous America/New_York month unless
+          # allow_backfill=1 (older months, max 12 back); a future month is always refused.
+          # Digits only before anything is built from the inputs: a free-text input could otherwise
+          # smuggle `&allow_backfill=1` into the URL or a newline into the ::error:: echo below.
+          if ! [[ "$YEAR" =~ ^[0-9]{4}$ && "$MONTH" =~ ^[0-9]{1,2}$ ]]; then
+            echo "::error::invalid year/month input (digits only: year YYYY, month 1-12)"
+            exit 1
+          fi
+          BACKFILL_Q=""
+          if [ "${IN_BACKFILL:-0}" = "1" ]; then BACKFILL_Q="&allow_backfill=1"; fi
           MAX_INVOCATIONS=8
           remaining=1; prev=""; inv=0
           total_posted=0; total_skipped=0; total_charge_err=0; total_autopay_err=0
           while [ "$remaining" -gt 0 ] && [ "$inv" -lt "$MAX_INVOCATIONS" ]; do
             inv=$((inv+1))
-            url="${BASE_URL}/api/cron/monthly-billing?year=${YEAR}&month=${MONTH}"
+            url="${BASE_URL}/api/cron/monthly-billing?year=${YEAR}&month=${MONTH}${BACKFILL_Q}"
             resp=$(curl -sS --max-time 60 -X POST "$url" \
                      -H "Authorization: Bearer ${CRON_SECRET}" \
                      -H "Content-Type: application/json" \
@@ -90,6 +110,10 @@ jobs:
               2[0-9][0-9]) ;;
               *)
                 echo "::error::invocation $inv -> HTTP $code (body withheld: may contain database/Stripe errors and lease data; see the Pages Functions log)"
+                if [ "$code" = "400" ]; then
+                  # Fixed text, not the body: a 400 here is a refused period or malformed input (OI-390).
+                  echo "::error::HTTP 400 = request refused before any write: year/month malformed, a FUTURE month, or a month older than the previous one without the allow_backfill=1 input (max 12 months back). Requested ${YEAR}-${MONTH}, allow_backfill=${IN_BACKFILL:-0}."
+                fi
                 # Only a Cloudflare 1xxx code is lifted out of the body (it is not
                 # tenant or lease data); the rest stays withheld. Here-strings, not
                 # pipes, feed grep so pipefail cannot turn an early-exit match into a miss.
