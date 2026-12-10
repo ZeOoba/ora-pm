@@ -27,9 +27,14 @@ const PAYMENT_INTENT_RATE_LIMIT = { scope: 'payment-intent', maxCalls: 5, window
 stripeRouter.use('/*', tenantAuthMiddleware)
 
 // POST /api/stripe/customer — create Stripe customer + store on tenant record
+//
+// OI-077: the customer's email and name come from the tenant's OWN tenants row
+// (contact_email, name), never from the request body. Body `email`/`name` keys
+// are ignored (older portal builds still send them), so a tenant cannot
+// register an arbitrary email or name on their Stripe customer.
 stripeRouter.post('/customer', async (c) => {
   const userId = c.get('tenantUserId')
-  const { tenant_id, email, name } = await c.req.json()
+  const { tenant_id } = await c.req.json()
   if (!tenant_id) return c.json({ error: 'tenant_id required' }, 400)
 
   const stripe = getStripe(c.env.STRIPE_SECRET_KEY)
@@ -37,7 +42,7 @@ stripeRouter.post('/customer', async (c) => {
 
   // Resolve the AUTHENTICATED tenant and verify the request-body tenant_id
   // belongs to them (IDOR guard — OI-018)
-  const { data: tenant, error: tenantErr } = await db.from('tenants').select('id, stripe_customer_id').eq('auth_user_id', userId).single()
+  const { data: tenant, error: tenantErr } = await db.from('tenants').select('id, stripe_customer_id, name, contact_email').eq('auth_user_id', userId).single()
   if (tenantErr || !tenant) return c.json({ error: 'Tenant not found' }, 404)
   if (tenant.id !== tenant_id) return c.json({ error: 'Forbidden' }, 403)
   if (tenant?.stripe_customer_id) {
@@ -46,7 +51,11 @@ stripeRouter.post('/customer', async (c) => {
 
   let customer: Stripe.Customer
   try {
-    customer = await stripe.customers.create({ email, name, metadata: { tenant_id: tenant.id } })
+    customer = await stripe.customers.create({
+      email: tenant.contact_email ?? undefined,
+      name: tenant.name ?? undefined,
+      metadata: { tenant_id: tenant.id },
+    })
   } catch (err) {
     if (err instanceof Stripe.errors.StripeError) return c.json({ error: err.message }, 400)
     throw err
