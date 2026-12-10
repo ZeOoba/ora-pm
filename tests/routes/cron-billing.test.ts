@@ -1,6 +1,7 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import Stripe from 'stripe'
 import { createApp } from '../../server/index'
+import { MONTHLY_AUTO_TYPES } from '../../server/routes/cron'
 
 // ---------------------------------------------------------------------------
 // Mock server/lib/stripe — controllable stub (same pattern as stripe.test.ts)
@@ -112,6 +113,11 @@ const state = {
   activation: null as Record<string, unknown> | null,
   activationError: null as { code?: string; message: string } | null,
   priorChargesError: null as { code?: string; message: string } | null,
+  // Variance guard's read of EVERY open charge due in the period (what the debit draws on).
+  // true = the reservation behaves like 0031 (counts EVERY charge due in the period), i.e. the cron is
+  // deployed before migration 0038 is applied. Default false = 0038 (this period's monthly auto lines only).
+  legacyReservation: false,
+  beforeReserve: null as ((leaseId: string) => void) | null,
   baselinePriorMonth: true,
   syncError: null as { code?: string; message: string } | null,
 }
@@ -205,6 +211,8 @@ let rpcSeq = 0
 function cents(n: number): number { return Math.round(n * 100) }
 function reserveAutopayStandIn(args: { p_lease_id: string; p_period_start: string; p_period_end: string; p_payment_date: string; p_notes: string | null }) {
   const { p_lease_id: lease, p_period_start: start, p_period_end: end } = args
+  // A writer that commits between the variance guard's read and this RPC (REFUTE C6).
+  state.beforeReserve?.(lease)
   const existing = state.payments.find(p => p.lease_id === lease && p.autopay_period === start)
   if (existing) {
     return { outcome: 'existing', payment_id: existing.id ?? null, stripe_payment_intent_id: existing.stripe_payment_intent_id ?? null, stripe_status: existing.stripe_status ?? null, amount_cents: cents(existing.amount) }
@@ -214,7 +222,12 @@ function reserveAutopayStandIn(args: { p_lease_id: string; p_period_start: strin
     && !(p?.autopay_period != null && p.autopay_period !== start)
   const inFlight = (p: PaymentRow) => p.method === 'ach_stripe' && (p.stripe_status === 'pending' || p.stripe_status === 'processing')
   const mine = state.payments.filter(p => p.lease_id === lease)
-  const periodCharges = cents(state.charges.filter(c => c.lease_id === lease && (c.voided_at ?? null) === null && c.due_date >= start && c.due_date <= end).reduce((s, c) => s + c.amount, 0))
+  // 0031 c: a charge dated on or before a live balance forward's as_of is outside the period total.
+  const bfAsOf = state.balanceForwards.filter(b => b.lease_id === lease).map(b => b.as_of).sort().pop()
+  // 0038 c: only this period's monthly auto lines (MONTHLY_AUTO_TYPES) count; 0031 c counted every charge.
+  const periodCharges = cents(state.charges.filter(c => c.lease_id === lease && (c.voided_at ?? null) === null && c.due_date >= start && c.due_date <= end
+    && (state.legacyReservation || (c.source === 'auto' && MONTHLY_AUTO_TYPES.has(c.type as string) && c.period_start === start))
+    && (bfAsOf === undefined || c.charge_date === undefined || (c.charge_date as string) > bfAsOf)).reduce((s, c) => s + c.amount, 0))
   const periodPaid = cents(mine.filter(p => inPeriod(p.payment_date, p) && paymentCounts(p)).reduce((s, p) => s + p.amount, 0))
   const periodInFlight = cents(mine.filter(p => inPeriod(p.payment_date, p) && inFlight(p)).reduce((s, p) => s + p.amount, 0))
   const balance = cents(ledgerBalance(lease))
@@ -228,7 +241,7 @@ function reserveAutopayStandIn(args: { p_lease_id: string; p_period_start: strin
     autopay_period: start, client_request_id: `00000000-0000-4000-8000-${String(rpcSeq).padStart(12, '0')}`,
   }
   state.payments.push(row)
-  return { outcome: 'reserved', payment_id: row.id, client_request_id: row.client_request_id, amount_cents: amount }
+  return { outcome: 'reserved', payment_id: row.id, client_request_id: row.client_request_id, amount_cents: amount, period_charges_cents: periodCharges }
 }
 
 function installDbMock() {
@@ -356,7 +369,7 @@ function installDbMock() {
                           gteCol === 'due_date' && lteCol === 'due_date' &&
                           c.due_date >= gteVal && c.due_date <= lteVal
                         )
-                        .map(c => ({ lease_id: c.lease_id, amount: c.amount }))),
+                        .map(c => ({ lease_id: c.lease_id, amount: c.amount, type: c.type, source: c.source, period_start: c.period_start }))),
                       error: null,
                     }
                   }),
@@ -528,6 +541,8 @@ beforeEach(() => {
   state.activation = null
   state.activationError = null
   state.priorChargesError = null
+  state.legacyReservation = false
+  state.beforeReserve = null
   state.baselinePriorMonth = true
   state.syncError = null
   installDbMock()
@@ -601,7 +616,9 @@ describe('POST /api/cron/monthly-billing — balance forwards from QuickBooks (0
   it('never autopay-debits a month its balance forward covers (it cannot see QuickBooks payments for it)', async () => {
     state.leases = [AUTOPAY_LEASE]
     state.balanceForwards = [{ lease_id: 'lease_1', as_of: '2026-06-01' }]
-    state.charges = [{ lease_id: 'lease_1', idempotency_key: 'auto:lease_1:2026-06-01:rent', amount: 5000, due_date: '2026-06-01' }]
+    // A real auto rent row (source/type/period_start), as the billing run posts it — the variance guard
+    // reviews it as this period's monthly auto line.
+    state.charges = [{ lease_id: 'lease_1', idempotency_key: 'auto:lease_1:2026-06-01:rent', amount: 5000, due_date: '2026-06-01', type: 'rent', source: 'auto', period_start: '2026-06-01' }]
     const res = await postBilling()
     expect(res.status).toBe(200)
     expect(mockStripe.paymentIntents.create).not.toHaveBeenCalled()
@@ -1867,6 +1884,96 @@ describe('monthly-billing: autopay variance guard (Phase 7)', () => {
     expect(mockStripe.paymentIntents.create).not.toHaveBeenCalled()
     expect(body.remaining).toBe(1)
     expect(state.charges.some(c => c.idempotency_key === 'auto:lease_1:2026-06-01:rent')).toBe(true)
+  })
+})
+
+// Audit 2026-12-10 (ora-pm #1, HIGH): the variance guard compared only this period's monthly auto lines,
+// but reserve_autopay_payment() (0031) debited EVERY non-voided charge due in the period. Decision
+// (Gabriel, 2026-12-10): autopay takes rent only. 0038 narrows the reservation to the reviewed lines;
+// manual charges, CAM true-ups and late fees stay on the ledger. The cron releases any reservation that
+// counts more than the guard judged (0038 not yet applied, or any drift).
+describe('monthly-billing: autopay debits only the monthly lines the variance check reviewed', () => {
+  type Body = { remaining: number; autopayHeld: { lease_id: string; reason: string }[]; errorMessages: string[] }
+  const priorRent = () => state.charges.push({
+    lease_id: 'lease_1', idempotency_key: 'auto:lease_1:2026-05-01:rent', amount: 5000, due_date: '2026-05-05', period_start: '2026-05-01', type: 'rent', source: 'auto',
+  })
+  const paidMay = () => state.payments.push({ lease_id: 'lease_1', amount: 5000, method: 'check', payment_date: '2026-05-03' })
+  const extra = (key: string, amount: number, more: Record<string, unknown> = {}) => state.charges.push({
+    lease_id: 'lease_1', idempotency_key: key, amount, due_date: '2026-06-10', charge_date: '2026-06-02', period_start: '2026-06-02', type: 'other', source: 'manual', ...more,
+  })
+  const debitedOnce = (cents: number) => {
+    expect(mockStripe.paymentIntents.create).toHaveBeenCalledTimes(1)
+    expect(mockStripe.paymentIntents.create).toHaveBeenCalledWith(expect.objectContaining({ amount: cents }), expect.anything())
+  }
+  beforeEach(() => { state.baselinePriorMonth = false; priorRent(); paidMay() })
+
+  it('a mis-keyed $40,000 manual charge due this period is NOT debited: autopay takes the $5,000 rent only', async () => {
+    extra('manual:1', 40000)
+    const body = await (await postBilling()).json() as Body
+    expect(body.autopayHeld).toEqual([])
+    debitedOnce(500000)
+    expect(state.charges.some(c => c.idempotency_key === 'manual:1' && (c.voided_at ?? null) === null)).toBe(true) // stays on the ledger
+  })
+
+  it.each([
+    ['an approved CAM true-up (manual)', { type: 'cam_true_up' }],
+    ['an AUTO late fee for this period', { type: 'late_fee', source: 'auto', period_start: '2026-06-01' }],
+    ['a manual rent line', { type: 'rent' }],
+    ['an auto monthly line stamped for another period', { type: 'cam_estimate', source: 'auto', period_start: '2026-04-01' }],
+  ])('%s due this period is left for manual collection; the rent still debits', async (_label, more) => {
+    extra('x:1', 1800, more)
+    const body = await (await postBilling()).json() as Body
+    expect(body.autopayHeld).toEqual([])
+    debitedOnce(500000)
+  })
+
+  it('REFUTE C5: rent already paid + an extra due resolves in the pre-filter — no reservation call, no batch slot, nothing remaining', async () => {
+    extra('manual:1', 40000)
+    state.payments.push({ lease_id: 'lease_1', amount: 5000, method: 'check', payment_date: '2026-06-02' })
+    const body = await (await postBilling()).json() as Body & { skipped: number }
+    expect(mockRpc.mock.calls.filter(([fn]) => fn === 'reserve_autopay_payment')).toEqual([])
+    expect(mockStripe.paymentIntents.create).not.toHaveBeenCalled()
+    expect(body.remaining).toBe(0)
+  })
+
+  it('a charge posted between the variance check and the reservation is not debited', async () => {
+    state.beforeReserve = () => { extra('manual:race', 40000) }
+    const body = await (await postBilling()).json() as Body
+    expect(body.autopayHeld).toEqual([])
+    debitedOnce(500000)
+  })
+
+  it('code deployed before 0038: a reservation counting extras is released, never sent to Stripe, and the lease is held', async () => {
+    state.legacyReservation = true
+    extra('manual:1', 40000)
+    const body = await (await postBilling()).json() as Body
+    expect(mockStripe.paymentIntents.create).not.toHaveBeenCalled()
+    expect(body.autopayHeld).toEqual([{ lease_id: 'lease_1', reason: expect.stringMatching(/counted \$45000\.00 .* reviewed \$5000\.00 .*0038/) }])
+    const reserved = state.payments.filter(p => p.method === 'ach_stripe')
+    expect(reserved).toHaveLength(1)
+    expect(reserved[0]).toEqual(expect.objectContaining({ stripe_status: 'failed', autopay_period: null }))
+  })
+
+  it('code deployed before 0038, no extras due: the legacy reservation equals the reviewed total and debits normally', async () => {
+    state.legacyReservation = true
+    const body = await (await postBilling()).json() as Body
+    expect(body.autopayHeld).toEqual([])
+    debitedOnce(500000)
+  })
+
+  it('a reservation that reports no period total is released (fail closed)', async () => {
+    const origRpc = mockRpc.getMockImplementation()!
+    mockRpc.mockImplementation(async (fn: string, args: Parameters<typeof reserveAutopayStandIn>[0] & { p_dry_run?: boolean }) => {
+      const r = await origRpc(fn, args)
+      if (fn === 'reserve_autopay_payment' && r.data && (r.data as { outcome: string }).outcome === 'reserved') {
+        const { period_charges_cents: _drop, ...rest } = r.data as Record<string, unknown>
+        return { data: rest, error: null }
+      }
+      return r
+    })
+    const body = await (await postBilling()).json() as Body
+    expect(mockStripe.paymentIntents.create).not.toHaveBeenCalled()
+    expect(body.autopayHeld.map(h => h.lease_id)).toEqual(['lease_1'])
   })
 })
 
