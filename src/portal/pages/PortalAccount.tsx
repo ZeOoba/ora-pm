@@ -263,7 +263,7 @@ export function PortalAccount() {
             {enrollment && (
               <form onSubmit={submitVerification} className="space-y-3">
                 <img
-                  src={`data:image/svg+xml;utf-8,${enrollment.qrCode}`}
+                  src={enrollment.qrCode}
                   alt="Scan with your authenticator app"
                   width={180}
                   height={180}
