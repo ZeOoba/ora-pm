@@ -273,6 +273,30 @@ The Worker sends no email; digest endpoints return an `email` field for the call
 > [!WARNING]
 > The daily delinquency backup is the only daily database traffic. Supabase pauses a free-plan project after 7 days without activity; a paused project makes every database-backed route fail, and the cron routes return HTTP 500 with Cloudflare `error code: 1016`. Restore the project from the Supabase dashboard. To catch up a missed month, run `monthly-billing-backup.yml` manually **with explicit `year` and `month` inputs**: a plain re-run bills the current month. The endpoint bills only the current or previous America/New_York month by default; for an older month (up to 12 back) also set the `allow_backfill` input to `1`. A future month is always refused (OI-390).
 
+### Rotating CRON_SECRET
+
+`cronAuthMiddleware` (`server/middleware/auth.ts`) compares the `Authorization` header against exactly one value, `Bearer ${CRON_SECRET}`. It has no overlap window and no second accepted secret. A caller still holding the old value gets `401` from the moment the server flips until that caller is updated, so rotation is a coordinated cutover, not a rolling change.
+
+The value lives in four places, and all four must match:
+
+| # | Where | Read by | How to set |
+|---|---|---|---|
+| 1 | Cloudflare Pages secret `CRON_SECRET` on the `ora-pm` project (production) | the API (`cronAuthMiddleware`); presence checked by `scripts/check-deploy-env.mjs pages` | `npx wrangler pages secret put CRON_SECRET --project-name ora-pm` |
+| 2 | Environment variable `ORA_PM_CRON_SECRET` on the ORA laptop, for the account that runs the billing task | `scripts/trigger-billing.ps1` (default for `-Secret`) | set it at user scope; the scheduled task reads it at its next start |
+| 3 | Local `cron-secret.txt` next to `ping-crons.ps1` on the ORA laptop (outside this repo) | `ping-crons.ps1` (weekly alerts and delinquency check) | overwrite the file with the new value only (the script trims surrounding whitespace) |
+| 4 | GitHub Actions repo secret `ORA_PM_CRON_SECRET` | [`monthly-billing-backup.yml`](.github/workflows/monthly-billing-backup.yml) and [`delinquency-backup.yml`](.github/workflows/delinquency-backup.yml) | GitHub → Settings → Secrets and variables → Actions, or `gh secret set ORA_PM_CRON_SECRET -R ZeOoba/ora-pm` |
+
+Order:
+
+1. **Pick a window with no scheduled caller.** Avoid days 1–3 of the month (billing, including the 17:40 UTC backup on the 1st), Mondays (`ping-crons.ps1`) and 16:10 UTC daily (delinquency backup).
+2. **Generate the new value** (32+ random characters). Never commit it or paste it into an issue or PR.
+3. **Stage the server value:** `wrangler pages secret put CRON_SECRET`. Cloudflare Pages applies a changed secret only to the **next deployment**; the running deployment keeps accepting the old value. Any production deploy from here on (including an unrelated merge to `main`) flips the server, so finish the remaining steps in the same sitting.
+4. **Update the three consumers** (rows 2–4). They now hold the new value while the server still expects the old one; no scheduled caller runs inside the window, so nothing fails.
+5. **Flip the server** with a production redeploy of current `main`, either by re-running the latest CI deploy or with `npx wrangler pages deploy ./dist --project-name ora-pm` from a build of `main`. This is a production deploy and needs the owner's go-ahead.
+6. **Verify** with `POST /api/cron/critical-dates-alerts`, which is read-only (it never acks, so it records nothing). The new value must return anything other than `401`, and the old value must return `401`. Then run `delinquency-backup.yml` manually to confirm the GitHub secret.
+
+If a scheduled call does fire in the gap, it fails loudly (`401`) and posts nothing. Re-run it after step 6: the delinquency check and monthly billing are idempotent. A zero-downtime rotation would need the middleware to accept a second value (for example `CRON_SECRET_NEXT`) during the overlap; it does not today.
+
 ## Security and operational notes
 
 - **RLS does not protect API traffic.** The API uses the service-role key, which bypasses RLS. Tenant isolation on `/api/portal` and `/api/stripe` is the per-route pattern of resolving the caller's tenant by `auth_user_id` first. RLS is defense in depth for direct client access; the portal's insurance-certificate upload to Storage is the one live direct path.
