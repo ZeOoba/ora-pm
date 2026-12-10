@@ -476,6 +476,9 @@ cronRouter.post('/monthly-billing', async (c) => {
   const prior = priorPeriod(year, month)
   const autopayHeld: { lease_id: string; reason: string }[] = []
   let varianceLookupFailed = false
+  // Per lease: this period's monthly auto total (cents) the variance guard judged and passed. Audit
+  // 2026-12-10 (HIGH): the reservation must never debit against a larger period total than this.
+  const guardPeriodCents = new Map<string, number>()
   let eligibleLeases = autopayCandidates
   const varianceGuard = async () => {
     if (autopayCandidates.length === 0) return
@@ -520,6 +523,8 @@ cronRouter.post('/monthly-billing', async (c) => {
         noBaselineOk,
       })
       if (reason) autopayHeld.push({ lease_id: lease.id, reason })
+      // The period total this check judged: the ceiling for what the reservation may count (below).
+      else guardPeriodCents.set(lease.id, Math.round(current * 100))
       return reason === null
     })
     if (autopayHeld.length > 0) {
@@ -702,7 +707,7 @@ cronRouter.post('/monthly-billing', async (c) => {
     // were this period's rent.
     const [openChargesRes, periodPaymentsRes, arRes] = await Promise.all([
       fetchChunked(ids, BULK_QUERY_CHUNK_SIZE, (chunk) =>
-        db.from('charges').select('lease_id, amount').in('lease_id', chunk).is('voided_at', null).gte('due_date', periodStartStr).lte('due_date', periodEndStr),
+        db.from('charges').select('lease_id, amount, type, source, period_start').in('lease_id', chunk).is('voided_at', null).gte('due_date', periodStartStr).lte('due_date', periodEndStr),
         { maxRows: POSTGREST_MAX_ROWS }),
       // Period-paid: manual (check/wire/other) or succeeded ACH payments dated WITHIN this
       // period. Autopay is only authorized to collect THIS period's rent — it must never sweep
@@ -732,7 +737,12 @@ cronRouter.post('/monthly-billing', async (c) => {
       errorMessages.push(`autopay input lookup failed (${which}) for a batch of ${notYetCollected.length} leases, skipped: ${(openChargesRes.error ?? periodPaymentsRes.error ?? arRes.error)?.message}`)
     } else {
       const chargesByLease = new Map<string, number>()
-      for (const row of openChargesRes.data as { lease_id: string; amount: number }[]) {
+      for (const row of openChargesRes.data as { lease_id: string; amount: number; type: string; source: string; period_start: string }[]) {
+        // Same scope as reserve_autopay_payment() since 0038: only this period's monthly auto lines.
+        // An extra (manual charge, CAM true-up, late fee) is never autopaid, so it must not make a lease
+        // look like it needs a debit: such a lease would take a batch slot on every drain call, get
+        // nothing_due from the RPC, and starve the leases behind it (REFUTE 2026-12-10, C5).
+        if (!(row.source === 'auto' && MONTHLY_AUTO_TYPES.has(row.type) && row.period_start === periodStartStr)) continue
         chargesByLease.set(row.lease_id, (chargesByLease.get(row.lease_id) ?? 0) + row.amount)
       }
       // Audit 2026-11-12 #1: an in-period ach_stripe row still 'pending'/'processing' (typically a
@@ -822,6 +832,36 @@ cronRouter.post('/monthly-billing', async (c) => {
           continue
         }
         const paymentId = reservation.payment_id
+
+        // Audit 2026-12-10 (HIGH): the variance guard reviews only this period's monthly auto lines, and
+        // since 0038 the reservation counts only those same lines (manual charges, CAM true-ups and late
+        // fees stay on the ledger for manual collection). If the reservation counted MORE than the guard
+        // judged -- 0038 not yet applied and an extra charge is due, or any future drift between the two --
+        // or did not report its period total, release it exactly like the ceiling path below and hold the
+        // lease. Never debit an amount the variance check did not review.
+        const reviewedCents = guardPeriodCents.get(lease.id)
+        const reservedPeriodCents = reservation.period_charges_cents
+        if (reviewedCents === undefined || typeof reservedPeriodCents !== 'number' || !Number.isSafeInteger(reservedPeriodCents)
+            || reservedPeriodCents > reviewedCents) {
+          autopayErrors++
+          const seen = reviewedCents === undefined ? 'nothing' : `$${(reviewedCents / 100).toFixed(2)}`
+          const counted = typeof reservedPeriodCents === 'number' ? `$${(reservedPeriodCents / 100).toFixed(2)}` : 'an unknown amount'
+          const why = `reservation ${paymentId} counted ${counted} of period charges but the variance check reviewed ${seen} — charges outside the reviewed monthly lines; not debited (is migration 0038 applied?)`
+          autopayHeld.push({ lease_id: lease.id, reason: why })
+          const { data: released, error: releaseErr } = await db.from('payments')
+            .update({ stripe_status: 'failed', autopay_period: null, notes: `${notes} — not debited: period charges exceed what the variance check reviewed` })
+            .eq('id', paymentId)
+            .in('stripe_status', ['pending'])
+            .select('id')
+          if (releaseErr) {
+            errorMessages.push(`autopay lease ${lease.id}: ${why}; the reservation could not be released (${releaseErr.message}) and stays pending, blocking this period until reconciled`)
+          } else if (!released || released.length === 0) {
+            errorMessages.push(`autopay lease ${lease.id}: ${why}; the reservation was already resolved elsewhere and is left as is`)
+          } else {
+            errorMessages.push(`autopay lease ${lease.id}: ${why}`)
+          }
+          continue
+        }
 
         if (amountCents > MAX_PAYMENT_CENTS) {
           // Audit 2026-11-23 (autopay-no-absolute-ceiling): the portal refuses a single debit above
@@ -953,14 +993,18 @@ interface ActivationResult {
 }
 
 // The monthly auto lines the variance guard compares (late_fee is also source 'auto' but is not rent).
-const MONTHLY_AUTO_TYPES = new Set(['rent', 'cam_estimate', 'utility_water', 'utility_gas', 'utility_electric', 'utility_other', 'other'])
+// Since 0038 these are also the only lines autopay debits: reserve_autopay_payment() section (c) lists the
+// same types, pinned equal by tests/db/autopay-rent-only-0038.test.ts.
+export const MONTHLY_AUTO_TYPES = new Set(['rent', 'cam_estimate', 'utility_water', 'utility_gas', 'utility_electric', 'utility_other', 'other'])
 
-// Shape returned by reserve_autopay_payment() (supabase/migrations/0031_autopay_reservation.sql).
+// Shape returned by reserve_autopay_payment() (supabase/migrations/0031_autopay_reservation.sql; section (c)
+// narrowed by 0038_autopay_rent_only.sql, same shape).
 interface AutopayReservation {
   outcome: 'reserved' | 'existing' | 'nothing_due'
   payment_id?: string
   client_request_id?: string
   amount_cents?: number
+  period_charges_cents?: number
 }
 
 // Stripe error classes that mean the create was rejected WITHOUT a (charging) PaymentIntent;
