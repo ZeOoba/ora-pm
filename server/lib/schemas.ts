@@ -239,16 +239,34 @@ export const BudgetUpsertSchema = z.object({
 // real DB column but is never client-set — insurance.ts's GET always
 // overwrites it with a computed value from expiration_date, so it's
 // deliberately excluded here rather than trusting a client-supplied value.
-export const InsuranceInsertSchema = z.object({
+//
+// Bounds (OI-083 follow-up, post-merge REFUTE of #127): real calendar dates, and
+// expiration strictly after effective (the insurance_dates_valid CHECK in 0003),
+// so bad input is a 400 here instead of a 500 from Postgres; length caps on the
+// free-text fields; coverage in whole cents up to $1,000,000,000.
+// Coverage uses an exact round-trip check, not isWholeCents: that helper's
+// absolute 1e-6 tolerance on n*100 rejects about 8% of valid two-decimal
+// amounts above ~$160M (fine for the $50k monthly lease amounts it guards).
+const realDate = isoDate.refine(isRealDate, 'Not a real calendar date')
+const isTwoDecimals = (n: number) => Number(n.toFixed(2)) === n
+const InsuranceFields = z.object({
   tenant_id: z.string().uuid(),
   policy_type: z.enum(['general_liability', 'property', 'workers_comp', 'umbrella', 'other']),
-  carrier: z.string().nullish(),
-  policy_number: z.string().nullish(),
-  coverage_amount: positiveAmount.nullish(),
-  effective_date: isoDate,
-  expiration_date: isoDate,
+  carrier: z.string().max(200).nullish(),
+  policy_number: z.string().max(100).nullish(),
+  coverage_amount: positiveAmount.max(1_000_000_000).refine(isTwoDecimals, NOT_WHOLE_CENTS).nullish(),
+  effective_date: realDate,
+  expiration_date: realDate,
 }).strict()
-export const InsuranceUpdateSchema = InsuranceInsertSchema.partial()
+// Plain YYYY-MM-DD strings, so string order is date order.
+const expirationAfterEffective = (v: { effective_date: string; expiration_date: string }, ctx: z.RefinementCtx) => {
+  if (v.expiration_date <= v.effective_date) {
+    ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['expiration_date'], message: 'Must be after effective_date' })
+  }
+}
+export const InsuranceInsertSchema = InsuranceFields.superRefine(expirationAfterEffective)
+// A partial update can't check date order without the stored row; the DB CHECK still holds.
+export const InsuranceUpdateSchema = InsuranceFields.partial()
 
 // Tenant-portal COI submit (POST /api/portal/insurance, OI-083). Same field
 // rules as the admin insert, minus tenant_id (always resolved server-side from
@@ -256,9 +274,9 @@ export const InsuranceUpdateSchema = InsuranceInsertSchema.partial()
 // file the portal just uploaded. storage_path's ownership check (must sit in
 // the caller's own insurance-certs/<tenants.id>/ folder) needs the resolved
 // tenant id, so it lives in portal-insurance.ts, not here.
-export const PortalInsuranceInsertSchema = InsuranceInsertSchema.omit({ tenant_id: true }).extend({
+export const PortalInsuranceInsertSchema = InsuranceFields.omit({ tenant_id: true }).extend({
   storage_path: z.string().nullish(),
-}).strict()
+}).strict().superRefine(expirationAfterEffective)
 
 // Unit — PropertyDetail.tsx's "Add Unit" form is the sole write path (create
 // only; no admin-UI page currently issues PUT /units/:id).

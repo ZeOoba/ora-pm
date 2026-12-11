@@ -35,14 +35,13 @@
 --   charges, payments, lease_documents, lease_amendments, tenant_notices,
 --   insurance_certificates
 --
--- policies (Part 2) should be exactly these 10 rows (tablename, policyname):
+-- policies (Part 2) should be exactly these 9 rows (tablename, policyname):
 --   charges                | tenant_own_charges
 --   payments               | tenant_own_payments
 --   lease_documents        | tenant_own_documents
 --   lease_amendments       | tenant_own_amendments
 --   tenant_notices         | tenant_own_notices
 --   insurance_certificates | tenant_own_insurance_select
---   insurance_certificates | tenant_own_insurance_insert
 --   objects                | tenant_upload_insurance
 --   objects                | tenant_read_insurance
 --   objects                | tenant_read_lease_docs
