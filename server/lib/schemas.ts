@@ -250,6 +250,16 @@ export const InsuranceInsertSchema = z.object({
 }).strict()
 export const InsuranceUpdateSchema = InsuranceInsertSchema.partial()
 
+// Tenant-portal COI submit (POST /api/portal/insurance, OI-083). Same field
+// rules as the admin insert, minus tenant_id (always resolved server-side from
+// the authenticated user, never client-supplied), plus the storage key of the
+// file the portal just uploaded. storage_path's ownership check (must sit in
+// the caller's own insurance-certs/<tenants.id>/ folder) needs the resolved
+// tenant id, so it lives in portal-insurance.ts, not here.
+export const PortalInsuranceInsertSchema = InsuranceInsertSchema.omit({ tenant_id: true }).extend({
+  storage_path: z.string().nullish(),
+}).strict()
+
 // Unit — PropertyDetail.tsx's "Add Unit" form is the sole write path (create
 // only; no admin-UI page currently issues PUT /units/:id).
 export const UnitInsertSchema = z.object({
