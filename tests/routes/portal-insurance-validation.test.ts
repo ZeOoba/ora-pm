@@ -99,6 +99,14 @@ describe('POST /api/portal/insurance — body validation (OI-083)', () => {
     expect(res.status).toBe(201)
   })
 
+  // OI-083 nit: whatever the tenant's file is called, the key the portal uploads under is accepted.
+  it.each(['coi?.pdf', 'coi#1.pdf', '100%.pdf', '保险证书.pdf', '..', `${'x'.repeat(400)}.pdf`])(
+    'accepts the portal\'s safe upload key for a file named %j', async (name) => {
+      const { toSafeCoiFileName } = await import('../../server/lib/coi-file-name')
+      const res = await post({ ...BASE, storage_path: `${OWN_TENANT_ID}/${toSafeCoiFileName(name)}` })
+      expect(res.status).toBe(201)
+    })
+
   it('inserts a valid body with no file (storage_path null)', async () => {
     const res = await post({ ...BASE, storage_path: null })
     expect(res.status).toBe(201)
