@@ -149,10 +149,11 @@ export const portalApi = {
       body: JSON.stringify(body),
     }),
 
-  ensureStripeCustomer: (tenant_id: string, email?: string, name?: string) =>
+  // OI-077: email/name are read server-side from the tenant's own record; not sent.
+  ensureStripeCustomer: (tenant_id: string) =>
     stripeFetch<{ customer_id: string }>('/customer', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ tenant_id, email, name }),
+      body: JSON.stringify({ tenant_id }),
     }),
 }

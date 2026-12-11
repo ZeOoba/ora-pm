@@ -73,11 +73,7 @@ export function PortalPayNow() {
     const tenant = meData.tenant
 
     if (!tenant.stripe_customer_id) {
-      await portalApi.ensureStripeCustomer(
-        tenant.id,
-        tenant.contact_email ?? undefined,
-        tenant.name
-      )
+      await portalApi.ensureStripeCustomer(tenant.id)
     }
 
     const leaseId = selectedLeaseId
