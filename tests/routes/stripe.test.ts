@@ -331,6 +331,55 @@ describe('POST /api/stripe/customer', () => {
     expect(mockStripe.customers.create).toHaveBeenCalledOnce()
   })
 
+  // OI-077: email/name used to be taken from the request body and passed
+  // straight to stripe.customers.create, so a tenant could register an
+  // arbitrary email (receipts, Stripe-side identity) on their own customer.
+  // They now come from the tenant's own tenants row; body values are ignored.
+  it('1b. sources email and name from the tenants row, ignoring body-supplied values (OI-077)', async () => {
+    supabaseMocks.tenantSelectResult = {
+      data: { id: 'tenant-1', stripe_customer_id: null, name: 'Synthetic Tenant LLC', contact_email: 'ap@synthetic-tenant.example' },
+      error: null,
+    }
+    mockStripe.customers.create.mockResolvedValue({ id: 'cus_test123' })
+
+    const res = await post('/api/stripe/customer', {
+      tenant_id: 'tenant-1',
+      email: 'attacker@evil.example',
+      name: 'Not The Tenant',
+    })
+    expect(res.status).toBe(200)
+    expect(mockStripe.customers.create).toHaveBeenCalledOnce()
+    const params = mockStripe.customers.create.mock.calls[0][0] as { email?: string; name?: string; metadata: Record<string, string> }
+    expect(params.email).toBe('ap@synthetic-tenant.example')
+    expect(params.name).toBe('Synthetic Tenant LLC')
+    expect(params.metadata).toEqual({ tenant_id: 'tenant-1' })
+    expect(JSON.stringify(mockStripe.customers.create.mock.calls)).not.toMatch(/attacker@evil\.example|Not The Tenant/)
+
+    // The tenants mock ignores the column list, so pin it: dropping name/contact_email from the
+    // select would silently create customers with no email or name in production.
+    const tenantSelects = mockDb.from.mock.calls
+      .map((call, i) => ({ table: call[0], result: mockDb.from.mock.results[i]?.value as { select?: { mock: { calls: unknown[][] } } } }))
+      .filter((r) => r.table === 'tenants' && r.result?.select?.mock.calls.length)
+      .map((r) => String(r.result.select!.mock.calls[0][0]))
+    expect(tenantSelects.length).toBeGreaterThan(0)
+    expect(tenantSelects[0]).toMatch(/\bname\b/)
+    expect(tenantSelects[0]).toMatch(/\bcontact_email\b/)
+  })
+
+  it('1c. omits email (never a body fallback) when the tenants row has no contact_email (OI-077)', async () => {
+    supabaseMocks.tenantSelectResult = {
+      data: { id: 'tenant-1', stripe_customer_id: null, name: 'Synthetic Tenant LLC', contact_email: null },
+      error: null,
+    }
+    mockStripe.customers.create.mockResolvedValue({ id: 'cus_test123' })
+
+    const res = await post('/api/stripe/customer', { tenant_id: 'tenant-1', email: 'attacker@evil.example' })
+    expect(res.status).toBe(200)
+    const params = mockStripe.customers.create.mock.calls[0][0] as { email?: string; name?: string }
+    expect(params.email).toBeUndefined()
+    expect(params.name).toBe('Synthetic Tenant LLC')
+  })
+
   it('2. returns 400 when tenant_id is missing', async () => {
     const res = await post('/api/stripe/customer', { email: 'x@example.com' })
     expect(res.status).toBe(400)
