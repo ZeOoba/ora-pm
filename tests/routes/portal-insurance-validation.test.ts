@@ -144,6 +144,7 @@ describe('POST /api/portal/insurance — body validation (OI-083)', () => {
     ['an over-long carrier', { carrier: 'x'.repeat(201) }],
     ['an over-long policy_number', { policy_number: 'x'.repeat(101) }],
     ['an absurd coverage_amount', { coverage_amount: 1e308 }],
+    ['a coverage_amount one cent over the cap', { coverage_amount: 1_000_000_000.01 }],
     ['a sub-cent coverage_amount', { coverage_amount: 1000000.001 }],
   ])('rejects %s with 400 and never inserts', async (_label, patch) => {
     const res = await post({ ...BASE, ...patch })
@@ -155,10 +156,25 @@ describe('POST /api/portal/insurance — body validation (OI-083)', () => {
 
   it('accepts the field limits exactly', async () => {
     const res = await post({
-      ...BASE, carrier: 'x'.repeat(200), policy_number: 'x'.repeat(100), coverage_amount: 9_999_999_999.99,
+      ...BASE, carrier: 'x'.repeat(200), policy_number: 'x'.repeat(100), coverage_amount: 1_000_000_000,
       effective_date: '2028-02-28', expiration_date: '2028-02-29',
     })
     expect(res.status).toBe(201)
+  })
+
+  // REFUTE of 07f098a (C1): every two-decimal amount up to the cap must pass the whole-cents check.
+  it('accepts whole-cent coverage amounts across the whole allowed range', async () => {
+    const { PortalInsuranceInsertSchema } = await import('../../server/lib/schemas')
+    const rejected: number[] = []
+    let seed = 0x2f6b1d3 // deterministic LCG, so a failure reproduces
+    const next = () => (seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0)
+    const fixed = [1, 99, 100, 16_445_085_467, 33_752_168_515, 99_999_999_999, 100_000_000_000]
+    for (let i = 0; i < 20_000 + fixed.length; i++) {
+      const cents = i < fixed.length ? fixed[i] : ((next() * 2 ** 32 + next()) % 100_000_000_000) + 1 // 1 cent .. $1,000,000,000.00
+      const coverage_amount = Number((cents / 100).toFixed(2))
+      if (!PortalInsuranceInsertSchema.safeParse({ ...BASE, coverage_amount }).success) rejected.push(coverage_amount)
+    }
+    expect(rejected).toEqual([])
   })
 
   it('rejects a storage_path under another tenant\'s folder with 400', async () => {

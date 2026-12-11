@@ -143,6 +143,18 @@ describe(`${FILE}: no direct tenant writes to insurance_certificates`, () => {
     expect(r.rows[0].n).toBe(1)
   })
 
+  it('leaves anon/authenticated with SELECT and REFERENCES only (no TRIGGER, no MAINTAIN, no PUBLIC grant)', async () => {
+    const r = await db.query<{ acl: string[] }>(`SELECT relacl::text[] AS acl FROM pg_class WHERE relname = 'insurance_certificates'`)
+    const acl = r.rows[0].acl
+    for (const role of ['anon', 'authenticated']) {
+      const entry = acl.find((a) => a.startsWith(`${role}=`))
+      expect(entry, `${role} acl`).toBeDefined()
+      const privs = entry!.slice(role.length + 1).split('/')[0]
+      expect(privs.split('').sort().join('')).toBe('rx')
+    }
+    expect(acl.some((a) => a.startsWith('='))).toBe(false)
+  })
+
   it('is re-runnable', async () => {
     await db.exec(readFileSync(join(DIR, FILE), 'utf8'))
     const r = await asTenant(FOREIGN_INSERT)

@@ -21,11 +21,23 @@
 -- POST-CHECK: the same query returns only tenant_own_insurance_select, and
 --   SELECT grantee, privilege_type FROM information_schema.role_table_grants
 --   WHERE table_name = 'insurance_certificates' AND grantee IN ('anon', 'authenticated');
---     -- returns SELECT, REFERENCES and TRIGGER only
+--     -- returns SELECT and REFERENCES only (information_schema does not show MAINTAIN; on 17+ confirm
+--     -- with SELECT relacl FROM pg_class WHERE relname = 'insurance_certificates' -- anon/authenticated = r and x only)
+--   and no row for grantee 'PUBLIC'.
 -- Re-runnable (DROP POLICY IF EXISTS; REVOKE of an absent privilege is a no-op).
 -- Rollback: re-create the policy from 0004 and GRANT INSERT, UPDATE, DELETE, TRUNCATE back -- which
 -- reopens the bypass, so only alongside a fix that moves the path check into the policy.
 
 DROP POLICY IF EXISTS "tenant_own_insurance_insert" ON insurance_certificates;
 
-REVOKE INSERT, UPDATE, DELETE, TRUNCATE ON insurance_certificates FROM anon, authenticated;
+REVOKE INSERT, UPDATE, DELETE, TRUNCATE, TRIGGER ON insurance_certificates FROM anon, authenticated;
+
+-- Postgres 17 added MAINTAIN (VACUUM, ANALYZE, REINDEX, CLUSTER, LOCK TABLE) and Supabase's default GRANT ALL
+-- includes it. Not reachable over PostgREST, but no client role needs it. Syntax error before 17, hence the
+-- guard (same pattern as 0023).
+DO $$
+BEGIN
+  IF pg_catalog.current_setting('server_version_num')::int >= 170000 THEN
+    EXECUTE 'REVOKE MAINTAIN ON insurance_certificates FROM anon, authenticated';
+  END IF;
+END $$;

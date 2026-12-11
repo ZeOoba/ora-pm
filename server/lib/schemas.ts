@@ -243,14 +243,18 @@ export const BudgetUpsertSchema = z.object({
 // Bounds (OI-083 follow-up, post-merge REFUTE of #127): real calendar dates, and
 // expiration strictly after effective (the insurance_dates_valid CHECK in 0003),
 // so bad input is a 400 here instead of a 500 from Postgres; length caps on the
-// free-text fields; coverage in whole cents up to $9,999,999,999.99.
+// free-text fields; coverage in whole cents up to $1,000,000,000.
+// Coverage uses an exact round-trip check, not isWholeCents: that helper's
+// absolute 1e-6 tolerance on n*100 rejects about 8% of valid two-decimal
+// amounts above ~$160M (fine for the $50k monthly lease amounts it guards).
 const realDate = isoDate.refine(isRealDate, 'Not a real calendar date')
+const isTwoDecimals = (n: number) => Number(n.toFixed(2)) === n
 const InsuranceFields = z.object({
   tenant_id: z.string().uuid(),
   policy_type: z.enum(['general_liability', 'property', 'workers_comp', 'umbrella', 'other']),
   carrier: z.string().max(200).nullish(),
   policy_number: z.string().max(100).nullish(),
-  coverage_amount: positiveAmount.max(9_999_999_999.99).refine(isWholeCents, NOT_WHOLE_CENTS).nullish(),
+  coverage_amount: positiveAmount.max(1_000_000_000).refine(isTwoDecimals, NOT_WHOLE_CENTS).nullish(),
   effective_date: realDate,
   expiration_date: realDate,
 }).strict()
