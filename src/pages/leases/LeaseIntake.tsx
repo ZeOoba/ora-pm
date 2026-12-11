@@ -1,6 +1,6 @@
 import { useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
-import { api } from '../../lib/api'
+import { api, signalMfa } from '../../lib/api'
 import { supabase } from '../../lib/supabase'
 import { PageHeader } from '../../components/PageHeader'
 import { Field } from '../../components/form/Field'
@@ -67,7 +67,7 @@ export function LeaseIntake() {
         }),
       })
       const json = await res.json() as Record<string, unknown> & { error?: string }
-      if (!res.ok) throw new Error(json.error ?? 'Extraction failed')
+      if (!res.ok) { signalMfa(res.status, json); throw new Error(json.error ?? 'Extraction failed') }
       if (mode === 'abstract') {
         setAbstract({ result: json as unknown as AbstractResponse, filename: file.name, pdfBase64 })
         setStage('abstract')

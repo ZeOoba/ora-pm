@@ -7,6 +7,9 @@ type AdminEnv = {
   SUPABASE_URL: string
   SUPABASE_SERVICE_ROLE_KEY: string
   ADMIN_EMAILS?: string // comma-separated exact-match allowlist; never a domain-suffix check
+  // 'true' = every admin must present an aal2 (TOTP-verified) session. Unset/anything else = only admins
+  // with a verified TOTP factor must (rollout: each admin enrolls first, then this is turned on).
+  ADMIN_MFA_REQUIRED?: string
 }
 
 declare module 'hono' {
@@ -88,6 +91,23 @@ export async function adminAuthMiddleware(
     return c.json({ error: 'Forbidden: tenant accounts cannot access admin routes' }, 403)
   }
 
+  // Audit 2026-12-10 ora-pm #2 (HIGH): one email OTP was full admin access, including changing tenant
+  // ACH autopay and the books. An admin with a verified TOTP factor must present an aal2 session; with
+  // ADMIN_MFA_REQUIRED='true', every admin must. The token was validated by getUser() above, so its
+  // aal claim is GoTrue's own (aal2 is issued only after mfa.verify). The factor list comes from that
+  // same getUser() response, so this adds no round trip. Fails CLOSED: an unreadable claim is aal1.
+  // Bootstrapping gap until enforcement is on: someone holding only an UNENROLLED admin's email OTP
+  // could enroll their own authenticator; enroll every admin, then set ADMIN_MFA_REQUIRED=true.
+  const enrolled = hasVerifiedFactor(user)
+  if (readAal(jwt) !== 'aal2') {
+    if (enrolled) {
+      return c.json({ error: 'Multi-factor authentication required: complete the authenticator step', code: 'mfa_challenge_required' }, 403)
+    }
+    if (mfaRequiredForAll(c.env.ADMIN_MFA_REQUIRED)) {
+      return c.json({ error: 'Multi-factor authentication is required for admin access: enroll an authenticator app', code: 'mfa_enrollment_required' }, 403)
+    }
+  }
+
   c.set('adminUserId', user.id)
   c.set('adminEmail', user.email)
 
@@ -108,6 +128,34 @@ export async function adminAuthMiddleware(
   c.set('adminEntityScope', lookup.entityScope)
   c.set('adminRoleSource', lookup.source)
   await next()
+}
+
+// The token's `aal` claim, or null when the payload cannot be decoded. Callers treat anything but
+// 'aal2' as aal1. The signature is not checked here: getUser(jwt) has already validated the token.
+export function readAal(jwt: string): string | null {
+  try {
+    const part = jwt.split('.')[1]
+    if (!part) return null
+    const b64 = part.replace(/-/g, '+').replace(/_/g, '/').padEnd(Math.ceil(part.length / 4) * 4, '=')
+    const claims: unknown = JSON.parse(atob(b64))
+    const aal = claims && typeof claims === 'object' ? (claims as { aal?: unknown }).aal : undefined
+    return typeof aal === 'string' ? aal : null
+  } catch {
+    return null
+  }
+}
+
+// ADMIN_MFA_REQUIRED: unset, empty, 'false', '0', 'off' or 'no' (any case, trimmed) = off; ANY other value
+// = on. Fails closed on a typo ('TRUE', 'true ', 'ture'): a value someone set means they meant to enforce,
+// and a silent off would leave every unenrolled admin on the email OTP alone (REFUTE 2026-12-10).
+export function mfaRequiredForAll(value: string | undefined): boolean {
+  const v = (value ?? '').trim().toLowerCase()
+  return !(v === '' || v === 'false' || v === '0' || v === 'off' || v === 'no')
+}
+
+function hasVerifiedFactor(user: { factors?: unknown }): boolean {
+  return Array.isArray(user.factors) && user.factors.some((f) =>
+    !!f && typeof f === 'object' && (f as { status?: unknown }).status === 'verified')
 }
 
 // Upper bound on the admin_users role lookup. It runs on every admin-gated request but decides

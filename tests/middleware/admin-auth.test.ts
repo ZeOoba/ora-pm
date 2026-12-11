@@ -762,3 +762,85 @@ describe('adminAuthMiddleware — admin_users role lookup (T12, recorded not enf
     })
   })
 })
+
+// Audit 2026-12-10 ora-pm #2 (HIGH): one email OTP was full admin, including changing tenant ACH debits.
+// Rule: an admin with a verified TOTP factor must present an aal2 session; with ADMIN_MFA_REQUIRED='true'
+// every admin must (unenrolled ones are told to enroll). Fails closed on an unreadable aal claim.
+describe('adminAuthMiddleware — MFA / AAL2 (audit 2026-12-10 #2)', () => {
+  const b64 = (o: unknown) => Buffer.from(JSON.stringify(o)).toString('base64url')
+  const jwt = (claims: Record<string, unknown>) => `${b64({ alg: 'HS256', typ: 'JWT' })}.${b64(claims)}.sig`
+  const VERIFIED = [{ id: 'f1', factor_type: 'totp', status: 'verified' }]
+  const UNVERIFIED = [{ id: 'f2', factor_type: 'totp', status: 'unverified' }]
+  const admin = (factors?: unknown[]) => mockGetUser.mockResolvedValue({
+    data: { user: { id: 'u-admin', email: 'admin@example.test', email_confirmed_at: CONFIRMED, ...(factors ? { factors } : {}) } }, error: null,
+  })
+  const call = (token: string, extraEnv: Record<string, string> = {}) =>
+    makeApp().request('/ping', { headers: { Authorization: `Bearer ${token}` } }, { ...env, ...extraEnv })
+
+  it('enrolled admin with an aal1 session (email OTP only) is refused 403 with code mfa_challenge_required', async () => {
+    admin(VERIFIED)
+    const res = await call(jwt({ aal: 'aal1' }))
+    expect(res.status).toBe(403)
+    expect(await res.json()).toMatchObject({ code: 'mfa_challenge_required' })
+  })
+
+  it('enrolled admin with an aal2 session passes', async () => {
+    admin(VERIFIED)
+    expect((await call(jwt({ aal: 'aal2' }))).status).toBe(200)
+  })
+
+  it('enrolled admin with a token whose aal claim cannot be read is refused (fail closed)', async () => {
+    admin(VERIFIED)
+    expect((await call('not-a-jwt')).status).toBe(403)
+    expect((await call(jwt({}))).status).toBe(403)
+    expect((await call('x.%%%.y')).status).toBe(403)
+  })
+
+  it('unenrolled admin passes while ADMIN_MFA_REQUIRED is unset (rollout: enroll first)', async () => {
+    admin()
+    expect((await call(jwt({ aal: 'aal1' }))).status).toBe(200)
+    admin(UNVERIFIED)
+    expect((await call(jwt({ aal: 'aal1' }))).status).toBe(200)
+  })
+
+  it('with ADMIN_MFA_REQUIRED=true an unenrolled admin is refused with code mfa_enrollment_required', async () => {
+    admin(UNVERIFIED)
+    const res = await call(jwt({ aal: 'aal1' }), { ADMIN_MFA_REQUIRED: 'true' })
+    expect(res.status).toBe(403)
+    expect(await res.json()).toMatchObject({ code: 'mfa_enrollment_required' })
+  })
+
+  it('with ADMIN_MFA_REQUIRED=true an ENROLLED admin at aal1 gets mfa_challenge_required, not enrollment', async () => {
+    admin(VERIFIED)
+    const res = await call(jwt({ aal: 'aal1' }), { ADMIN_MFA_REQUIRED: 'true' })
+    expect(res.status).toBe(403)
+    expect(await res.json()).toMatchObject({ code: 'mfa_challenge_required' })
+  })
+
+  it.each(['TRUE', ' true ', '1', 'yes', 'ture'])('ADMIN_MFA_REQUIRED=%j counts as ON (fails closed on any set value)', async (v) => {
+    admin()
+    expect((await call(jwt({ aal: 'aal1' }), { ADMIN_MFA_REQUIRED: v })).status).toBe(403)
+  })
+
+  it.each(['', 'false', 'FALSE', ' 0 ', 'off', 'no'])('ADMIN_MFA_REQUIRED=%j counts as off', async (v) => {
+    admin()
+    expect((await call(jwt({ aal: 'aal1' }), { ADMIN_MFA_REQUIRED: v })).status).toBe(200)
+  })
+
+  it('with ADMIN_MFA_REQUIRED=true an enrolled admin at aal2 passes', async () => {
+    admin(VERIFIED)
+    expect((await call(jwt({ aal: 'aal2' }), { ADMIN_MFA_REQUIRED: 'true' })).status).toBe(200)
+  })
+
+  it('an aal2 claim without a verified factor is still accepted only through the claim (Supabase issues aal2 only after a verify)', async () => {
+    admin()
+    expect((await call(jwt({ aal: 'aal2' }), { ADMIN_MFA_REQUIRED: 'true' })).status).toBe(200)
+  })
+
+  it('the AAL check runs after the allowlist and tenant checks (a non-admin still gets the allowlist 403)', async () => {
+    mockGetUser.mockResolvedValue({ data: { user: { id: 'u2', email: 'someone@else.test', email_confirmed_at: CONFIRMED, factors: VERIFIED } }, error: null })
+    const res = await call(jwt({ aal: 'aal1' }))
+    expect(res.status).toBe(403)
+    expect(((await res.json()) as { error: string }).error).toMatch(/allowlisted/)
+  })
+})

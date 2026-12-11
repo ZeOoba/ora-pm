@@ -25,7 +25,10 @@ describe('PortalAccount MFA enrollment modal (OI-045)', () => {
     // QR code rendered from the SVG data URI (totp.qr_code is raw SVG markup, not
     // itself a data URI -- per @supabase/auth-js's AuthMFAEnrollTOTPResponse doc,
     // the caller must prepend the data:image/svg+xml;utf-8, prefix).
-    expect(source).toMatch(/data:image\/svg\+xml;utf-8,\$\{enrollment\.qrCode\}/)
+    // @supabase/auth-js (2.107.0) already returns qr_code as a full data:image/svg+xml URI; adding the
+    // prefix again broke the image (REFUTE 2026-12-10). Render it as returned, never re-prefixed.
+    expect(source).toMatch(/src=\{enrollment\.qrCode\}/)
+    expect(source).not.toMatch(/data:image\/svg\+xml;utf-8,\$\{enrollment\.qrCode\}/)
     // manual-entry fallback secret is rendered somewhere in the enrollment step
     expect(source).toMatch(/\{enrollment\.secret\}/)
   })
