@@ -17,11 +17,24 @@ n=$(( $(cat "${counter}") + 1 )); echo "$n" > "${counter}"
 outs=(${outputs.map((o) => `'${o}'`).join(' ')}); codes=(${codes.join(' ')})
 echo "\${outs[$((n-1))]}"; exit "\${codes[$((n-1))]}"
 `, { mode: 0o755 })
-  const run = () => spawnSync('bash', [SCRIPT, cmd], { env: { ...process.env, RETRY_DELAY: '0' }, encoding: 'utf8' })
+  // SPAWN_TIMEOUT_MS: a script that really hangs ends with status null (and fails the test) instead of
+  // stalling the run.
+  const run = () => spawnSync('bash', [SCRIPT, cmd], {
+    env: { ...process.env, RETRY_DELAY: '0' }, encoding: 'utf8', timeout: SPAWN_TIMEOUT_MS, killSignal: 'SIGKILL',
+  })
   return { run, calls: () => Number(readFileSync(counter, 'utf8')) }
 }
 
-describe('scripts/retry-transient.sh', () => {
+// Each case starts real processes: bash for the script, bash for the fake command, plus tee, grep,
+// mktemp and rm per attempt (about 15 for the 3-attempt case). That takes under 1s alone, but on
+// Windows/Git Bash under full-suite parallel load it measured 5.5-14.2s per case, past Vitest's
+// default 5s, so these cases flaked while every assertion held. Under an artificial 24-busy-loop load
+// on 16 cores, single cases measured up to 48.5s (2026-12-11), so the budget sits well above that.
+// Wall-clock only: a real hang still fails, at SPAWN_TIMEOUT_MS.
+const SPAWN_TIMEOUT_MS = 120_000
+const CASE_TIMEOUT_MS = 180_000
+
+describe('scripts/retry-transient.sh', { timeout: CASE_TIMEOUT_MS }, () => {
   it('passes a success straight through', () => {
     const f = fake(['ok'], [0])
     const r = f.run()
