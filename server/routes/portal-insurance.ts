@@ -4,6 +4,7 @@ import { tenantAuthMiddleware } from '../middleware/tenant-auth'
 import type { Env } from '../index'
 import { dbError } from '../lib/api-error'
 import { PortalInsuranceInsertSchema } from '../lib/schemas'
+import { isSafeCoiFileName } from '../lib/coi-file-name'
 
 export const portalInsuranceRouter = new Hono<{ Bindings: Env }>()
 portalInsuranceRouter.use('/*', tenantAuthMiddleware)
@@ -13,17 +14,12 @@ portalInsuranceRouter.use('/*', tenantAuthMiddleware)
 // supabase/migrations/0008_storage_rls.sql keys the first folder on tenants.id).
 // A storage_path is accepted only in exactly that shape for the CALLER's own
 // tenant id: one folder, one file-name segment, no traversal, no leading slash,
-// no bucket or URL prefix. The file name is limited to Supabase Storage's own
-// object-key alphabet (so any name the upload accepted still passes) minus '?',
-// and excludes '%' / '#', so a stored path cannot later decode or parse into a
-// different key when it is put into a signed-URL request.
-const COI_FILE_NAME = /^[\w!\-.*'() &$@=;:+,]{1,255}$/
+// no bucket or URL prefix. The file-name rule lives in ../lib/coi-file-name.ts,
+// which the portal also uses to name the upload, so the two cannot disagree.
 function isOwnCoiPath(storagePath: string, tenantId: string): boolean {
   const prefix = `${tenantId}/`
   if (!storagePath.startsWith(prefix)) return false
-  const fileName = storagePath.slice(prefix.length)
-  if (fileName === '.' || fileName === '..') return false
-  return COI_FILE_NAME.test(fileName)
+  return isSafeCoiFileName(storagePath.slice(prefix.length))
 }
 
 // POST /api/portal/insurance — save COI metadata after client uploads file to Supabase Storage

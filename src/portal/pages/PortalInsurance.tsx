@@ -5,6 +5,7 @@ import { portalApi } from '../lib/portal-api'
 import { Button } from '../../components/ui/Button'
 import { Card } from '../../components/ui/Card'
 import { QueryState } from '../../components/QueryState'
+import { toSafeCoiFileName } from '../../../server/lib/coi-file-name'
 
 export function PortalInsurance() {
   const [form, setForm] = useState({
@@ -42,7 +43,9 @@ export function PortalInsurance() {
     let storagePath: string | null = null
 
     if (file) {
-      const fileName = `${tenantId}/${file.name}`
+      // OI-083: upload under the same file-name rule POST /api/portal/insurance enforces, so a name
+      // like "coi?.pdf" can't upload and then be refused, leaving an orphaned object.
+      const fileName = `${tenantId}/${toSafeCoiFileName(file.name)}`
 
       const { error: uploadErr } = await portalSupabase.storage
         .from('insurance-certs')

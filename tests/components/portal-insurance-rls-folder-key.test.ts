@@ -48,7 +48,9 @@ describe('PortalInsurance — storage folder key must be tenants.id, not auth.ui
 
   it('derives the upload folder from meData.tenant.id', () => {
     expect(source).toMatch(/const tenantId = meData\?\.tenant\.id/)
-    expect(source).toMatch(/const fileName = `\$\{tenantId\}\/\$\{file\.name\}`/)
+    // OI-083 nit: the file name is made safe with the route's own rule before upload.
+    expect(source).toMatch(/const fileName = `\$\{tenantId\}\/\$\{toSafeCoiFileName\(file\.name\)\}`/)
+    expect(source).toMatch(/import\s*\{\s*toSafeCoiFileName\s*\}\s*from\s*['"][./]+server\/lib\/coi-file-name['"]/)
     expect(source).toMatch(/\.from\('insurance-certs'\)\s*\.upload\(fileName, file/)
   })
 
