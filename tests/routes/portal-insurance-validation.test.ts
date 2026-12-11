@@ -135,6 +135,32 @@ describe('POST /api/portal/insurance — body validation (OI-083)', () => {
     expect(insertSpy).not.toHaveBeenCalled()
   })
 
+  // Post-merge REFUTE of #127 (C4): these reached Postgres (500 from the CHECK / DATE cast) or were stored.
+  it.each([
+    ['an impossible calendar date', { expiration_date: '2027-02-30' }],
+    ['an impossible effective date', { effective_date: '2026-13-01' }],
+    ['expiration before effective', { effective_date: '2030-01-01', expiration_date: '2027-01-01' }],
+    ['expiration equal to effective', { effective_date: '2027-01-01', expiration_date: '2027-01-01' }],
+    ['an over-long carrier', { carrier: 'x'.repeat(201) }],
+    ['an over-long policy_number', { policy_number: 'x'.repeat(101) }],
+    ['an absurd coverage_amount', { coverage_amount: 1e308 }],
+    ['a sub-cent coverage_amount', { coverage_amount: 1000000.001 }],
+  ])('rejects %s with 400 and never inserts', async (_label, patch) => {
+    const res = await post({ ...BASE, ...patch })
+    expect(res.status).toBe(400)
+    expect(insertSpy).not.toHaveBeenCalled()
+    const json = await res.json() as { error: unknown }
+    expect(typeof json.error).toBe('string')
+  })
+
+  it('accepts the field limits exactly', async () => {
+    const res = await post({
+      ...BASE, carrier: 'x'.repeat(200), policy_number: 'x'.repeat(100), coverage_amount: 9_999_999_999.99,
+      effective_date: '2028-02-28', expiration_date: '2028-02-29',
+    })
+    expect(res.status).toBe(201)
+  })
+
   it('rejects a storage_path under another tenant\'s folder with 400', async () => {
     const res = await post({ ...BASE, storage_path: `${OTHER_TENANT_ID}/coi.pdf` })
     expect(res.status).toBe(400)

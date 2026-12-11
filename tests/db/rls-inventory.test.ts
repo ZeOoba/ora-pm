@@ -1,6 +1,6 @@
 /// <reference types="node" />
 import { describe, it, expect } from 'vitest'
-import { readFileSync } from 'node:fs'
+import { readFileSync, readdirSync } from 'node:fs'
 import { join } from 'node:path'
 
 const MIGRATIONS_DIR = join(__dirname, '../../supabase/migrations')
@@ -36,6 +36,11 @@ const EXPECTED_MANIFEST = {
     { name: 'tenant_read_insurance', table: 'storage.objects' },
     { name: 'tenant_read_lease_docs', table: 'storage.objects' },
   ].sort((a, b) => a.name.localeCompare(b.name)),
+  // Policies created above that a LATER migration drops. scripts/verify-rls.sql expects the live
+  // database to have `policies` minus these.
+  droppedLater: [
+    { name: 'tenant_own_insurance_insert', table: 'insurance_certificates', by: '0039_insurance_insert_lockdown.sql' },
+  ],
 }
 
 interface PolicyRecord {
@@ -88,6 +93,20 @@ describe('RLS inventory — migrations match the checked-in manifest (OI-048)', 
       a.name.localeCompare(b.name)
     )
     expect(policies).toEqual(EXPECTED_MANIFEST.policies)
+  })
+
+  it('each policy in droppedLater is dropped by the migration named, and no other 0004/0008 policy is dropped anywhere', () => {
+    const files = readdirSync(MIGRATIONS_DIR).filter((f) => f.endsWith('.sql')).sort()
+    const dropRe = /DROP POLICY\s+(?:IF EXISTS\s+)?"?([\w]+)"?\s+ON\s+([\w.]+)/gi
+    const drops: { name: string; table: string; by: string }[] = []
+    for (const f of files) {
+      const sql = readMigration(f)
+      let m: RegExpExecArray | null
+      while ((m = dropRe.exec(sql)) !== null) drops.push({ name: m[1], table: m[2], by: f })
+    }
+    const manifestNames = new Set(EXPECTED_MANIFEST.policies.map((p) => p.name))
+    const droppedManifestPolicies = drops.filter((d) => manifestNames.has(d.name))
+    expect(droppedManifestPolicies).toEqual(EXPECTED_MANIFEST.droppedLater)
   })
 
   it('every policy targets a table for which RLS is either enabled in 0004 or is the out-of-band storage.objects table from 0008', () => {
