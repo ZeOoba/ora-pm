@@ -1,7 +1,18 @@
 import { supabase } from './supabase'
 import { apiErrorMessage, ApiError } from './api-error'
+import { ADMIN_MFA_ERROR_CODES } from './admin-mfa'
 
 const BASE = '/api'
+
+// Audit 2026-12-10 #2: a 403 the admin can only fix with an authenticator (server/middleware/admin-auth.ts)
+// tells AdminAuthGuard to show the challenge or enrollment screen instead of a generic page error.
+export const ADMIN_MFA_EVENT = 'ora-admin-mfa-required'
+export function signalMfa(status: number, body: unknown) {
+  const code = status === 403 && body && typeof body === 'object' ? (body as { code?: unknown }).code : undefined
+  if (typeof code === 'string' && (ADMIN_MFA_ERROR_CODES as readonly string[]).includes(code)) {
+    window.dispatchEvent(new CustomEvent(ADMIN_MFA_EVENT, { detail: code }))
+  }
+}
 
 async function getAdminJwt(): Promise<string | null> {
   const { data: { session } } = await supabase.auth.getSession()
@@ -20,6 +31,7 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
   })
   if (!res.ok) {
     const err = await res.json().catch(() => null)
+    signalMfa(res.status, err)
     throw new ApiError(apiErrorMessage(err, res.statusText), res.status, err)
   }
   return res.json() as Promise<T>
@@ -38,6 +50,7 @@ async function download(
   })
   if (!res.ok) {
     const err = await res.json().catch(() => null)
+    signalMfa(res.status, err)
     throw new Error(apiErrorMessage(err, res.statusText))
   }
   const blob = await res.blob()
