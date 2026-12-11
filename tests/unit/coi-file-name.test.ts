@@ -15,6 +15,9 @@ describe('toSafeCoiFileName', () => {
     'COI 2026 (final).pdf',
     'coi_v2-signed.PDF',
     "acme's coi & umbrella; v1+2=3 @$ ok!.pdf",
+    '...',
+    '.....',
+    `${'b'.repeat(251)}.pdf`,
   ])('leaves an already-safe name %j unchanged', (name) => {
     expect(isSafeCoiFileName(name)).toBe(true)
     expect(toSafeCoiFileName(name)).toBe(name)
@@ -34,11 +37,12 @@ describe('toSafeCoiFileName', () => {
     expect(toSafeCoiFileName(name)).toBe(expected)
   })
 
-  it.each(['', '.', '..', '...'])('never returns an empty or dots-only name for %j', (name) => {
-    const out = toSafeCoiFileName(name)
-    expect(isSafeCoiFileName(out)).toBe(true)
-    expect(out).not.toMatch(/^\.*$/)
-  })
+  it.each(['', '.', '..', '?', '..?', `${'.'.repeat(300)}${'a'.repeat(20)}`, `${'.'.repeat(300)}?`])(
+    'never turns an unsafe name into an empty or dots-only one (%j)', (name) => {
+      const out = toSafeCoiFileName(name)
+      expect(isSafeCoiFileName(out)).toBe(true)
+      expect(out).not.toMatch(/^\.*$/)
+    })
 
   it('truncates an over-long name to 255 characters, keeping the extension', () => {
     const out = toSafeCoiFileName(`${'a'.repeat(400)}.pdf`)
@@ -57,6 +61,7 @@ describe('toSafeCoiFileName', () => {
       for (let j = 0; j < len; j++) name += pool[next() % pool.length]
       const out = toSafeCoiFileName(name)
       expect(isSafeCoiFileName(out), JSON.stringify(name)).toBe(true)
+      expect(toSafeCoiFileName(out), JSON.stringify(name)).toBe(out) // idempotent
     }
   })
 

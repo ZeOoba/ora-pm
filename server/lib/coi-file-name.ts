@@ -26,12 +26,14 @@ export function isSafeCoiFileName(name: string): boolean {
  * characters keeping its extension.
  */
 export function toSafeCoiFileName(name: string): string {
+  if (isSafeCoiFileName(name)) return name
   let out = Array.from(name, (ch) => (ALLOWED_CHAR.test(ch) ? ch : '_')).join('')
-  if (/^\.*$/.test(out)) out = FALLBACK
   if (out.length > MAX_LEN) {
     const dot = out.lastIndexOf('.')
     const ext = dot > 0 && out.length - dot <= 16 ? out.slice(dot) : ''
     out = out.slice(0, MAX_LEN - ext.length) + ext
   }
+  // After truncation, which can leave only dots (e.g. 300 dots then a 20-character "extension").
+  if (/^\.*$/.test(out)) out = FALLBACK
   return out
 }
