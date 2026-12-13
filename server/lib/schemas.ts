@@ -202,6 +202,18 @@ export const CamCalculateSchema = z.object({
   total_leased_sf: positiveAmount.optional(),
 })
 
+// PUT /cam/:id/prior-estimates (0040): CAM estimates billed outside the app for `months`, the months
+// the page showed as having none. amount null clears the answer; otherwise the source is required.
+export const CamPriorEstimatesSchema = z.object({
+  amount: z.number().min(0).max(10_000_000)
+    .refine((n) => Math.abs(n * 100 - Math.round(n * 100)) < 1e-6, 'Use dollars and cents')
+    .nullable(),
+  months: z.array(z.number().int().min(1).max(12)).max(12),
+  note: z.string().trim().max(500).optional(),
+}).strict().superRefine((v, ctx) => {
+  if (v.amount !== null && !v.note) ctx.addIssue({ code: 'custom', path: ['note'], message: 'Say where the amount comes from' })
+})
+
 // GET /cam/recoverable-expenses query — uuid-checked so a malformed id is a 400, not a Postgres
 // 22P02 500; year bounds match the CAM page's year input (min 2000).
 export const CamRecoverableQuerySchema = z.object({

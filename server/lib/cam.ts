@@ -179,6 +179,74 @@ function yearInterval(startDate: string, endDate: string, year: number): { first
   return last >= first ? { first, last } : null
 }
 
+// ---------------------------------------------------------------------------
+// CAM estimates billed outside the app (0040; audit 2026-12-10). The true-up subtracts the estimates
+// billed to the tenant, and the app sees only its own. Billing moved here from QuickBooks mid-year, so
+// a month in the lease term with no estimate in the app is a question a person must answer (0 is an
+// answer), never an assumed zero: assuming it bills the tenant a second time.
+// ---------------------------------------------------------------------------
+
+/** Months (1-12) of `year` the lease was in effect with no live estimate covering any day of them.
+ *  Throws CAMTermsError on an estimate spanning two years: its split between them is not recorded. */
+export function unbilledEstimateMonths(
+  startDate: string,
+  endDate: string,
+  year: number,
+  estimates: ReadonlyArray<{ period_start: string; period_end: string }>,
+): number[] {
+  const periods = estimates.map((e) => {
+    const first = isoDay(e.period_start, 'CAM estimate period_start')
+    const last = isoDay(e.period_end, 'CAM estimate period_end')
+    if (e.period_start.slice(0, 4) !== e.period_end.slice(0, 4)) {
+      throw new CAMTermsError(
+        `A CAM estimate charge covers ${e.period_start} to ${e.period_end}, across two reconciliation years. `
+        + 'Void it and post one charge per year, then recalculate.'
+      )
+    }
+    return { first, last }
+  })
+  const term = yearInterval(startDate, endDate, year)
+  if (!term) return []
+  const months: number[] = []
+  for (let m = 1; m <= 12; m++) {
+    const first = Math.max(term.first, Math.round(Date.UTC(year, m - 1, 1) / DAY_MS))
+    const last = Math.min(term.last, Math.round(Date.UTC(year, m, 0) / DAY_MS))
+    if (first > last) continue
+    if (!periods.some((p) => p.first <= last && p.last >= first)) months.push(m)
+  }
+  return months
+}
+
+const MONTH_NAMES = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec']
+export const sameMonths = (a: readonly number[], b: readonly number[]) =>
+  a.length === b.length && [...a].sort((x, y) => x - y).join() === [...b].sort((x, y) => x - y).join()
+
+/** The recorded estimates to add to the app's own, and why the true-up cannot be approved yet (null =
+ *  it can). An answer counts only for exactly the months the app has no estimate for: once those change
+ *  (an estimate posted, voided, or the term corrected) it may double count or miss a month. */
+export function resolvePriorEstimates(
+  unbilledMonths: readonly number[],
+  answer: { amount: number | null; months: readonly number[] | null },
+): { amount: number; blocker: string | null } {
+  if (answer.amount !== null) {
+    if (!Number.isFinite(answer.amount) || answer.amount < 0) {
+      throw new CAMTermsError('The recorded CAM estimates billed outside the app are not a valid amount')
+    }
+    if (answer.months !== null && sameMonths(unbilledMonths, answer.months)) return { amount: answer.amount, blocker: null }
+    return {
+      amount: 0,
+      blocker: 'The recorded CAM estimates billed outside the app no longer match the months this app has no estimate for, '
+        + 'so they are not counted. Enter them again (or clear them) before approving.',
+    }
+  }
+  if (unbilledMonths.length === 0) return { amount: 0, blocker: null }
+  return {
+    amount: 0,
+    blocker: `This app has no CAM estimate for ${unbilledMonths.length} month(s): ${unbilledMonths.map((m) => MONTH_NAMES[m - 1]).join(', ')}. `
+      + 'Enter what was billed outside the app (QuickBooks) for them, 0 if nothing, before approving.',
+  }
+}
+
 const isoOfDay = (day: number) => new Date(day * DAY_MS).toISOString().slice(0, 10)
 
 export interface CAMPoolLeaseInput {

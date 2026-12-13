@@ -107,6 +107,13 @@ export interface CAMReconciliation {
   share_basis: 'lease_stated_pct' | 'premises_rsf_over_denominator' | null
   recovery_basis: 'full_pro_rata' | 'above_expense_stop' | 'none_gross' | 'above_base_year' | null
   basis_warnings: string | null
+  /** 0040: months (1-12) in effect with no CAM estimate in the app (null = calculated before 0040). */
+  estimate_months_unbilled?: number[] | null
+  /** 0040: estimates billed outside the app for prior_system_estimate_months; null = not answered. */
+  prior_system_estimates?: number | null
+  prior_system_estimate_months?: number[] | null
+  prior_system_estimates_by?: string | null
+  prior_system_estimates_note?: string | null
 }
 
 export interface InsuranceCertificate {

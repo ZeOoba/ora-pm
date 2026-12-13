@@ -8,7 +8,10 @@ import type * as CamLib from '../../server/lib/cam'
 // file is testing cam.ts's own logic, not the admin gate.
 // ---------------------------------------------------------------------------
 vi.mock('../../server/middleware/admin-auth', () => ({
-  adminAuthMiddleware: vi.fn(async (_c: unknown, next: () => Promise<void>) => next()),
+  adminAuthMiddleware: vi.fn(async (c: { set: (k: string, v: string) => void }, next: () => Promise<void>) => {
+    c.set('adminEmail', 'admin@example.test')
+    return next()
+  }),
 }))
 
 // ---------------------------------------------------------------------------
@@ -94,7 +97,8 @@ const state = {
   expenses: [] as Row[],
   unitsError: null as PgError | null,
   expensesError: null as PgError | null,
-  camEstimateCharges: [] as { amount: number; voided_at?: string | null }[],
+  /** Without explicit periods an estimate covers the whole reconciliation year (no unbilled months). */
+  camEstimateCharges: [] as { amount: number; voided_at?: string | null; period_start?: string; period_end?: string }[],
   camChargesError: null as PgError | null,
   leaseSelectError: null as PgError | null,
   charges: [] as Row[],
@@ -177,7 +181,7 @@ function installDbMock() {
               maybeSingle: vi.fn().mockImplementation(async () => {
                 if (state.recSelectError) return { data: null, error: state.recSelectError }
                 if (!matchesAll(state.rec, predicates)) return { data: null, error: null }
-                return { data: { status: (state.rec as Row).status }, error: null }
+                return { data: { ...(state.rec as Row) }, error: null }
               }),
             }
           }
@@ -255,10 +259,9 @@ function installDbMock() {
     }
     if (table === 'charges') {
       return {
-        // /calculate's estimated-CAM-paid sum:
-        //   .eq('lease_id').eq('type','cam_estimate').is('voided_at', null).gte(period_start).lte(period_end)
-        // OI-278 / migration 0016: the `.is('voided_at', null)` link is applied for real — a voided
-        // estimate row must not count as CAM already paid (it would understate the true-up).
+        // /calculate's estimated-CAM-paid read: every live cam_estimate OVERLAPPING the year
+        //   .eq('lease_id').eq('type','cam_estimate').is('voided_at', null).lte(period_start).gte(period_end)
+        // Each filter is applied for real (OI-278: a voided estimate is not CAM already paid).
         select: vi.fn().mockReturnValue({
           eq: vi.fn().mockImplementation((firstCol: string, firstVal: unknown) => firstCol === 'idempotency_key'
             // /:id/approve's already-posted check (REFUTE D1/D2 crash-recovery path).
@@ -269,24 +272,13 @@ function installDbMock() {
                     : { data: state.charges.filter((ch) => ch.idempotency_key === firstVal).map((ch) => ({ amount: ch.amount, voided_at: ch.voided_at ?? null, type: ch.type, lease_id: ch.lease_id })), error: null }
                 )),
               }
-            : {
-            eq: vi.fn().mockReturnValue({
-              is: vi.fn().mockImplementation((col: string, val: unknown) => ({
-                gte: vi.fn().mockReturnValue({
-                  lte: vi.fn().mockImplementation(async () => (
-                    state.camChargesError
-                      ? { data: null, error: state.camChargesError }
-                      : {
-                          data: col === 'voided_at' && val === null
-                            ? state.camEstimateCharges.filter((c) => (c.voided_at ?? null) === null)
-                            : state.camEstimateCharges,
-                          error: null,
-                        }
-                  )),
-                }),
-              })),
-            }),
-          }),
+            : pgTable(
+                state.camEstimateCharges.map((c) => ({
+                  lease_id: firstVal, type: 'cam_estimate', voided_at: null,
+                  period_start: `${YEAR}-01-01`, period_end: `${YEAR}-12-31`, ...c,
+                })),
+                state.camChargesError ? { error: state.camChargesError } : {},
+              ).select()),
         }),
         insert: vi.fn().mockImplementation(async (row: Row) => {
           chargesInsertSpy(row)
@@ -377,6 +369,12 @@ const REC_ID = 'rec_1'
 const LEASE_ID = 'lease_1'
 const YEAR = 2025
 
+const ALL_MONTHS = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]
+const NOTHING_BILLED_OUTSIDE = { estimate_months_unbilled: ALL_MONTHS, prior_system_estimates: 0, prior_system_estimate_months: ALL_MONTHS }
+
+/** The app billed an estimate for every month: no answer needed (pairs with a full-year camEstimateCharges). */
+const ALL_BILLED_IN_APP = { estimate_months_unbilled: [], prior_system_estimates: null, prior_system_estimate_months: null }
+
 function freshRec(overrides: Partial<Row> = {}): Row {
   return {
     id: REC_ID,
@@ -392,6 +390,8 @@ function freshRec(overrides: Partial<Row> = {}): Row {
     estimated_cam_paid: 0,
     actual_cam_owed: 500,
     recovery_basis: 'full_pro_rata',
+    // 0040: someone recorded that nothing was billed outside the app for the year's twelve months.
+    ...NOTHING_BILLED_OUTSIDE,
     ...overrides,
   }
 }
@@ -551,7 +551,7 @@ describe('POST /api/cam/:id/approve', () => {
   it('applies the same conditional-update guard to the negative (credit) branch — no double-billing race', async () => {
     // $575 of estimates paid against $500 owed: a $75 credit that matches the live recompute.
     state.camEstimateCharges = [{ amount: 575 }]
-    state.rec = freshRec({ lease_id: TENANT_LEASE_ID, true_up_amount: -75, estimated_cam_paid: 575 })
+    state.rec = freshRec({ lease_id: TENANT_LEASE_ID, true_up_amount: -75, estimated_cam_paid: 575, ...ALL_BILLED_IN_APP })
 
     const res1 = await approve(REC_ID)
     expect(res1.status).toBe(200)
@@ -1099,6 +1099,7 @@ describe('POST /api/cam/calculate: building RSF denominator (ruling 2026-11-08)'
   })
 
   it('persists the basis on the draft (premises RSF / denominator; full pro-rata)', async () => {
+    state.camEstimateCharges = [{ amount: 0 }] // every month billed: no outside-the-app question (0040)
     const json = await (await calculate(BODY)).json() as Saved
     expect(json.data.share_basis).toBe('premises_rsf_over_denominator')
     expect(json.data.recovery_basis).toBe('full_pro_rata')
@@ -1107,6 +1108,7 @@ describe('POST /api/cam/calculate: building RSF denominator (ruling 2026-11-08)'
   })
 
   it('a lease-stated % overrides the computed share', async () => {
+    state.camEstimateCharges = [{ amount: 0 }] // every month billed: no outside-the-app question (0040)
     state.leaseStatedPct = 0.024 // 0.4 pp from 2%: no warning
     const json = await (await calculate(BODY)).json() as Saved
     expect(json.data.tenant_pro_rata_share_pct).toBeCloseTo(0.024, 12)
@@ -1116,6 +1118,7 @@ describe('POST /api/cam/calculate: building RSF denominator (ruling 2026-11-08)'
   })
 
   it('stated vs computed more than 0.5 pp apart: 200 with a warning (persisted), never a 422', async () => {
+    state.camEstimateCharges = [{ amount: 0 }] // every month billed: no outside-the-app question (0040)
     state.omitOtherLease = true // isolate the mismatch warning from the >100% pool warning
     state.leaseStatedPct = 0.03
     const res = await calculate(BODY)
@@ -1515,7 +1518,7 @@ describe('approve gate, REFUTE round 2 (2026-11-10): isolated drift, billed rows
     state.camEstimateCharges = [{ amount: 100 }]
     state.rec = freshRec({
       lease_id: TENANT_LEASE_ID, total_property_recoverable_expenses: 0, estimated_cam_paid: 100,
-      actual_cam_owed: 0, true_up_amount: -100,
+      actual_cam_owed: 0, true_up_amount: -100, ...ALL_BILLED_IN_APP,
     })
     state.denominatorRSF = 100000 // 2% -> 1%
     const res = await approve(REC_ID)
@@ -1527,6 +1530,7 @@ describe('approve gate, REFUTE round 2 (2026-11-10): isolated drift, billed rows
   it('D3: owed and paid moving together (true-up unchanged) is still refused', async () => {
     state.expenses.push({ id: 'e_2', property_id: PROPERTY_ID, expense_date: '2025-11-01', amount: 5000, recoverable: true })
     state.camEstimateCharges = [{ amount: 100 }] // +$100 owed, +$100 paid: true-up still $500
+    Object.assign(state.rec as Row, ALL_BILLED_IN_APP)
     const res = await approve(REC_ID)
     expect(res.status).toBe(409)
     expect(((await res.json()) as { error: string }).error).toMatch(/actual_cam_owed 500 -> 600/)
@@ -1554,7 +1558,7 @@ describe('approve gate, REFUTE round 2 (2026-11-10): isolated drift, billed rows
 
   it('D1 (credit): the same check guards the credit branch; nothing was posted', async () => {
     state.camEstimateCharges = [{ amount: 575 }]
-    state.rec = freshRec({ lease_id: TENANT_LEASE_ID, true_up_amount: -75, estimated_cam_paid: 575 })
+    state.rec = freshRec({ lease_id: TENANT_LEASE_ID, true_up_amount: -75, estimated_cam_paid: 575, ...ALL_BILLED_IN_APP })
     state.beforeRpc = () => { (state.rec as Row).true_up_amount = -80 }
     const res = await approve(REC_ID)
     expect(res.status).toBe(409)
@@ -1588,7 +1592,7 @@ describe('approve with a true-up already on the ledger (REFUTE F2, 2026-11-10)',
   it('a +500 charge is live and the draft became a credit: 409, never billed as "credit, not auto-posted"', async () => {
     state.charges = [{ idempotency_key: KEY(), type: 'cam_true_up', lease_id: TENANT_LEASE_ID, amount: 500 }]
     state.camEstimateCharges = [{ amount: 575 }]
-    state.rec = freshRec({ lease_id: TENANT_LEASE_ID, true_up_amount: -75, estimated_cam_paid: 575 })
+    state.rec = freshRec({ lease_id: TENANT_LEASE_ID, true_up_amount: -75, estimated_cam_paid: 575, ...ALL_BILLED_IN_APP })
     const res = await approve(REC_ID)
     expect(res.status).toBe(409)
     expect(((await res.json()) as { error: string }).error).toMatch(/500\.00 is already posted.*-75\.00 \(a credit\)/)
@@ -1666,7 +1670,7 @@ describe('approve, REFUTE F3 (2026-11-10): balanced drafts, foreign key holders,
 
   it('THE LOUD PATH: a +true-up posted by a concurrent approval before this credit is billed -> never billed, 409', async () => {
     state.camEstimateCharges = [{ amount: 575 }]
-    state.rec = freshRec({ lease_id: TENANT_LEASE_ID, true_up_amount: -75, estimated_cam_paid: 575 })
+    state.rec = freshRec({ lease_id: TENANT_LEASE_ID, true_up_amount: -75, estimated_cam_paid: 575, ...ALL_BILLED_IN_APP })
     // A concurrent approval of the earlier +500 figures commits its charge after this request's
     // advisory lookup and before its function call. Before 0024 the credit was billed first and then
     // compensated back to draft; now the function refuses before billing anything.
@@ -1864,5 +1868,165 @@ describe('POST /api/cam/:id/approve: 0026 edits after the draft', () => {
     const res = await approve(REC_ID)
     expect(res.status).toBe(200)
     expect(state.rec?.status).toBe('billed')
+  })
+})
+
+// ---------------------------------------------------------------------------
+// Audit 2026-12-10 cam-estimated-paid-ignores-prior-system-billing (migration 0040): estimates
+// billed in QuickBooks before the app took over are invisible to the true-up, so the tenant would be
+// billed for them twice. Months with no estimate in the app must be answered for before approval.
+// ---------------------------------------------------------------------------
+function priorEstimates(body: unknown, id = REC_ID) {
+  return app.request(`/api/cam/${id}/prior-estimates`, {
+    method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body),
+  }, env)
+}
+const UNANSWERED = { estimate_months_unbilled: null, prior_system_estimates: null, prior_system_estimate_months: null }
+const camBody = { lease_id: TENANT_LEASE_ID, reconciliation_year: YEAR }
+const monthsFrom = (n: number) => ALL_MONTHS.filter((m) => m >= n)
+
+describe('estimates billed outside the app (0040)', () => {
+  beforeEach(approveFixture)
+
+  it('approve: no estimates in the app and nobody answered for them -> 409, nothing posted', async () => {
+    state.rec = freshRec({ lease_id: TENANT_LEASE_ID, ...UNANSWERED })
+    const res = await approve(REC_ID)
+    expect(res.status).toBe(409)
+    expect(((await res.json()) as { error: string }).error).toMatch(/12 month\(s\).*outside the app/)
+    expect(state.charges).toHaveLength(0)
+    expect(rpcSpy).not.toHaveBeenCalled()
+    expect(state.rec?.status).toBe('draft')
+  })
+
+  it('approve: a CREDIT is blocked too', async () => {
+    state.camEstimateCharges = [{ amount: 900, period_start: '2025-06-01', period_end: '2025-06-30' }]
+    state.rec = freshRec({ lease_id: TENANT_LEASE_ID, ...UNANSWERED, estimated_cam_paid: 900, true_up_amount: -400 })
+    expect((await approve(REC_ID)).status).toBe(409)
+    expect(rpcSpy).not.toHaveBeenCalled()
+  })
+
+  it('calculate: the draft is saved with the unbilled months and a warning', async () => {
+    state.rec = null
+    state.camEstimateCharges = [{ amount: 100, period_start: '2025-06-01', period_end: '2025-06-30' }]
+    const res = await calculate(camBody)
+    expect(res.status).toBe(200)
+    const body = (await res.json()) as { data: Row; warnings: string[] }
+    expect(body.data.estimate_months_unbilled).toEqual(ALL_MONTHS.filter((m) => m !== 6))
+    expect(body.warnings.join()).toMatch(/outside the app/)
+    expect(String(body.data.basis_warnings)).toMatch(/Jan, Feb, Mar, Apr, May, Jul/)
+  })
+
+  it('calculate: an estimate for every month needs no answer', async () => {
+    state.rec = null
+    state.camEstimateCharges = ALL_MONTHS.map((m) => ({ amount: 10, period_start: `2025-${String(m).padStart(2, '0')}-01`, period_end: `2025-${String(m).padStart(2, '0')}-28` }))
+    const body = (await (await calculate(camBody)).json()) as { data: Row; warnings: string[] }
+    expect(body.data).toMatchObject({ estimate_months_unbilled: [], estimated_cam_paid: 120 })
+    expect(body.warnings).toEqual([])
+  })
+
+  it('only months the lease was in effect count', async () => {
+    state.rec = null
+    state.tenantLeaseStart = '2025-03-15'
+    const body = (await (await calculate(camBody)).json()) as { data: Row }
+    expect(body.data.estimate_months_unbilled).toEqual(monthsFrom(3))
+  })
+
+  it('a gross lease with no estimates is not asked', async () => {
+    state.rec = null
+    state.leaseRentType = 'gross'
+    const body = (await (await calculate(camBody)).json()) as { warnings: string[] }
+    expect(body.warnings).toEqual([])
+  })
+
+  it('a live estimate spanning two years is refused, not left out of both', async () => {
+    state.camEstimateCharges = [{ amount: 100, period_start: '2025-12-15', period_end: '2026-01-14' }]
+    const res = await calculate(camBody)
+    expect(res.status).toBe(422)
+    expect(((await res.json()) as { error: string }).error).toMatch(/2025-12-15.*2026-01-14/)
+  })
+
+  it('recording the amount lowers the true-up, records who, and the draft then approves', async () => {
+    state.rec = freshRec({ lease_id: TENANT_LEASE_ID, ...UNANSWERED })
+    const res = await priorEstimates({ amount: 420.55, months: ALL_MONTHS, note: 'QuickBooks customer ledger 2025' })
+    expect(res.status).toBe(200)
+    expect(state.rec).toMatchObject({
+      prior_system_estimates: 420.55, prior_system_estimate_months: ALL_MONTHS,
+      prior_system_estimates_by: 'admin@example.test', prior_system_estimates_note: 'QuickBooks customer ledger 2025',
+      estimated_cam_paid: 420.55, true_up_amount: 79.45, share_basis: 'premises_rsf_over_denominator',
+    })
+    expect(state.rec?.prior_system_estimates_at).toEqual(expect.any(String))
+    expect((await approve(REC_ID)).status).toBe(200)
+    expect(state.charges.map((c) => c.amount)).toEqual([79.45])
+  })
+
+  it('adds to what the app billed', async () => {
+    state.camEstimateCharges = [{ amount: 100, period_start: '2025-12-01', period_end: '2025-12-31' }]
+    state.rec = freshRec({ lease_id: TENANT_LEASE_ID, ...UNANSWERED })
+    expect((await priorEstimates({ amount: 300, months: ALL_MONTHS.slice(0, 11), note: 'QB' })).status).toBe(200)
+    expect(state.rec).toMatchObject({ estimated_cam_paid: 400, true_up_amount: 100 })
+  })
+
+  it('$0 is an answer', async () => {
+    state.rec = freshRec({ lease_id: TENANT_LEASE_ID, ...UNANSWERED })
+    expect((await priorEstimates({ amount: 0, months: ALL_MONTHS, note: 'none billed' })).status).toBe(200)
+    expect((await approve(REC_ID)).status).toBe(200)
+    expect(state.charges.map((c) => c.amount)).toEqual([500])
+  })
+
+  it('an answer goes stale when the unbilled months change (an estimate posted or voided since)', async () => {
+    state.rec = freshRec({ lease_id: TENANT_LEASE_ID, prior_system_estimates: 420, estimated_cam_paid: 420, true_up_amount: 80 })
+    state.camEstimateCharges = [{ amount: 35, period_start: '2025-12-01', period_end: '2025-12-31' }]
+    const res = await approve(REC_ID)
+    expect(res.status).toBe(409)
+    expect(((await res.json()) as { error: string }).error).toMatch(/no longer match/)
+    expect(state.charges).toHaveLength(0)
+  })
+
+  it('a page showing other months than the server computes is refused, nothing written', async () => {
+    const res = await priorEstimates({ amount: 10, months: [1, 2], note: 'QB' })
+    expect(res.status).toBe(409)
+    expect(camUpdateSpy).not.toHaveBeenCalled()
+  })
+
+  it('null clears the answer, and approval is blocked again', async () => {
+    expect((await priorEstimates({ amount: null, months: ALL_MONTHS })).status).toBe(200)
+    expect(state.rec).toMatchObject({ prior_system_estimates: null, prior_system_estimate_months: null, prior_system_estimates_by: null, prior_system_estimates_at: null, prior_system_estimates_note: null })
+    expect((await approve(REC_ID)).status).toBe(409)
+  })
+
+  it.each([
+    ['negative', { amount: -1, months: ALL_MONTHS, note: 'x' }],
+    ['fraction of a cent', { amount: 1.005, months: ALL_MONTHS, note: 'x' }],
+    ['a string', { amount: '10', months: ALL_MONTHS, note: 'x' }],
+    ['no note', { amount: 10, months: ALL_MONTHS }],
+    ['blank note', { amount: 10, months: ALL_MONTHS, note: '  ' }],
+    ['month 13', { amount: 10, months: [13], note: 'x' }],
+    ['absurd', { amount: 10_000_001, months: ALL_MONTHS, note: 'x' }],
+  ])('422 on %s; nothing written', async (_n, body) => {
+    expect((await priorEstimates(body)).status).toBe(422)
+    expect(camUpdateSpy).not.toHaveBeenCalled()
+  })
+
+  it('a billed row is never touched', async () => {
+    state.rec = freshRec({ lease_id: TENANT_LEASE_ID, status: 'billed' })
+    expect((await priorEstimates({ amount: 10, months: ALL_MONTHS, note: 'x' })).status).toBe(409)
+    expect(camUpdateSpy).not.toHaveBeenCalled()
+  })
+
+  it('billed between the read and the write: 409, the row keeps its figures', async () => {
+    state.afterRecRead = () => { (state.rec as Row).status = 'billed' }
+    expect((await priorEstimates({ amount: 10, months: ALL_MONTHS, note: 'x' })).status).toBe(409)
+    expect(state.rec).toMatchObject({ prior_system_estimates: 0, true_up_amount: 500 })
+  })
+
+  it('404 for an unknown row', async () => {
+    expect((await priorEstimates({ amount: 10, months: ALL_MONTHS, note: 'x' }, 'nope')).status).toBe(404)
+  })
+
+  it('a failed read of the saved answer fails closed (500), nothing priced', async () => {
+    state.recSelectError = { message: 'column prior_system_estimates does not exist', code: '42703' }
+    const res = await calculate(camBody)
+    expect(res.status).toBe(500)
+    expect(camInsertSpy).not.toHaveBeenCalled()
   })
 })

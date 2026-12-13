@@ -5,6 +5,8 @@ import { api } from '../../lib/api'
 import { runExclusive } from '../../lib/run-exclusive'
 import { ConfirmDialog } from '../../components/ConfirmDialog'
 import { TrueUpConfirmDescription } from './TrueUpConfirmDescription'
+import { PriorEstimatesDialog } from './PriorEstimatesDialog'
+import { priorEstimatesState } from './prior-estimates'
 import { PageHeader } from '../../components/PageHeader'
 import { StatusBadge } from '../../components/StatusBadge'
 import { Field } from '../../components/form/Field'
@@ -72,6 +74,8 @@ export function CAMList() {
   // Row shown in the dialog text. Set alongside confirmRow but NOT cleared on close, so the text
   // doesn't blank during the exit animation.
   const [dialogRow, setDialogRow] = useState<CAMRow | null>(null)
+  // 0040: the draft whose outside-the-app estimates are being entered.
+  const [priorRow, setPriorRow] = useState<CAMRow | null>(null)
   // Synchronous in-flight guard (state updates are async, so a fast double click could slip past `approvingId`).
   const approveInFlight = useRef(false)
 
@@ -385,6 +389,7 @@ export function CAMList() {
               const trueUp = row.true_up_amount
               const isCredit = trueUp < 0
               const isApproving = approvingId === row.id
+              const prior = priorEstimatesState(row)
 
               return (
                 <tr key={row.id} className="hover:bg-muted">
@@ -411,6 +416,17 @@ export function CAMList() {
                   </td>
                   <td className="px-4 py-3 font-mono text-foreground">
                     {formatCurrency(row.estimated_cam_paid)}
+                    {row.status === 'draft' && prior !== 'not_needed' && (
+                      <button
+                        type="button"
+                        onClick={() => setPriorRow(row)}
+                        className={`block text-left text-xs font-sans underline ${prior === 'answered' ? 'text-muted-foreground' : 'text-status-danger'}`}
+                      >
+                        {prior === 'answered'
+                          ? `Includes ${formatCurrency(Number(row.prior_system_estimates))} billed outside the app`
+                          : 'Enter estimates billed in QuickBooks'}
+                      </button>
+                    )}
                   </td>
                   <td className="px-4 py-3 font-mono text-foreground">
                     {formatCurrency(row.actual_cam_owed)}
@@ -426,9 +442,10 @@ export function CAMList() {
                     {row.status === 'draft' ? (
                       <button
                         onClick={() => { setDialogRow(row); setConfirmRow(row) }}
-                        disabled={isApproving}
+                        disabled={isApproving || prior === 'needed'}
+                        title={prior === 'needed' ? 'Enter the CAM estimates billed in QuickBooks first' : undefined}
                         className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded text-xs font-medium transition-colors
-                          ${isApproving
+                          ${isApproving || prior === 'needed'
                             ? 'bg-muted text-muted-foreground cursor-not-allowed'
                             : 'bg-status-active text-white hover:bg-status-active/90'
                           }`}
@@ -453,6 +470,8 @@ export function CAMList() {
           </tbody>
         </table>
       </div>
+
+      {priorRow && <PriorEstimatesDialog key={priorRow.id} row={priorRow} onClose={() => setPriorRow(null)} />}
 
       <ConfirmDialog
         open={confirmRow !== null}
