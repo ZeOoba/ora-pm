@@ -29,6 +29,14 @@
 # server-side ordering problem (see cron.ts's own note on it), but it can stop making it worse:
 # the loop now breaks and exits 1 the moment `remaining` fails to decrease between two calls,
 # instead of exhausting MAX_INVOCATIONS silently.
+#
+# round 6 (audit 2026-12-10, trigger-billing-ps1-silent-success): exit 0 now means billing finished
+# clean. The scheduled task that runs this flags a run only on a non-zero exit or a non-zero
+# `remaining`, and this script used to exit 0 after failed charges or debits, with leases left over,
+# and on any 2xx reply it could not read (a missing counter counted as 0). Each of those now exits 1,
+# the same rules as .github/workflows/monthly-billing-backup.yml. Lease-term exceptions and other
+# messages that the endpoint does not count as errors stay warnings.
+# Keep the strings below ASCII: Windows PowerShell 5.1 misreads UTF-8 in a file without a BOM.
 param(
   [string]$Secret  = $env:ORA_PM_CRON_SECRET,
   [string]$BaseUrl = "https://ora-pm.pages.dev"
@@ -55,10 +63,20 @@ function Get-ErrorResponseBody {
   }
 }
 
+# A counter must be present and a whole number >= 0. Reading an absent one as 0 would let `{}` or a
+# sign-in page end the run as "nothing left, no errors" with no evidence that billing ran.
+function Get-Counter {
+  param($Response, [string]$Name)
+  $value = $Response.$Name
+  if (($value -is [int] -or $value -is [long]) -and $value -ge 0) { return $value }
+  throw "the reply is not the monthly-billing response ('$Name' is missing or not a whole number). Do not assume billing ran: check this month's charges."
+}
+
 $invocation = 0
 $totalPosted = 0
 $totalSkipped = 0
-$totalErrors = 0
+$totalChargeErrors = 0
+$totalAutopayErrors = 0
 $remaining = 1        # forces at least one call
 $previousRemaining = $null
 $stalled = $false
@@ -73,12 +91,19 @@ while ($remaining -gt 0 -and $invocation -lt $MAX_INVOCATIONS) {
       -ContentType "application/json" `
       -TimeoutSec $TIMEOUT_SEC
 
-    $totalPosted  += $response.posted
-    $totalSkipped += $response.skipped
-    $totalErrors  += $response.errors
-    $remaining = if ($null -ne $response.remaining) { $response.remaining } else { 0 }
+    # Read all five before using any, so an unreadable reply changes no total.
+    $posted        = Get-Counter $response 'posted'
+    $skipped       = Get-Counter $response 'skipped'
+    $chargeErrors  = Get-Counter $response 'chargeErrors'
+    $autopayErrors = Get-Counter $response 'autopayErrors'
+    $remaining     = Get-Counter $response 'remaining'
 
-    Write-Host "Billing triggered (call $invocation): posted=$($response.posted) skipped=$($response.skipped) errors=$($response.errors) chargeErrors=$($response.chargeErrors) autopayErrors=$($response.autopayErrors) remaining=$remaining"
+    $totalPosted        += $posted
+    $totalSkipped       += $skipped
+    $totalChargeErrors  += $chargeErrors
+    $totalAutopayErrors += $autopayErrors
+
+    Write-Host "Billing triggered (call $invocation): posted=$posted skipped=$skipped errors=$($chargeErrors + $autopayErrors) chargeErrors=$chargeErrors autopayErrors=$autopayErrors remaining=$remaining"
     # Print every message, not only when errors > 0: some (e.g. a balance-forward lookup warning)
     # are reported without counting as errors and were invisible here.
     if ($response.errorMessages -and $response.errorMessages.Count -gt 0) {
@@ -114,13 +139,19 @@ while ($remaining -gt 0 -and $invocation -lt $MAX_INVOCATIONS) {
   }
 }
 
+Write-Host "Totals across $invocation call(s): posted=$totalPosted skipped=$totalSkipped errors=$($totalChargeErrors + $totalAutopayErrors) chargeErrors=$totalChargeErrors autopayErrors=$totalAutopayErrors remaining=$remaining"
+
+# Report every problem, then fail once.
+$failed = $false
 if ($stalled) {
+  $failed = $true
   Write-Error "Stopped after $invocation call(s): remaining did not decrease ($previousRemaining -> $remaining) - the same lease(s) are likely failing every attempt (bad payment method, revoked mandate, or a bad Stripe key). Investigate before re-running; repeating will not help."
-  exit 1
+} elseif ($remaining -gt 0) {
+  $failed = $true
+  Write-Error "Stopped after $invocation call(s) with $remaining autopay-eligible lease(s) still unprocessed this period (MAX_INVOCATIONS reached) - they have not been debited. Re-run after review."
 }
-
-if ($remaining -gt 0) {
-  Write-Warning "Stopped after $invocation call(s) with $remaining autopay-eligible lease(s) still unprocessed this period (MAX_INVOCATIONS reached) - re-run manually or wait for the next scheduled fire."
+if ($totalChargeErrors + $totalAutopayErrors -gt 0) {
+  $failed = $true
+  Write-Error "Billing finished with errors: chargeErrors=$totalChargeErrors autopayErrors=$totalAutopayErrors - see the messages above."
 }
-
-Write-Host "Totals across $invocation call(s): posted=$totalPosted skipped=$totalSkipped errors=$totalErrors"
+if ($failed) { exit 1 }
