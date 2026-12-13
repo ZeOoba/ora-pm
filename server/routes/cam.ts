@@ -2,7 +2,7 @@ import { Hono } from 'hono'
 import { getDb } from '../db/client'
 import {
   assertBaseYearCategoriesMatch, assertCamReconciled, assertDenominatorCoversPool, assertNoStaleClosedLeases, assertValidCategories, calculateCAMTrueUp,
-  computeCamPool, CAMTermsError, describeOtherCharges, EXPENSE_CATEGORIES, otherChargesToReview, overRecoveryWarningByCategory, peakConcurrentLeasedSF, poolExpensesLabel, poolForCategories,
+  chargeTypesToReview, computeCamPool, CAMTermsError, describeOtherCharges, EXPENSE_CATEGORIES, otherChargesToReview, overRecoveryWarningByCategory, peakConcurrentLeasedSF, poolExpensesLabel, poolForCategories,
   resolvePriorEstimates, resolveTenantShare, sameMonths, unbilledEstimateMonths, type CAMPool, type CAMRentType, type ExpenseCategory, type OtherCharge, type ResolvedShare,
 } from '../lib/cam'
 import { CamApproveSchema, CamCalculateSchema, CamPriorEstimatesSchema, CamRecoverableQuerySchema } from '../lib/schemas'
@@ -387,7 +387,7 @@ type Computed =
     blocker: string | null
     unbilledMonths: number[]
     billedInApp: number
-    /** Charges the true-up does not subtract that may be tax or insurance escrows (type 'other'). */
+    /** Charges the true-up does not subtract that a person must rule out: possible escrows (type 'other') and utilities. */
     otherCharges: OtherCharge[]
     otherChargesWarning: string | null
     /** The expenses this lease is billed a share of, in words. */
@@ -536,11 +536,12 @@ async function computeReconciliation(db: Db, lease_id: string, reconciliation_ye
   }
 
   // Review of PR #133: tax and insurance escrows are billed as type 'other' (0020), so the read above
-  // does not see them. Only a person can tell one from a parking fee: /approve asks about these.
+  // does not see them. Only a person can tell one from a parking fee: /approve asks about these, and
+  // about utility charges when the lease's pool has utilities in it (review of PR #135).
   const { data: otherRows, error: otherErr } = await fetchAllPages<Omit<OtherCharge, 'amount'> & { amount: number | string }>((after) => {
-    let q = db.from('charges').select('id, charge_date, period_start, period_end, amount, description')
+    let q = db.from('charges').select('id, type, charge_date, period_start, period_end, amount, description')
       .eq('lease_id', lease_id)
-      .eq('type', 'other')
+      .in('type', chargeTypesToReview(recoverable.byCategory, recoverableCategories))
       .is('voided_at', null)
     if (after !== null) q = q.gt('id', after)
     return q.order('id').limit(POSTGREST_MAX_ROWS)
@@ -1025,9 +1026,9 @@ camRouter.post('/:id/approve', async (c) => {
     if (mismatch) {
       return c.json({ error: `This draft is stale: the lease, property or expense data changed since it was calculated (${mismatch}). Recalculate it before approving.` }, 409)
     }
-    // Tax and insurance escrows are billed as type 'other' and not subtracted, so the true-up would bill
-    // them again. A person must have seen exactly these charges and said none was billed toward this
-    // lease's pool. Like the check above, it does not see a charge posted between here and stage 2.
+    // Tax and insurance escrows are billed as type 'other' and utilities as utility_*; neither is subtracted,
+    // so the true-up could bill them again. A person must have seen exactly these charges and said none was
+    // billed toward this lease's pool. Like the check above, it does not see a charge posted between here and stage 2.
     if (now.otherCharges.length > 0) {
       const reviewed = new Set(input.data.reviewed_other_charge_ids ?? [])
       if (reviewed.size !== now.otherCharges.length || !now.otherCharges.every((ch) => reviewed.has(ch.id))) {

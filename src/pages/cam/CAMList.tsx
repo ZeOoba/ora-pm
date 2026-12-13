@@ -78,7 +78,7 @@ export function CAMList() {
   const [dialogRow, setDialogRow] = useState<CAMRow | null>(null)
   // 0040: the draft whose outside-the-app estimates are being entered.
   const [priorRow, setPriorRow] = useState<CAMRow | null>(null)
-  // Charges of type 'other' the server wants a person to rule out as escrows before this draft is billed.
+  // Charges ('other', utilities) the server wants a person to rule out before this draft is billed.
   // Kept on close, like dialogRow, so the text doesn't blank during the exit animation.
   const [review, setReview] = useState<{ row: CAMRow; list: OtherChargesToReview } | null>(null)
   const [reviewOpen, setReviewOpen] = useState(false)
@@ -178,7 +178,7 @@ export function CAMList() {
   }
 
   // ── Approve & bill ─────────────────────────────────────────────────────────
-  // reviewed: the 'other' charges a person has just confirmed are not escrows. The first attempt never
+  // reviewed: the charges a person has just confirmed were not billed toward the pool. The first attempt never
   // carries them: the server answers with the list, and only the review dialog sends its ids back.
   async function handleApprove(row: CAMRow, reviewed?: OtherChargesToReview) {
     await runExclusive(approveInFlight, async () => {

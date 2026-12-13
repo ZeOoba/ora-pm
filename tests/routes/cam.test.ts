@@ -103,9 +103,11 @@ const state = {
   /** Without explicit periods an estimate is billed as twelve monthly charges (no month left to ask about). */
   camEstimateCharges: [] as { amount: number; voided_at?: string | null; period_start?: string; period_end?: string }[],
   camChargesError: null as PgError | null,
-  /** Charges of type 'other' on the tenant's lease (escrows, parking, adjustments). */
+  /** Charges on the tenant's lease that are not estimates: type 'other' (escrows, parking) unless `type` is set. */
   otherCharges: [] as Row[],
   otherChargesError: null as PgError | null,
+  /** The columns the read of those charges selected. */
+  reviewColumns: '',
   leaseSelectError: null as PgError | null,
   charges: [] as Row[],
   chargesInsertError: null as PgError | null,
@@ -279,7 +281,7 @@ function installDbMock() {
         // /calculate's estimated-CAM-paid read: every live cam_estimate OVERLAPPING the year
         //   .eq('lease_id').eq('type','cam_estimate').is('voided_at', null).lte(period_start).gte(period_end)
         // Each filter is applied for real (OI-278: a voided estimate is not CAM already paid).
-        select: vi.fn().mockReturnValue({
+        select: vi.fn().mockImplementation((columns: string) => ({
           eq: vi.fn().mockImplementation((firstCol: string, firstVal: unknown) => firstCol === 'idempotency_key'
             // /:id/approve's already-posted check (REFUTE D1/D2 crash-recovery path).
             ? {
@@ -289,22 +291,25 @@ function installDbMock() {
                     : { data: state.charges.filter((ch) => ch.idempotency_key === firstVal).map((ch) => ({ amount: ch.amount, voided_at: ch.voided_at ?? null, type: ch.type, lease_id: ch.lease_id })), error: null }
                 )),
               }
-            // The next filter is the charge type: estimates and 'other' charges are separate reads.
+            // The next filter is the charge type: estimates (eq) and the charges to review (in) are separate reads.
             : {
-                eq: (col: string, type: unknown) => (col === 'type' && type === 'other'
-                  ? pgTable(
-                      state.otherCharges.map((c) => ({ lease_id: TENANT_LEASE_ID, type: 'other', voided_at: null, ...c })),
-                      state.otherChargesError ? { error: state.otherChargesError } : {},
-                    ).select() as { eq: (c: string, v: unknown) => { eq: (c: string, v: unknown) => unknown } }
-                  : pgTable(
-                      state.camEstimateCharges.flatMap((c) => (c.period_start ? [c] : monthly(c))).map((c) => ({
-                        lease_id: firstVal, type: 'cam_estimate', voided_at: null, ...c,
-                      })),
-                      state.camChargesError ? { error: state.camChargesError } : {},
-                    ).select() as { eq: (c: string, v: unknown) => { eq: (c: string, v: unknown) => unknown } }
+                in: (col: string, types: unknown[]) => {
+                  state.reviewColumns = columns // pgTable returns whole rows, so a test checks what was asked for
+                  return (pgTable(
+                    state.otherCharges.map((c) => ({ lease_id: TENANT_LEASE_ID, type: 'other', voided_at: null, ...c })),
+                    state.otherChargesError ? { error: state.otherChargesError } : {},
+                  ).select() as { eq: (c: string, v: unknown) => { in: (c: string, v: unknown[]) => unknown } }
+                  ).eq(firstCol, firstVal).in(col, types)
+                },
+                eq: (col: string, type: unknown) => (pgTable(
+                  state.camEstimateCharges.flatMap((c) => (c.period_start ? [c] : monthly(c))).map((c) => ({
+                    lease_id: firstVal, type: 'cam_estimate', voided_at: null, ...c,
+                  })),
+                  state.camChargesError ? { error: state.camChargesError } : {},
+                ).select() as { eq: (c: string, v: unknown) => { eq: (c: string, v: unknown) => unknown } }
                 ).eq(firstCol, firstVal).eq(col, type),
               }),
-        }),
+        })),
         insert: vi.fn().mockImplementation(async (row: Row) => {
           chargesInsertSpy(row)
           if (state.chargesInsertError) return { error: state.chargesInsertError }
@@ -451,6 +456,7 @@ beforeEach(() => {
   state.camChargesError = null
   state.otherCharges = []
   state.otherChargesError = null
+  state.reviewColumns = ''
   state.leaseSelectError = null
   state.charges = []
   state.chargesInsertError = null
@@ -2177,7 +2183,7 @@ describe("tax and insurance escrows billed as type 'other'", () => {
     expect(body.error).toMatch(/12 charge\(s\) of type "other" totalling \$200\.00/)
     expect(body.other_charges).toHaveLength(12)
     expect(body.other_charges[0]).toEqual({
-      id: otherId(1), charge_date: '2025-01-01', period_start: '2025-01-01', period_end: '2025-01-28', amount: 16.67, description: 'Tax escrow 1/2025',
+      id: otherId(1), type: 'other', charge_date: '2025-01-01', period_start: '2025-01-01', period_end: '2025-01-28', amount: 16.67, description: 'Tax escrow 1/2025',
     })
   })
 
@@ -2334,5 +2340,86 @@ describe("tax and insurance escrows billed as type 'other'", () => {
     expect((await approve(REC_ID, { reviewed_other_charge_ids: ids() })).status).toBe(409)
     expect(state.rec?.basis_warnings).toBe('Last recalculation was refused: x')
     expect(rpcSpy).not.toHaveBeenCalled()
+  })
+})
+
+// ---------------------------------------------------------------------------
+// Review of PR #135: the same gap for utility_* charges. Utilities expenses marked recoverable are in the
+// pool, and a tenant also billed its water directly could pay for that water twice. A submetered charge can
+// be legitimately separate, so a person is asked; nothing is subtracted.
+// ---------------------------------------------------------------------------
+describe('utility charges on a lease whose pool has utilities in it', () => {
+  const water = (type = 'utility_water'): Row[] => escrow().map((c) => ({ ...c, type, description: null }))
+
+  beforeEach(() => {
+    approveFixture()
+    // $10,000 of utilities and $15,000 of CAM: the tenant's 2% is $500. It already paid $300 of CAM
+    // estimates and $200 of water, so it owes nothing more.
+    state.expenses = [
+      { id: 'e_1', property_id: PROPERTY_ID, expense_date: '2025-06-01', amount: 10000, recoverable: true, category: 'utilities' },
+      { id: 'e_2', property_id: PROPERTY_ID, expense_date: '2025-06-01', amount: 15000, recoverable: true, category: 'maintenance' },
+    ]
+    state.camEstimateCharges = [{ amount: 300 }]
+    state.otherCharges = water()
+    state.rec = freshRec({ lease_id: TENANT_LEASE_ID, ...ALL_BILLED_IN_APP, estimates_billed_in_app: 300, estimated_cam_paid: 300, true_up_amount: 200 })
+  })
+
+  const ids = () => state.otherCharges.map((c) => c.id)
+
+  it.each(['utility_water', 'utility_gas', 'utility_electric', 'utility_other'])('approve does not bill twelve months of %s a second time', async (type) => {
+    state.otherCharges = water(type)
+    const res = await approve(REC_ID)
+    expect(state.charges).toHaveLength(0)
+    expect(res.status).toBe(409)
+    expect(state.rec?.status).toBe('draft')
+    const body = (await res.json()) as { error: string; code: string; other_charges: Row[]; pool_expenses: string }
+    expect(body).toMatchObject({ code: 'other_charges_unreviewed', pool_expenses: 'maintenance or utilities' })
+    expect(body.error).toContain(`12 charge(s) of type "${type}" totalling $200.00`)
+    expect(body.other_charges).toHaveLength(12)
+    expect(body.other_charges[0]).toMatchObject({ id: otherId(1), type, amount: 16.67 })
+    expect(state.reviewColumns.split(', ').sort()).toEqual(Object.keys(body.other_charges[0]).sort())
+  })
+
+  it('a lease that lists utilities among its categories is asked', async () => {
+    state.leaseExtra = { recoverable_categories: ['maintenance', 'utilities'] }
+    Object.assign(state.rec as Row, { recoverable_categories: ['maintenance', 'utilities'] })
+    expect(((await (await approve(REC_ID)).json()) as { code: string }).code).toBe('other_charges_unreviewed')
+    expect(state.charges).toHaveLength(0)
+  })
+
+  it('nothing is subtracted: calculate warns and the figures do not change', async () => {
+    state.rec = null
+    const body = (await (await calculate(camBody)).json()) as { data: Row; warnings: string[] }
+    expect(body.warnings.join()).toMatch(/type "utility_water" totalling \$200\.00 since January 1, 2024/)
+    expect(body.data).toMatchObject({ estimated_cam_paid: 300, true_up_amount: 200 })
+  })
+
+  it('reviewed charges (submetered, say) let it through, and the record names their types', async () => {
+    state.otherCharges = [...water(), { ...escrow()[0], id: otherId(50), amount: 5, description: 'Parking' }]
+    expect((await approve(REC_ID, { reviewed_other_charge_ids: ids().slice(0, 12) })).status).toBe(409)
+    expect((await approve(REC_ID, { reviewed_other_charge_ids: ids() })).status).toBe(200)
+    expect(state.charges.map((c) => c.amount)).toEqual([200])
+    expect(String(state.rec?.basis_warnings)).toContain('none of 13 charge(s) of type "other" or "utility_water" totalling $205.00')
+  })
+
+  it.each([
+    ['no utilities expense is recoverable', () => { state.expenses[0].category = 'taxes' }, null],
+    ['the lease does not recover utilities', () => {
+      state.leaseExtra = { recoverable_categories: ['maintenance'] }
+    }, ['maintenance']],
+  ])('not asked when %s; an "other" charge still is', async (_n, setUp, categories) => {
+    setUp()
+    if (categories) Object.assign(state.rec as Row, { recoverable_categories: categories, total_property_recoverable_expenses: 15000, actual_cam_owed: 300, true_up_amount: 0 })
+    state.otherCharges = [...water(), { ...escrow()[0], id: otherId(50) }]
+    const res = await approve(REC_ID)
+    expect(res.status).toBe(409)
+    expect(((await res.json()) as { other_charges: Row[] }).other_charges.map((c) => c.id)).toEqual([otherId(50)])
+    state.otherCharges = water()
+    expect((await approve(REC_ID)).status).toBe(200)
+  })
+
+  it('rent and the other charge types are never asked about', async () => {
+    state.otherCharges = ['rent', 'late_fee', 'security_deposit', 'percentage_rent', 'cam_true_up'].map((type, i) => ({ ...escrow()[0], id: otherId(i + 1), type }))
+    expect((await approve(REC_ID)).status).toBe(200)
   })
 })
