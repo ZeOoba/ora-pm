@@ -129,13 +129,20 @@ describe('what the CAM page asks for', () => {
       return renderToStaticMarkup(createElement(QueryClientProvider, { client: new QueryClient() }, createElement(PriorEstimatesDialog, { row: r, onClose: () => {} })))
     }
     const all = text({ recoverable_categories: null })
-    expect(all).toContain('for those months toward the expenses in this true-up')
-    expect(all).toContain('taxes, insurance, maintenance, utilities, management, capital and other recoverable expenses dated in 2025')
-    expect(all).toContain('CAM estimates and any separate tax, insurance or other escrow')
-    expect(text({ recoverable_categories: ['taxes'] })).toContain('(taxes dated in 2025)')
-    expect(text({ recoverable_categories: ['insurance', 'taxes'] })).toContain('(taxes and insurance dated in 2025)')
+    for (const part of [
+      'Estimates and escrows billed in QuickBooks',
+      'billed the tenant for 2025 toward the costs this lease recovers (taxes, insurance, maintenance, utilities, management, capital and other recoverable expenses)',
+      // Review of 1c67eda: an annual lump, or an escrow for next year's bill, has no other true-up to be credited in.
+      'Include CAM estimates and any separate tax, insurance or other escrow for 2025, even if it was one annual amount or was for a bill due later',
+      'Include an escrow for another year if it was for a bill dated in 2025',
+      'Leave out rent, parking and anything another true-up already credited',
+      'Check that the 2025 bills these escrows were for are entered in this app as expenses',
+    ]) expect(all).toContain(part)
+    expect(all).not.toContain('those months')
+    expect(text({ recoverable_categories: ['taxes'] })).toContain('recovers (taxes)')
+    expect(text({ recoverable_categories: ['insurance', 'taxes'] })).toContain('recovers (taxes and insurance)')
     // Nothing left to enter: only the instruction to clear.
-    expect(text({ estimate_months_unbilled: [], prior_system_estimates: 5 })).not.toContain('escrow toward')
+    expect(text({ estimate_months_unbilled: [], prior_system_estimates: 5 })).not.toContain('Include CAM estimates')
   })
   it('the draft says escrows count too', () => {
     expect(resolvePriorEstimates([1], 0, { amount: null, months: null, billedInApp: null }).blocker).toContain('CAM estimates plus any tax, insurance or other escrows')
