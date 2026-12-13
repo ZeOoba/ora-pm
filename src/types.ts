@@ -107,6 +107,8 @@ export interface CAMReconciliation {
   share_basis: 'lease_stated_pct' | 'premises_rsf_over_denominator' | null
   recovery_basis: 'full_pro_rata' | 'above_expense_stop' | 'none_gross' | 'above_base_year' | null
   basis_warnings: string | null
+  /** 0026: expense categories the lease recovers, as calculated; null = all of them. */
+  recoverable_categories?: string[] | null
   /** 0040: months (1-12) in effect the app did not bill in full, what it billed for the year, and whether
    *  approval is blocked until someone enters what was billed outside it. null = calculated before 0040. */
   estimate_months_unbilled?: number[] | null

@@ -443,7 +443,7 @@ export function CAMList() {
                       >
                         {prior === 'answered'
                           ? `Includes ${formatCurrency(Number(row.prior_system_estimates))} billed outside the app`
-                          : 'Enter estimates billed in QuickBooks'}
+                          : 'Enter estimates and escrows billed in QuickBooks'}
                       </button>
                     )}
                   </td>
@@ -462,7 +462,7 @@ export function CAMList() {
                       <button
                         onClick={() => { setDialogRow(row); setConfirmRow(row) }}
                         disabled={isApproving || prior === 'needed' || prior === 'recalculate'}
-                        title={prior === 'needed' ? 'Enter the CAM estimates billed in QuickBooks first' : prior === 'recalculate' ? 'Recalculate this draft first' : undefined}
+                        title={prior === 'needed' ? 'Enter the estimates and escrows billed in QuickBooks first' : prior === 'recalculate' ? 'Recalculate this draft first' : undefined}
                         className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded text-xs font-medium transition-colors
                           ${isApproving || prior === 'needed' || prior === 'recalculate'
                             ? 'bg-muted text-muted-foreground cursor-not-allowed'

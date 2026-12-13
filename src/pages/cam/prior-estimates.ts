@@ -1,4 +1,5 @@
 import type { CAMReconciliation } from '../../types'
+import { CAM_CATEGORIES } from '../../lib/cam-terms'
 
 // 0040: CAM estimates billed outside the app. The server decides and saves its decision on the draft
 // (prior_estimates_needed); this only turns it into what the CAM page shows.
@@ -15,6 +16,12 @@ export function priorEstimatesState(row: Row): PriorEstimatesState {
 
 const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec']
 export const monthList = (months: readonly number[]) => months.map((m) => MONTHS[m - 1]).join(', ')
+
+/** The costs the draft's lease recovers, in words: "taxes and insurance". null = every category. */
+export function recoveredExpenses(categories: readonly string[] | null | undefined): string {
+  const names = CAM_CATEGORIES.filter((c) => !categories || categories.includes(c)).map((c) => (c === 'other' ? 'other recoverable expenses' : c))
+  return names.length > 1 ? `${names.slice(0, -1).join(', ')} and ${names[names.length - 1]}` : names.join()
+}
 
 /** Dollars typed by a person, or null when it is not a plain non-negative amount in dollars and cents. */
 export function parseDollars(text: string): number | null {

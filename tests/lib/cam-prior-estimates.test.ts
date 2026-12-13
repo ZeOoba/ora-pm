@@ -107,7 +107,7 @@ describe('what the CAM page asks for', () => {
       }])
       const html = renderToStaticMarkup(createElement(QueryClientProvider, { client: qc }, createElement(CAMList)))
       const button = /<button[^>]*>(?:(?!<button).)*Approve &amp; Bill/.exec(html)?.[0] ?? 'missing'
-      return { disabled: / disabled=""/.test(button), link: html.includes('Enter estimates billed in QuickBooks') }
+      return { disabled: / disabled=""/.test(button), link: html.includes('Enter estimates and escrows billed in QuickBooks') }
     }
     expect(page({})).toEqual({ disabled: true, link: true })
     expect(page({ prior_estimates_needed: null })).toEqual({ disabled: true, link: false })
@@ -122,6 +122,30 @@ describe('what the CAM page asks for', () => {
     }
     expect(inputs(false)).toEqual({ values: ['600', 'ledger'], warned: false })
     expect(inputs(true)).toEqual({ values: ['', ''], warned: true })
+  })
+  it('the dialog asks for escrows as well as estimates, toward the costs this lease recovers', () => {
+    const text = (over: object) => {
+      const r = { ...row, id: 'r', reconciliation_year: 2025, estimate_months_unbilled: [1, 2], estimates_billed_in_app: 0, ...over } as unknown as CAMReconciliation
+      return renderToStaticMarkup(createElement(QueryClientProvider, { client: new QueryClient() }, createElement(PriorEstimatesDialog, { row: r, onClose: () => {} })))
+    }
+    const all = text({ recoverable_categories: null })
+    for (const part of [
+      'Estimates and escrows billed in QuickBooks',
+      'billed the tenant for 2025 toward the costs this lease recovers (taxes, insurance, maintenance, utilities, management, capital and other recoverable expenses)',
+      // Review of 1c67eda: an annual lump, or an escrow for next year's bill, has no other true-up to be credited in.
+      'Include CAM estimates and any separate tax, insurance or other escrow toward those costs for 2025, even if it was one annual amount or was for a bill due later',
+      'Include anything billed toward those costs for another year, such as an escrow or reimbursement, if it was for a bill dated in 2025',
+      'Leave out rent, parking and anything another true-up already credited',
+      'Check that the 2025 bills these amounts were for are entered in this app as recoverable expenses',
+    ]) expect(all).toContain(part)
+    expect(all).not.toContain('those months')
+    expect(text({ recoverable_categories: ['taxes'] })).toContain('recovers (taxes)')
+    expect(text({ recoverable_categories: ['insurance', 'taxes'] })).toContain('recovers (taxes and insurance)')
+    // Nothing left to enter: only the instruction to clear.
+    expect(text({ estimate_months_unbilled: [], prior_system_estimates: 5 })).not.toContain('Include CAM estimates')
+  })
+  it('the draft says escrows count too', () => {
+    expect(resolvePriorEstimates([1], 0, { amount: null, months: null, billedInApp: null }).blocker).toContain('CAM estimates plus any tax, insurance or other escrows')
   })
   it('a blank or ambiguous amount is never read as 0', () => {
     for (const t of ['', ' ', '-5', '1.234', '1,23', '12,34.00', 'abc', '1e3', '(50)']) expect(parseDollars(t)).toBeNull()
