@@ -271,7 +271,7 @@ export function resolvePriorEstimates(
   return {
     amount: 0,
     blocker: `This app has no full CAM estimate for ${unbilledMonths.length} month(s): ${unbilledMonths.map((m) => MONTH_NAMES[m - 1]).join(', ')}. `
-      + 'Enter what was billed outside the app (QuickBooks) for them, 0 if nothing, before approving.',
+      + 'Enter what was billed outside the app (QuickBooks) toward this true-up, CAM estimates plus any tax, insurance or other escrows, or 0 if nothing, before approving.',
   }
 }
 
