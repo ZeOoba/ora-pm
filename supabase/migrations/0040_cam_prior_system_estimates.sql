@@ -21,7 +21,7 @@
 --
 -- server/routes/cam.ts refuses to approve a draft while that is unanswered. The check runs in the route just
 -- before approve_cam_reconciliation() (0024), which is unchanged and does not repeat it: an estimate posted or
--- voided in the instant between the two is not seen, as before 0040.
+-- voided in the instant between the two is not seen (as before 0040), nor is a recorded $0 answer cleared then.
 --
 -- Existing rows: every column is NULL. No row is re-priced. A draft must be answered for before approval;
 -- billed rows are untouched.

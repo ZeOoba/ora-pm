@@ -10,7 +10,15 @@ vi.mock('../../src/lib/supabase', () => ({
   supabase: { auth: { getSession: vi.fn().mockResolvedValue({ data: { session: null } }) } },
 }))
 
+vi.mock('../../src/components/ui/dialog', async () => {
+  const { createElement: h } = await import('react')
+  const pass = ({ children }: { children?: unknown }) => h('div', null, children as never)
+  return { Dialog: pass, DialogContent: pass, DialogDescription: pass, DialogFooter: pass, DialogHeader: pass, DialogTitle: pass }
+})
+
 import { CAMList } from '../../src/pages/cam/CAMList'
+import { PriorEstimatesDialog } from '../../src/pages/cam/PriorEstimatesDialog'
+import type { CAMReconciliation } from '../../src/types'
 import { parseDollars, priorEstimatesState } from '../../src/pages/cam/prior-estimates'
 
 const est = (period_start: string, period_end: string, amount: number | string = 600) => ({ amount, period_start, period_end })
@@ -104,6 +112,16 @@ describe('what the CAM page asks for', () => {
     expect(page({})).toEqual({ disabled: true, link: true })
     expect(page({ prior_estimates_needed: null })).toEqual({ disabled: true, link: false })
     expect(page({ prior_estimates_needed: false })).toEqual({ disabled: false, link: false })
+  })
+  it('the dialog prefills a current answer, never a stale one', () => {
+    const inputs = (needed: boolean) => {
+      const r = { ...row, id: 'r', reconciliation_year: 2025, prior_estimates_needed: needed, prior_system_estimates: 600, prior_system_estimates_note: 'ledger',
+        prior_system_estimate_months: [1, 2], estimate_months_unbilled: [1], estimates_billed_in_app: 40 } as unknown as CAMReconciliation
+      const html = renderToStaticMarkup(createElement(QueryClientProvider, { client: new QueryClient() }, createElement(PriorEstimatesDialog, { row: r, onClose: () => {} })))
+      return { values: [...html.matchAll(/<input[^>]* value="([^"]*)"/g)].map((m) => m[1]), warned: html.includes('no longer counted') }
+    }
+    expect(inputs(false)).toEqual({ values: ['600', 'ledger'], warned: false })
+    expect(inputs(true)).toEqual({ values: ['', ''], warned: true })
   })
   it('a blank or ambiguous amount is never read as 0', () => {
     for (const t of ['', ' ', '-5', '1.234', '1,23', '12,34.00', 'abc', '1e3', '(50)']) expect(parseDollars(t)).toBeNull()
