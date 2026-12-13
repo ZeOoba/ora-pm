@@ -24,7 +24,7 @@ describe('review of the charges a CAM true-up does not subtract', () => {
       row: { true_up_amount: 200, reconciliation_year: 2025, leases: { tenants: { name: 'Acme Test LLC' } } },
       list: { charges: [charge, { ...charge, id: 'b', amount: 40, description: ' ' }], poolExpenses: 'taxes or insurance' },
     }))
-    for (const s of ['Acme Test LLC', '$200.00', 'It covers taxes or insurance expenses dated in 2025, including bills for an earlier year that were paid in 2025', 'Billed 2025-03-01 for 2025-03-01 to 2025-03-31', 'Tax escrow', '$812.50', 'No description', '$40.00', 'billed to the tenant twice', 'whatever period it names', 'do not bill', 'one CAM estimate for January 1 to December 31, 2025, not month by month', 'enter any QuickBooks amount again']) expect(html).toContain(s)
+    for (const s of ['Acme Test LLC', '$200.00', 'It covers taxes or insurance expenses dated in 2025, including bills for an earlier year that were paid in 2025', 'Billed 2025-03-01 for 2025-03-01 to 2025-03-31', 'Tax escrow', '$812.50', 'No description', '$40.00', 'billed to the tenant twice', 'whatever period it names', 'do not bill', 'one CAM estimate for January 1 to December 31, 2025, not month by month', 'for something else goes back as', 'enter any QuickBooks amount again']) expect(html).toContain(s)
     expect(html).not.toMatch(/<(div|p|ul|table)\b/) // rendered inside the dialog's <p>
   })
 })

@@ -2256,6 +2256,15 @@ describe("tax and insurance escrows billed as type 'other'", () => {
     expect(((await (await calculate(camBody)).json()) as { warnings: string[] }).warnings).toEqual([])
   })
 
+  it('a lease that recovers CAM but was billed only escrows, no estimates, is asked', async () => {
+    state.camEstimateCharges = []
+    state.rec = freshRec({ lease_id: TENANT_LEASE_ID })
+    const res = await approve(REC_ID)
+    expect(res.status).toBe(409)
+    expect(((await res.json()) as { code: string }).code).toBe('other_charges_unreviewed')
+    expect(state.charges).toHaveLength(0)
+  })
+
   // Why the dialog says ONE estimate for the year: monthly ones would read as QuickBooks' months covered.
   it('the remedy in a cutover year: one full-year estimate still asks about the QuickBooks months', async () => {
     state.otherCharges = []

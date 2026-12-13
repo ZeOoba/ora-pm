@@ -29,8 +29,8 @@ export function OtherChargesReview({ row, list }: { row: Row; list: OtherCharges
       </span>
       <span className="mt-3 block">
         If one was, do not bill. This page cannot correct it: whoever maintains the database has to void those charges
-        and bill their total again as one CAM estimate for January 1 to December 31, {year}, not month by month. Then
-        recalculate, and enter any QuickBooks amount again if asked.
+        and bill their total again as one CAM estimate for January 1 to December 31, {year}, not month by month. Any
+        part of a charge that was for something else goes back as an &quot;other&quot; charge. Then recalculate, and enter any QuickBooks amount again if asked.
       </span>
     </>
   )
