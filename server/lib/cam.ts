@@ -275,6 +275,53 @@ export function resolvePriorEstimates(
   }
 }
 
+/** A live charge of type 'other' on a lease, as the true-up approval shows it to a person. */
+export interface OtherCharge {
+  id: string
+  charge_date: string
+  period_start: string
+  period_end: string
+  amount: number
+  description: string | null
+}
+
+/**
+ * The 'other' charges a person must rule out before a year's true-up is approved. Tax and insurance escrows
+ * are billed as type 'other' (0020), beside parking, storage and adjustments. The true-up subtracts only
+ * cam_estimate charges, and only the description says which kind a charge is, so nothing here guesses.
+ * The pool is the expenses DATED in the year, and what a tenant paid toward them can be billed before (last
+ * year's escrow funds a bill paid in January) or after (taxes billed in arrears). So: every charge dated, or
+ * covering a period, since January 1 of the year before, with no upper bound.
+ */
+export function otherChargesToReview(
+  charges: ReadonlyArray<Omit<OtherCharge, 'amount'> & { amount: number | string }>,
+  year: number,
+): OtherCharge[] {
+  const from = `${year - 1}-01-01`
+  return charges
+    .map((c) => {
+      const amount = Number(c.amount)
+      if (!Number.isFinite(amount)) throw new CAMTermsError(`The amount of the "other" charge dated ${c.charge_date} is not a number`)
+      return { id: c.id, charge_date: c.charge_date, period_start: c.period_start, period_end: c.period_end, amount, description: c.description ?? null }
+    })
+    .filter((c) => c.amount !== 0 && (c.period_end >= from || c.charge_date >= from))
+    .sort((a, b) => a.charge_date.localeCompare(b.charge_date) || a.id.localeCompare(b.id))
+}
+
+/** The expenses a lease's true-up bills a share of, for the question a person answers: "taxes or insurance".
+ *  Only categories with money in the year's pool: naming taxes when none are recovered would have a person
+ *  rebill an escrow the true-up never duplicated. Empty when the pool is. */
+export function poolExpensesLabel(byCategory: Record<ExpenseCategory, number>, categories: readonly ExpenseCategory[] | null): string {
+  const names = EXPENSE_CATEGORIES.filter((c) => byCategory[c] !== 0 && (categories === null || categories.includes(c))).map((c) => (c === 'other' ? 'other recoverable' : c))
+  return names.length > 1 ? `${names.slice(0, -1).join(', ')} or ${names[names.length - 1]}` : names.join()
+}
+
+/** "12 charge(s) of type "other" totalling $200.00", for the draft's warning and its approval record. */
+export function describeOtherCharges(charges: readonly OtherCharge[]): string {
+  const total = charges.reduce((s, c) => s + Math.round(c.amount * 100), 0) / 100
+  return `${charges.length} charge(s) of type "other" totalling $${total.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`
+}
+
 const isoOfDay = (day: number) => new Date(day * DAY_MS).toISOString().slice(0, 10)
 
 export interface CAMPoolLeaseInput {
