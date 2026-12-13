@@ -1,8 +1,8 @@
 import { ApiError } from '../../lib/api-error'
 
-/** A charge of type 'other' as POST /cam/:id/approve lists it (OtherCharge in server/lib/cam.ts). */
+/** A charge of type 'other' or utility_* as POST /cam/:id/approve lists it (OtherCharge in server/lib/cam.ts). */
 export type OtherCharge = {
-  id: string; charge_date: string; period_start: string; period_end: string; amount: number; description: string | null
+  id: string; type: string; charge_date: string; period_start: string; period_end: string; amount: number; description: string | null
 }
 /** poolExpenses: what this lease is billed a share of, in words ("taxes or insurance"). */
 export type OtherChargesToReview = { charges: OtherCharge[]; poolExpenses: string }
