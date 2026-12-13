@@ -148,7 +148,7 @@ if ($stalled) {
   Write-Error "Stopped after $invocation call(s): remaining did not decrease ($previousRemaining -> $remaining) - the same lease(s) are likely failing every attempt (bad payment method, revoked mandate, or a bad Stripe key). Investigate before re-running; repeating will not help."
 } elseif ($remaining -gt 0) {
   $failed = $true
-  Write-Error "Stopped after $invocation call(s) with $remaining autopay-eligible lease(s) still unprocessed this period (MAX_INVOCATIONS reached) - they have not been debited. Re-run after review."
+  Write-Error "Stopped after $invocation call(s) with $remaining autopay-eligible lease(s) still unprocessed this period (MAX_INVOCATIONS reached) - they have not been debited. After review, re-run it with the scheduled task's own re-run steps, not by calling this script directly."
 }
 if ($totalChargeErrors + $totalAutopayErrors -gt 0) {
   $failed = $true
