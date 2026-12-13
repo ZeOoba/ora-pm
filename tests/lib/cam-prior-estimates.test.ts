@@ -1,11 +1,20 @@
 // 0040: CAM estimates billed outside the app (audit 2026-12-10). The month arithmetic, what counts as an
 // answer, and what the CAM page asks for.
-import { describe, it, expect } from 'vitest'
+import { describe, it, expect, vi } from 'vitest'
 import { CAMTermsError, resolvePriorEstimates, unbilledEstimateMonths } from '../../server/lib/cam'
+import { createElement } from 'react'
+import { renderToStaticMarkup } from 'react-dom/server'
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
+
+vi.mock('../../src/lib/supabase', () => ({
+  supabase: { auth: { getSession: vi.fn().mockResolvedValue({ data: { session: null } }) } },
+}))
+
+import { CAMList } from '../../src/pages/cam/CAMList'
 import { parseDollars, priorEstimatesState } from '../../src/pages/cam/prior-estimates'
 
-const est = (period_start: string, period_end: string) => ({ period_start, period_end })
-const months = (s: string, e: string, est_: { period_start: string; period_end: string }[], y = 2026) => unbilledEstimateMonths(s, e, y, est_)
+const est = (period_start: string, period_end: string, amount: number | string = 600) => ({ amount, period_start, period_end })
+const months = (s: string, e: string, est_: ReturnType<typeof est>[], y = 2026) => unbilledEstimateMonths(s, e, y, est_)
 
 describe('unbilledEstimateMonths', () => {
   it('QuickBooks cutover on June 1: January to May are unbilled', () => {
@@ -16,12 +25,30 @@ describe('unbilledEstimateMonths', () => {
     expect(months('2026-03-31', '2026-06-01', [])).toEqual([3, 4, 5, 6])
     expect(months('2027-01-01', '2028-01-01', [])).toEqual([])
   })
-  it('a prorated estimate covers its month; a quarterly one covers three', () => {
-    expect(months('2026-03-15', '2026-04-30', [est('2026-03-15', '2026-03-31')])).toEqual([4])
-    expect(months('2026-01-01', '2026-04-30', [est('2026-01-01', '2026-03-31')])).toEqual([4])
+  it('a lease starting mid-month is covered by its own prorated estimate', () => {
+    // March 15-31 is 17 of 31 days: $329.03 of $600.
+    expect(months('2026-03-15', '2026-04-30', [est('2026-03-15', '2026-03-31', 329.03), est('2026-04-01', '2026-04-30')])).toEqual([])
+    expect(months('2026-03-15', '2026-04-30', [est('2026-03-15', '2026-03-31', 300), est('2026-04-01', '2026-04-30')])).toEqual([3])
   })
-  it('an estimate for days outside the term does not answer for the month', () => {
-    expect(months('2026-03-15', '2026-03-31', [est('2026-03-01', '2026-03-14')])).toEqual([3])
+  it('the cutover month billed in part is asked about', () => {
+    const rest = [7, 8, 9, 10, 11, 12].map((m) => est(`2026-${String(m).padStart(2, '0')}-01`, `2026-${String(m).padStart(2, '0')}-28`))
+    expect(months('2020-01-01', '2030-12-31', [est('2026-06-01', '2026-06-30', 320), ...rest])).toEqual([1, 2, 3, 4, 5, 6])
+    expect(months('2020-01-01', '2030-12-31', [est('2026-06-01', '2026-06-30', '320.00'), est('2026-06-01', '2026-06-30', '280.00'), ...rest])).toEqual([1, 2, 3, 4, 5])
+  })
+  it('cutover in the last month in effect has nothing to compare with, so it is asked about', () => {
+    expect(months('2020-01-01', '2026-12-31', [est('2026-12-01', '2026-12-31', 300)])).toContain(12)
+    expect(months('2020-01-01', '2026-01-31', [est('2026-01-01', '2026-01-31', 300)])).toEqual([1])
+    expect(months('2026-12-01', '2030-12-31', [est('2026-12-01', '2026-12-31')])).toEqual([])
+  })
+  it('the last month of a fully billed year is not asked about; a step-up asks for the month before it', () => {
+    const all = (f: (m: number) => number) => [...Array(12).keys()].map((i) => est(`2026-${String(i + 1).padStart(2, '0')}-01`, `2026-${String(i + 1).padStart(2, '0')}-28`, f(i + 1)))
+    expect(months('2020-01-01', '2030-12-31', all(() => 600))).toEqual([])
+    expect(months('2020-01-01', '2030-12-31', all((m) => (m < 7 ? 600 : 650)))).toEqual([6])
+    expect(months('2020-01-01', '2026-12-10', all((m) => (m < 12 ? 600 : 193.55)))).toEqual([])
+  })
+  it('a lump, a quarter or a $0 charge does not answer for its months', () => {
+    expect(months('2026-01-01', '2026-03-31', [est('2026-01-01', '2026-03-31')])).toEqual([1, 2, 3])
+    expect(months('2026-01-01', '2026-02-28', [est('2026-01-01', '2026-01-31', 0), est('2026-02-01', '2026-02-28', 0)])).toEqual([1, 2])
   })
   it('leap February', () => {
     expect(months('2028-02-29', '2028-02-29', [], 2028)).toEqual([2])
@@ -34,34 +61,49 @@ describe('unbilledEstimateMonths', () => {
 
 describe('resolvePriorEstimates', () => {
   it('an answer counts only for exactly the unbilled months, in any order', () => {
-    expect(resolvePriorEstimates([1, 2, 10], { amount: 50, months: [10, 1, 2] })).toEqual({ amount: 50, blocker: null })
+    expect(resolvePriorEstimates([1, 2, 10], 35, { amount: 50, months: [10, 1, 2], billedInApp: 35 })).toEqual({ amount: 50, blocker: null })
     for (const m of [[1, 2], [1, 2, 11], [], null]) {
-      const r = resolvePriorEstimates([1, 2, 10], { amount: 50, months: m })
+      const r = resolvePriorEstimates([1, 2, 10], 35, { amount: 50, months: m, billedInApp: 35 })
       expect(r.amount).toBe(0)
-      expect(r.blocker).toMatch(/no longer match/)
+      expect(r.blocker).toMatch(/changed after the amount/)
     }
+    for (const b of [0, 35.01, null]) expect(resolvePriorEstimates([1], 35, { amount: 50, months: [1], billedInApp: b })).toMatchObject({ amount: 0, blocker: expect.any(String) as string })
   })
   it('an answer left over once the app covers every month is not counted, and blocks', () => {
-    expect(resolvePriorEstimates([], { amount: 50, months: [1] })).toMatchObject({ amount: 0, blocker: expect.any(String) as string })
+    expect(resolvePriorEstimates([], 0, { amount: 50, months: [1], billedInApp: 0 })).toMatchObject({ amount: 0, blocker: expect.any(String) as string })
   })
   it('nothing unbilled and no answer: nothing to ask', () => {
-    expect(resolvePriorEstimates([], { amount: null, months: null })).toEqual({ amount: 0, blocker: null })
+    expect(resolvePriorEstimates([], 0, { amount: null, months: null, billedInApp: null })).toEqual({ amount: 0, blocker: null })
   })
   it('a malformed stored amount is refused', () => {
-    for (const a of [NaN, -1, Infinity]) expect(() => resolvePriorEstimates([1], { amount: a, months: [1] })).toThrow(CAMTermsError)
+    for (const a of [NaN, -1, Infinity]) expect(() => resolvePriorEstimates([1], 0, { amount: a, months: [1], billedInApp: 0 })).toThrow(CAMTermsError)
   })
 })
 
 describe('what the CAM page asks for', () => {
-  const row = { estimate_months_unbilled: [1, 2], prior_system_estimates: null, prior_system_estimate_months: null, recovery_basis: 'full_pro_rata' as const, estimated_cam_paid: 0 }
-  it('matches the server gate', () => {
+  const row = { share_basis: 'lease_stated_pct' as const, prior_estimates_needed: true, prior_system_estimates: null }
+  it('follows the decision the server saved', () => {
     expect(priorEstimatesState(row)).toBe('needed')
-    expect(priorEstimatesState({ ...row, prior_system_estimates: 0, prior_system_estimate_months: [2, 1] })).toBe('answered')
-    expect(priorEstimatesState({ ...row, prior_system_estimates: 9, prior_system_estimate_months: [1] })).toBe('needed')
-    expect(priorEstimatesState({ ...row, estimate_months_unbilled: [], prior_system_estimates: 9, prior_system_estimate_months: [1] })).toBe('needed')
-    expect(priorEstimatesState({ ...row, estimate_months_unbilled: [] })).toBe('not_needed')
-    expect(priorEstimatesState({ ...row, recovery_basis: 'none_gross' })).toBe('not_needed')
-    expect(priorEstimatesState({ ...row, recovery_basis: 'none_gross', estimated_cam_paid: 5 })).toBe('needed')
+    expect(priorEstimatesState({ ...row, prior_system_estimates: 9 })).toBe('needed') // stale
+    expect(priorEstimatesState({ ...row, prior_estimates_needed: false, prior_system_estimates: 0 })).toBe('answered')
+    expect(priorEstimatesState({ ...row, prior_estimates_needed: false })).toBe('not_needed')
+    expect(priorEstimatesState({ ...row, prior_estimates_needed: null })).toBe('recalculate')
+    expect(priorEstimatesState({ ...row, prior_estimates_needed: false, share_basis: null })).toBe('recalculate')
+  })
+  it('Approve & Bill is enabled only when nothing is outstanding, and the entry link shows when it is', () => {
+    const page = (over: object) => {
+      const qc = new QueryClient()
+      qc.setQueryData(['cam'], [{
+        id: 'r', lease_id: 'l', reconciliation_year: new Date().getFullYear() - 1, status: 'draft', estimated_cam_paid: 0, actual_cam_owed: 5,
+        true_up_amount: 5, tenant_pro_rata_share_pct: 0.1, recovery_basis: 'full_pro_rata', basis_warnings: null, leases: null, ...row, ...over,
+      }])
+      const html = renderToStaticMarkup(createElement(QueryClientProvider, { client: qc }, createElement(CAMList)))
+      const button = /<button[^>]*>(?:(?!<button).)*Approve &amp; Bill/.exec(html)?.[0] ?? 'missing'
+      return { disabled: / disabled=""/.test(button), link: html.includes('Enter estimates billed in QuickBooks') }
+    }
+    expect(page({})).toEqual({ disabled: true, link: true })
+    expect(page({ prior_estimates_needed: null })).toEqual({ disabled: true, link: false })
+    expect(page({ prior_estimates_needed: false })).toEqual({ disabled: false, link: false })
   })
   it('a blank or ambiguous amount is never read as 0', () => {
     for (const t of ['', ' ', '-5', '1.234', '1,23', '12,34.00', 'abc', '1e3', '(50)']) expect(parseDollars(t)).toBeNull()

@@ -1,20 +1,16 @@
 import type { CAMReconciliation } from '../../types'
 
-// 0040: CAM estimates billed outside the app. The server decides (server/lib/cam.ts resolvePriorEstimates
-// and the approve gate); this only says what the CAM page should ask for.
-export type PriorEstimatesState = 'not_needed' | 'needed' | 'answered'
+// 0040: CAM estimates billed outside the app. The server decides and saves its decision on the draft
+// (prior_estimates_needed); this only turns it into what the CAM page shows.
+//   recalculate  no current decision: calculated before 0040, or its last recalculation was refused
+export type PriorEstimatesState = 'not_needed' | 'needed' | 'answered' | 'recalculate'
 
-type Row = Pick<CAMReconciliation,
-  'estimate_months_unbilled' | 'prior_system_estimates' | 'prior_system_estimate_months' | 'recovery_basis' | 'estimated_cam_paid'>
-
-const key = (months: readonly number[]) => [...months].sort((a, b) => a - b).join()
+type Row = Pick<CAMReconciliation, 'share_basis' | 'prior_estimates_needed' | 'prior_system_estimates'>
 
 export function priorEstimatesState(row: Row): PriorEstimatesState {
-  const unbilled = row.estimate_months_unbilled ?? []
-  const answered = row.prior_system_estimates != null
-  if (answered) return key(unbilled) === key(row.prior_system_estimate_months ?? []) ? 'answered' : 'needed'
-  if (unbilled.length === 0) return 'not_needed'
-  return row.recovery_basis === 'none_gross' && Number(row.estimated_cam_paid) === 0 ? 'not_needed' : 'needed'
+  if (row.prior_estimates_needed == null || row.share_basis === null) return 'recalculate'
+  if (row.prior_estimates_needed) return 'needed'
+  return row.prior_system_estimates == null ? 'not_needed' : 'answered'
 }
 
 const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec']

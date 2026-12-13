@@ -373,8 +373,11 @@ type ReconciliationPatch = {
   /** 0026: the categories the pool summed (null = all) and the prorated cap when it bound. */
   recoverable_categories: ExpenseCategory[] | null
   cam_annual_cap_applied: number | null
-  /** 0040: months in effect with no estimate in the app. */
+  /** 0040: months in effect the app did not bill in full, what it did bill for the year, and whether
+   *  approval is blocked on an answer (what the CAM page acts on). */
   estimate_months_unbilled: number[]
+  estimates_billed_in_app: number
+  prior_estimates_needed: boolean
   status: 'draft'
 }
 type Computed =
@@ -383,6 +386,7 @@ type Computed =
     /** 0040: why this cannot be approved yet (estimates billed outside the app unanswered), or null. */
     blocker: string | null
     unbilledMonths: number[]
+    billedInApp: number
   }
   /** The lease's terms or data do not support a reconciliation (422/400): the user fixes data. */
   | { kind: 'refused'; message: string; httpStatus: 422 | 400 }
@@ -529,20 +533,21 @@ async function computeReconciliation(db: Db, lease_id: string, reconciliation_ye
   // 0040: plus what a person recorded as billed outside the app for the months it has no estimate for.
   const { data: saved, error: savedErr } = await db
     .from('cam_reconciliations')
-    .select('prior_system_estimates, prior_system_estimate_months')
+    .select('prior_system_estimates, prior_system_estimate_months, prior_system_app_billed')
     .eq('lease_id', lease_id)
     .eq('reconciliation_year', reconciliation_year)
     .maybeSingle()
   if (savedErr) return { kind: 'db_error', error: savedErr, label: 'Failed to load the CAM estimates billed outside the app' }
-  const answer = saved as { prior_system_estimates: number | string | null; prior_system_estimate_months: number[] | null } | null
+  const answer = saved as { prior_system_estimates: number | string | null; prior_system_estimate_months: number[] | null; prior_system_app_billed: number | string | null } | null
   const term = loaded.leases.find((l) => l.id === lease_id)
   if (!term) return refused('Lease is missing from its CAM pool')
   let unbilledMonths: number[]
   let prior: { amount: number; blocker: string | null }
   try {
     unbilledMonths = unbilledEstimateMonths(term.start_date, term.end_date, reconciliation_year, camCharges ?? [])
-    prior = resolvePriorEstimates(unbilledMonths, {
+    prior = resolvePriorEstimates(unbilledMonths, billedInApp, {
       amount: numOrNull(answer?.prior_system_estimates), months: answer?.prior_system_estimate_months ?? null,
+      billedInApp: numOrNull(answer?.prior_system_app_billed),
     })
   } catch (err) {
     if (err instanceof CAMTermsError) return refused(err.message)
@@ -594,6 +599,7 @@ async function computeReconciliation(db: Db, lease_id: string, reconciliation_ye
     warnings,
     blocker,
     unbilledMonths,
+    billedInApp,
     patch: {
       total_property_recoverable_expenses,
       tenant_pro_rata_share_pct: result.tenantProRataSharePct,
@@ -606,6 +612,8 @@ async function computeReconciliation(db: Db, lease_id: string, reconciliation_ye
       recoverable_categories: recoverableCategories === null ? null : [...recoverableCategories],
       cam_annual_cap_applied: result.capApplied,
       estimate_months_unbilled: unbilledMonths,
+      estimates_billed_in_app: billedInApp,
+      prior_estimates_needed: blocker !== null,
       status: 'draft',
     },
   }
@@ -749,8 +757,9 @@ camRouter.post('/calculate', async (c) => {
 })
 
 // 0040: record the CAM estimates billed outside the app (QuickBooks) for the months it has none, and
-// reprice the draft. Body: { amount, months, note }; amount null clears the answer. `months` is what the
-// page showed and must equal what the server computes now, so nobody answers for months they did not see.
+// reprice the draft. Body: { amount, months, billed_in_app, note }; amount null clears the answer. months
+// and billed_in_app are what the page showed and must equal what the server computes now, so nobody
+// answers for figures they did not see.
 // Two writes, safe in between: the first also strips share_basis, which /approve and the SQL function
 // refuse, so a failed or interrupted repricing leaves a draft that cannot be billed.
 camRouter.put('/:id/prior-estimates', async (c) => {
@@ -758,7 +767,7 @@ camRouter.put('/:id/prior-estimates', async (c) => {
   const id = c.req.param('id')
   const parsed = CamPriorEstimatesSchema.safeParse(await c.req.json().catch(() => null))
   if (!parsed.success) return c.json({ error: parsed.error.flatten().fieldErrors }, 422)
-  const { amount, months, note } = parsed.data
+  const { amount, months, billed_in_app, note } = parsed.data
   const by = c.get('adminEmail')
   if (!by) return c.json({ error: 'No signed-in admin to record this against' }, 403)
 
@@ -777,8 +786,8 @@ camRouter.put('/:id/prior-estimates', async (c) => {
     const { message, httpStatus } = before
     return c.json({ error: message }, httpStatus)
   }
-  if (amount !== null && !sameMonths(before.unbilledMonths, months)) {
-    return c.json({ error: 'The months with no CAM estimate in this app have changed. Recalculate, reload and enter the amount again.' }, 409)
+  if (amount !== null && !(sameMonths(before.unbilledMonths, months) && cents(before.billedInApp) === cents(billed_in_app))) {
+    return c.json({ error: 'The CAM estimates billed in this app have changed since the page loaded. Recalculate, reload and enter the amount again.' }, 409)
   }
   if (amount !== null && before.unbilledMonths.length === 0) {
     return c.json({ error: 'This app billed a CAM estimate for every month of the lease that year, so there is nothing to enter.' }, 422)
@@ -789,6 +798,7 @@ camRouter.put('/:id/prior-estimates', async (c) => {
   const { data: saved, error: saveErr } = await writeDraft({
     prior_system_estimates: amount,
     prior_system_estimate_months: amount === null ? null : before.unbilledMonths,
+    prior_system_app_billed: amount === null ? null : before.billedInApp,
     prior_system_estimates_by: amount === null ? null : by,
     prior_system_estimates_at: amount === null ? null : new Date().toISOString(),
     prior_system_estimates_note: amount === null ? null : note,
@@ -957,8 +967,9 @@ camRouter.post('/:id/approve', async (c) => {
     return approveRefusal(c, { outcome: 'live_mismatch', charge_amount: posted.amount }, r)
   }
 
-  // Stage 1. A balanced draft posts nothing and bills nothing, so it needs no recompute.
-  if (trueUp !== 0 && posted.kind === 'none') {
+  // Stage 1. A balanced draft is recomputed too (0040): it posts nothing, but "no true-up required" is
+  // a false answer when the estimates are unanswered or the data has moved since.
+  if (posted.kind === 'none') {
     const now = await computeReconciliation(db, r.lease_id, r.reconciliation_year)
     if (now.kind === 'db_error') return dbError(c, now.error, now.label)
     if (now.kind !== 'ok') {
@@ -966,7 +977,10 @@ camRouter.post('/:id/approve', async (c) => {
       return c.json({ error: `This draft is stale: recalculating it now is refused (${why}). Fix the data and recalculate before approving.` }, 409)
     }
     // 0040: estimates billed outside the app are unanswered, so the true-up may bill them again.
-    if (now.blocker) return c.json({ error: `${now.blocker} Nothing was posted.` }, 409)
+    if (now.blocker) {
+      const first = (rec as Record<string, unknown>).prior_estimates_needed === true ? '' : 'Recalculate this draft first. '
+      return c.json({ error: `${first}${now.blocker} Nothing was posted.` }, 409)
+    }
     const mismatch = draftMismatch(rec as Record<string, unknown>, now.patch)
     if (mismatch) {
       return c.json({ error: `This draft is stale: the lease, property or expense data changed since it was calculated (${mismatch}). Recalculate it before approving.` }, 409)

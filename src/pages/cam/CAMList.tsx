@@ -412,11 +412,12 @@ export function CAMList() {
                     {/* NULL basis = pre-0021 (leased SF) or a refused recalculation (REFUTE H2); approve 409s both. */}
                     {row.share_basis ? SHARE_BASIS_LABEL[row.share_basis] : 'No valid basis: recalculate'}
                     {row.recovery_basis && <span> · {RECOVERY_BASIS_LABEL[row.recovery_basis]}</span>}
+                    {row.status === 'draft' && prior === 'recalculate' && row.share_basis && <p className="text-amber-600">Recalculate before approving</p>}
                     {row.basis_warnings && <p className="text-amber-600">{row.basis_warnings}</p>}
                   </td>
                   <td className="px-4 py-3 font-mono text-foreground">
                     {formatCurrency(row.estimated_cam_paid)}
-                    {row.status === 'draft' && prior !== 'not_needed' && (
+                    {row.status === 'draft' && (prior === 'needed' || prior === 'answered') && (
                       <button
                         type="button"
                         onClick={() => setPriorRow(row)}
@@ -442,10 +443,10 @@ export function CAMList() {
                     {row.status === 'draft' ? (
                       <button
                         onClick={() => { setDialogRow(row); setConfirmRow(row) }}
-                        disabled={isApproving || prior === 'needed'}
-                        title={prior === 'needed' ? 'Enter the CAM estimates billed in QuickBooks first' : undefined}
+                        disabled={isApproving || prior === 'needed' || prior === 'recalculate'}
+                        title={prior === 'needed' ? 'Enter the CAM estimates billed in QuickBooks first' : prior === 'recalculate' ? 'Recalculate this draft first' : undefined}
                         className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded text-xs font-medium transition-colors
-                          ${isApproving || prior === 'needed'
+                          ${isApproving || prior === 'needed' || prior === 'recalculate'
                             ? 'bg-muted text-muted-foreground cursor-not-allowed'
                             : 'bg-status-active text-white hover:bg-status-active/90'
                           }`}

@@ -26,9 +26,8 @@ let pg: PGlite
 beforeAll(async () => {
   pg = new PGlite({ extensions: { btree_gist } })
   await pg.exec(STUBS)
-  for (const f of readdirSync(DIR).filter((x) => x.endsWith('.sql')).sort()) {
-    await pg.exec(readFileSync(join(DIR, f), 'utf8'))
-  }
+  // The row below is inserted BEFORE 0040 runs: it stands for the drafts already in production.
+  for (const f of readdirSync(DIR).filter((x) => x.endsWith('.sql') && x < FILE).sort()) await pg.exec(readFileSync(join(DIR, f), 'utf8'))
   await pg.exec(`
     INSERT INTO properties (id, name, address, city, state, zip) VALUES ('10000000-0000-0000-0000-0000000000a1', 'P', '1 Main', 'Easton', 'MD', '21601');
     INSERT INTO units (id, property_id, suite, sf) VALUES ('20000000-0000-0000-0000-0000000000a1', '10000000-0000-0000-0000-0000000000a1', '507', 6000);
@@ -36,17 +35,19 @@ beforeAll(async () => {
     INSERT INTO leases (id, tenant_id, unit_id, start_date, end_date, base_rent_monthly)
       VALUES (${LEASE}, '30000000-0000-0000-0000-0000000000a1', '20000000-0000-0000-0000-0000000000a1', '2024-07-01', '2029-06-30', 1000);
   `)
+  await pg.exec(`INSERT INTO cam_reconciliations ${YEAR_ROW}`)
+  for (const f of readdirSync(DIR).filter((x) => x.endsWith('.sql') && x >= FILE).sort()) await pg.exec(readFileSync(join(DIR, f), 'utf8'))
 }, 120_000)
 
 afterAll(async () => { await pg?.close() })
 
 const YEAR_ROW = `(lease_id, reconciliation_year, total_property_recoverable_expenses, tenant_pro_rata_share_pct, estimated_cam_paid, actual_cam_owed, true_up_amount)
   VALUES (${LEASE}, 2025, 25000, 0.02, 0, 500, 500)`
-const FULL = { prior_system_estimates: '0', prior_system_estimate_months: `'{1,2}'`, prior_system_estimates_by: `'a@example.test'`, prior_system_estimates_at: 'now()', prior_system_estimates_note: `'ledger'` }
+const FULL = { prior_system_estimates: '0', prior_system_estimate_months: `'{1,2}'`, prior_system_app_billed: '35', prior_system_estimates_by: `'a@example.test'`, prior_system_estimates_at: 'now()', prior_system_estimates_note: `'ledger'` }
 const set = (v: Record<string, string>) => pg.exec(`UPDATE cam_reconciliations SET ${Object.entries(v).map(([k, x]) => `${k} = ${x}`).join(', ')}`)
 
 describe('migration 0040 on real Postgres', () => {
-  beforeEach(async () => { await pg.exec(`BEGIN; INSERT INTO cam_reconciliations ${YEAR_ROW}`) })
+  beforeEach(async () => { await pg.exec('BEGIN') })
   afterEach(async () => { await pg.exec('ROLLBACK') })
 
   it('leaves an existing draft unanswered and its figures alone', async () => {
