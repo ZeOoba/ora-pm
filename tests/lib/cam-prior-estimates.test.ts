@@ -133,10 +133,10 @@ describe('what the CAM page asks for', () => {
       'Estimates and escrows billed in QuickBooks',
       'billed the tenant for 2025 toward the costs this lease recovers (taxes, insurance, maintenance, utilities, management, capital and other recoverable expenses)',
       // Review of 1c67eda: an annual lump, or an escrow for next year's bill, has no other true-up to be credited in.
-      'Include CAM estimates and any separate tax, insurance or other escrow for 2025, even if it was one annual amount or was for a bill due later',
-      'Include an escrow for another year if it was for a bill dated in 2025',
+      'Include CAM estimates and any separate tax, insurance or other escrow toward those costs for 2025, even if it was one annual amount or was for a bill due later',
+      'Include anything billed toward those costs for another year, such as an escrow or reimbursement, if it was for a bill dated in 2025',
       'Leave out rent, parking and anything another true-up already credited',
-      'Check that the 2025 bills these escrows were for are entered in this app as expenses',
+      'Check that the 2025 bills these amounts were for are entered in this app as recoverable expenses',
     ]) expect(all).toContain(part)
     expect(all).not.toContain('those months')
     expect(text({ recoverable_categories: ['taxes'] })).toContain('recovers (taxes)')

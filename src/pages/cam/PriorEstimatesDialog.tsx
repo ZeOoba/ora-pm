@@ -59,10 +59,10 @@ export function PriorEstimatesDialog({ row, onClose }: { row: Row; onClose: () =
         </DialogHeader>
         {months.length > 0 && (
           <ul className="list-disc space-y-1 pl-5 text-sm text-muted-foreground">
-            <li>Include CAM estimates and any separate tax, insurance or other escrow for {row.reconciliation_year}, even if it was one annual amount or was for a bill due later. The tenant can be billed twice for anything left out.</li>
-            <li>Include an escrow for another year if it was for a bill dated in {row.reconciliation_year}.</li>
+            <li>Include CAM estimates and any separate tax, insurance or other escrow toward those costs for {row.reconciliation_year}, even if it was one annual amount or was for a bill due later. The tenant can be billed twice for anything left out.</li>
+            <li>Include anything billed toward those costs for another year, such as an escrow or reimbursement, if it was for a bill dated in {row.reconciliation_year}.</li>
             <li>Leave out rent, parking and anything another true-up already credited.</li>
-            <li>Check that the {row.reconciliation_year} bills these escrows were for are entered in this app as expenses.</li>
+            <li>Check that the {row.reconciliation_year} bills these amounts were for are entered in this app as recoverable expenses.</li>
           </ul>
         )}
         {billedInApp > 0 && (
