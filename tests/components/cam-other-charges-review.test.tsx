@@ -1,4 +1,5 @@
 import { describe, it, expect } from 'vitest'
+import { readFileSync } from 'node:fs'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { createElement } from 'react'
 import { OtherChargesReview } from '../../src/pages/cam/OtherChargesReview'
@@ -6,22 +7,34 @@ import { otherChargesToReview } from '../../src/pages/cam/other-charges'
 import { ApiError } from '../../src/lib/api-error'
 
 const charge = { id: 'a', charge_date: '2025-03-01', period_start: '2025-03-01', period_end: '2025-03-31', amount: 812.5, description: 'Tax escrow' }
-const refusal = { error: 'x', code: 'other_charges_unreviewed', other_charges: [charge] }
+const refusal = { error: 'x', code: 'other_charges_unreviewed', other_charges: [charge], pool_expenses: 'taxes or insurance' }
 
 describe('review of the charges a CAM true-up does not subtract', () => {
   it('opens only for the refusal that lists them', () => {
-    expect(otherChargesToReview(new ApiError('x', 409, refusal))).toEqual([charge])
+    expect(otherChargesToReview(new ApiError('x', 409, refusal))).toEqual({ charges: [charge], poolExpenses: 'taxes or insurance' })
     for (const err of [
       new Error('x'), new ApiError('x', 500, refusal), new ApiError('x', 409, null), new ApiError('x', 409, { error: 'stale' }),
       new ApiError('x', 409, { ...refusal, other_charges: [] }), new ApiError('x', 409, { ...refusal, other_charges: undefined }),
+      new ApiError('x', 409, { ...refusal, pool_expenses: undefined }),
     ]) expect(otherChargesToReview(err)).toBeNull()
   })
 
-  it('shows every charge with its date, description and amount, and what a yes means', () => {
+  it('shows every charge with its period, what the lease recovers, and what a yes means', () => {
     const html = renderToStaticMarkup(createElement(OtherChargesReview, {
-      year: 2025, tenant: 'Acme Test LLC', charges: [charge, { ...charge, id: 'b', amount: 40, description: ' ' }],
+      row: { true_up_amount: 200, reconciliation_year: 2025, leases: { tenants: { name: 'Acme Test LLC' } } },
+      list: { charges: [charge, { ...charge, id: 'b', amount: 40, description: ' ' }], poolExpenses: 'taxes or insurance' },
     }))
-    for (const s of ['Acme Test LLC', '2025-03-01', 'Tax escrow', '$812.50', 'No description', '$40.00', 'bill the tenant for it twice', 'do not bill']) expect(html).toContain(s)
+    for (const s of ['Acme Test LLC', '$200.00', '2025 taxes or insurance', 'Billed 2025-03-01 for 2025-03-01 to 2025-03-31', 'Tax escrow', '$812.50', 'No description', '$40.00', 'billed to the tenant twice', 'or for another year, is fine', 'do not bill', 'periods inside 2025']) expect(html).toContain(s)
     expect(html).not.toMatch(/<(div|p|ul|table)\b/) // rendered inside the dialog's <p>
+  })
+})
+
+describe('CAMList wiring', () => {
+  const src = readFileSync(new URL('../../src/pages/cam/CAMList.tsx', import.meta.url), 'utf8')
+  it('asks about the reconciliation year, and sends ids only from the review dialog', () => {
+    expect(src).toContain('Did any of these pay toward ${review.row.reconciliation_year} expenses?')
+    expect(src.match(/handleApprove\(/g)).toHaveLength(3) // definition, first confirm, review dialog
+    expect(src).toContain('void handleApprove(confirmRow)')
+    expect(src).toContain('void handleApprove(review.row, review.list)')
   })
 })

@@ -2,7 +2,7 @@ import { Hono } from 'hono'
 import { getDb } from '../db/client'
 import {
   assertBaseYearCategoriesMatch, assertCamReconciled, assertDenominatorCoversPool, assertNoStaleClosedLeases, assertValidCategories, calculateCAMTrueUp,
-  computeCamPool, CAMTermsError, describeOtherCharges, EXPENSE_CATEGORIES, otherChargesToReview, overRecoveryWarningByCategory, peakConcurrentLeasedSF, poolForCategories,
+  computeCamPool, CAMTermsError, describeOtherCharges, EXPENSE_CATEGORIES, otherChargesToReview, overRecoveryWarningByCategory, peakConcurrentLeasedSF, poolExpensesLabel, poolForCategories,
   resolvePriorEstimates, resolveTenantShare, sameMonths, unbilledEstimateMonths, type CAMPool, type CAMRentType, type ExpenseCategory, type OtherCharge, type ResolvedShare,
 } from '../lib/cam'
 import { CamApproveSchema, CamCalculateSchema, CamPriorEstimatesSchema, CamRecoverableQuerySchema } from '../lib/schemas'
@@ -389,6 +389,9 @@ type Computed =
     billedInApp: number
     /** Charges the true-up does not subtract that may be tax or insurance escrows (type 'other'). */
     otherCharges: OtherCharge[]
+    otherChargesWarning: string | null
+    /** The expenses this lease is billed a share of, in words. */
+    poolExpenses: string
   }
   /** The lease's terms or data do not support a reconciliation (422/400): the user fixes data. */
   | { kind: 'refused'; message: string; httpStatus: 422 | 400 }
@@ -602,6 +605,10 @@ async function computeReconciliation(db: Db, lease_id: string, reconciliation_ye
 
   // Non-blocking warnings travel with every successful response (and are saved on the draft).
   // The denominator warning (H1) only bears on a computed share; a stated share ignores the RSF.
+  const poolExpenses = poolExpensesLabel(recoverableCategories)
+  const otherChargesWarning = otherCharges.length === 0 ? null
+    : `This lease has ${describeOtherCharges(otherCharges)} since January 1, ${reconciliation_year - 1}, which this true-up does not subtract. `
+      + `Before it is approved, a person must confirm that none of them paid toward ${reconciliation_year} ${poolExpenses}.`
   const warnings = [
     ...share.warnings,
     ...(poolShares.poolWarning ? [poolShares.poolWarning] : []),
@@ -609,10 +616,7 @@ async function computeReconciliation(db: Db, lease_id: string, reconciliation_ye
     ...(holdoverFlag ? [holdoverFlag] : []),
     ...result.warnings,
     ...(blocker ? [blocker] : []),
-    ...(otherCharges.length > 0
-      ? [`This lease has ${describeOtherCharges(otherCharges)} since January 1, ${reconciliation_year} that this true-up does not subtract. `
-        + 'Approving will ask whether any of them is a tax, insurance or CAM payment.']
-      : []),
+    ...(otherChargesWarning ? [otherChargesWarning] : []),
   ]
   return {
     kind: 'ok',
@@ -621,6 +625,8 @@ async function computeReconciliation(db: Db, lease_id: string, reconciliation_ye
     unbilledMonths,
     billedInApp,
     otherCharges,
+    otherChargesWarning,
+    poolExpenses,
     patch: {
       total_property_recoverable_expenses,
       tenant_pro_rata_share_pct: result.tenantProRataSharePct,
@@ -959,7 +965,15 @@ function approveRefusal(c: Parameters<typeof dbError>[0], o: ApproveRefusal, r: 
 camRouter.post('/:id/approve', async (c) => {
   const db = getDb(c.env)
   const id = c.req.param('id')
-  const input = CamApproveSchema.safeParse(await c.req.json().catch(() => ({})))
+  // No body is an approval with nothing reviewed; a body that does not parse is an error, not that.
+  const text = await c.req.text()
+  let raw: unknown = {}
+  try {
+    if (text.trim() !== '') raw = JSON.parse(text)
+  } catch {
+    raw = null
+  }
+  const input = CamApproveSchema.safeParse(raw)
   if (!input.success) return c.json({ error: input.error.flatten().fieldErrors }, 422)
   const { data: rec, error: recErr } = await db
     .from('cam_reconciliations')
@@ -1009,14 +1023,16 @@ camRouter.post('/:id/approve', async (c) => {
       return c.json({ error: `This draft is stale: the lease, property or expense data changed since it was calculated (${mismatch}). Recalculate it before approving.` }, 409)
     }
     // Tax and insurance escrows are billed as type 'other' and not subtracted, so the true-up would bill
-    // them again. A person must have seen exactly these charges and said none of them is one.
+    // them again. A person must have seen exactly these charges and said none of them paid toward this
+    // lease's pool. Like the check above, it does not see a charge posted between here and stage 2.
     if (now.otherCharges.length > 0) {
       const reviewed = new Set(input.data.reviewed_other_charge_ids ?? [])
       if (reviewed.size !== now.otherCharges.length || !now.otherCharges.every((ch) => reviewed.has(ch.id))) {
         return c.json({
           error: `This lease has ${describeOtherCharges(now.otherCharges)} that this true-up does not subtract. `
-            + 'Confirm that none of them is a tax, insurance or CAM payment before approving. Nothing was posted.',
+            + `Confirm that none of them paid toward ${r.reconciliation_year} ${now.poolExpenses} before approving. Nothing was posted.`,
           code: 'other_charges_unreviewed',
+          pool_expenses: now.poolExpenses,
           other_charges: now.otherCharges,
         }, 409)
       }
@@ -1026,9 +1042,10 @@ camRouter.post('/:id/approve', async (c) => {
       const { data: noted, error: noteErr } = await db
         .from('cam_reconciliations')
         .update({
-          basis_warnings: [now.patch.basis_warnings, `${by} confirmed on ${new Date().toISOString().slice(0, 10)} that `
-            + `${describeOtherCharges(now.otherCharges)} include no tax, insurance or CAM payment for ${r.reconciliation_year}.`]
-            .filter(Boolean).join('\n'),
+          // The confirmation replaces the warning that asked for it.
+          basis_warnings: [...now.warnings.filter((w) => w !== now.otherChargesWarning),
+            `${by} confirmed on ${new Date().toISOString().slice(0, 10)} that none of ${describeOtherCharges(now.otherCharges)} `
+            + `paid toward ${r.reconciliation_year} ${now.poolExpenses}.`].join('\n'),
         })
         .eq('id', id)
         .eq('status', 'draft')

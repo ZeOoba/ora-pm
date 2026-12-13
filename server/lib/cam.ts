@@ -289,14 +289,15 @@ export interface OtherCharge {
  * The 'other' charges a person must rule out before a year's true-up is approved. Tax and insurance escrows
  * are billed as type 'other' (0020), beside parking, storage and adjustments. The true-up subtracts only
  * cam_estimate charges, and only the description says which kind a charge is, so nothing here guesses.
- * Every charge dated, or covering a period, on or after January 1 of the year: there is no upper bound,
- * because a year's taxes are often billed the year after.
+ * The pool is the expenses DATED in the year, and what a tenant paid toward them can be billed before (last
+ * year's escrow funds a bill paid in January) or after (taxes billed in arrears). So: every charge dated, or
+ * covering a period, since January 1 of the year before, with no upper bound.
  */
 export function otherChargesToReview(
   charges: ReadonlyArray<Omit<OtherCharge, 'amount'> & { amount: number | string }>,
   year: number,
 ): OtherCharge[] {
-  const from = `${year}-01-01`
+  const from = `${year - 1}-01-01`
   return charges
     .map((c) => {
       const amount = Number(c.amount)
@@ -305,6 +306,13 @@ export function otherChargesToReview(
     })
     .filter((c) => c.amount !== 0 && (c.period_end >= from || c.charge_date >= from))
     .sort((a, b) => a.charge_date.localeCompare(b.charge_date) || a.id.localeCompare(b.id))
+}
+
+/** The expenses a lease's true-up bills a share of, for the question a person answers: "taxes or insurance". */
+export function poolExpensesLabel(categories: readonly ExpenseCategory[] | null): string {
+  if (categories === null) return 'taxes, insurance, maintenance or any other recoverable expense'
+  const names = categories.map((c) => (c === 'other' ? 'other recoverable expenses' : c))
+  return names.length > 1 ? `${names.slice(0, -1).join(', ')} or ${names[names.length - 1]}` : names.join()
 }
 
 /** "12 charge(s) of type "other" totalling $200.00", for the draft's warning and its approval record. */
