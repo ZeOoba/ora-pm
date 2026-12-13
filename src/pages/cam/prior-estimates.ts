@@ -16,6 +16,13 @@ export function priorEstimatesState(row: Row): PriorEstimatesState {
 const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec']
 export const monthList = (months: readonly number[]) => months.map((m) => MONTHS[m - 1]).join(', ')
 
+const CATEGORIES = ['taxes', 'insurance', 'maintenance', 'utilities', 'management', 'capital', 'other']
+/** The expenses a draft bills a share of, in words: "taxes and insurance". null = every category. */
+export function recoveredExpenses(categories: readonly string[] | null | undefined): string {
+  const names = CATEGORIES.filter((c) => !categories || categories.includes(c)).map((c) => (c === 'other' ? 'other recoverable expenses' : c))
+  return names.length > 1 ? `${names.slice(0, -1).join(', ')} and ${names[names.length - 1]}` : names.join()
+}
+
 /** Dollars typed by a person, or null when it is not a plain non-negative amount in dollars and cents. */
 export function parseDollars(text: string): number | null {
   const t = text.trim().replace(/^\$/, '')

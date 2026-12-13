@@ -9,7 +9,7 @@ import { Field } from '../../components/form/Field'
 import { TextInput } from '../../components/form/inputs'
 import type { CAMReconciliation } from '../../types'
 import { formatCurrency } from '../../lib/format'
-import { monthList, parseDollars, priorEstimatesState } from './prior-estimates'
+import { monthList, parseDollars, priorEstimatesState, recoveredExpenses } from './prior-estimates'
 
 type Row = CAMReconciliation & { leases?: { tenants?: { name: string } | null } | null }
 
@@ -49,14 +49,21 @@ export function PriorEstimatesDialog({ row, onClose }: { row: Row; onClose: () =
     <Dialog open onOpenChange={(open) => { if (!open && !pending) onClose() }}>
       <DialogContent showCloseButton={!pending}>
         <DialogHeader>
-          <DialogTitle>CAM estimates billed in QuickBooks</DialogTitle>
+          <DialogTitle>Estimates and escrows billed in QuickBooks</DialogTitle>
           <DialogDescription>
             {row.leases?.tenants?.name ?? 'This tenant'}, {row.reconciliation_year}.{' '}
             {months.length > 0
-              ? `This app has no full CAM estimate for ${monthList(months)}. Enter the total QuickBooks billed the tenant for those months, or 0 if nothing.`
+              ? `This app has no full CAM estimate for ${monthList(months)}. Enter the total QuickBooks billed the tenant for those months toward the expenses in this true-up (${recoveredExpenses(row.recoverable_categories)} dated in ${row.reconciliation_year}), or 0 if nothing.`
               : 'This app now has a CAM estimate for every month, so the amount entered earlier no longer applies. Clear it.'}
           </DialogDescription>
         </DialogHeader>
+        {months.length > 0 && (
+          <ul className="list-disc space-y-1 pl-5 text-sm text-muted-foreground">
+            <li>Include CAM estimates and any separate tax, insurance or other escrow toward those expenses. The tenant is billed twice for anything left out.</li>
+            <li>Include an earlier escrow toward a bill dated in {row.reconciliation_year}, unless an earlier true-up already credited it.</li>
+            <li>Leave out rent, parking and anything else that was not billed toward those expenses.</li>
+          </ul>
+        )}
         {billedInApp > 0 && (
           <p className="text-sm text-muted-foreground">
             This app billed {formatCurrency(billedInApp)} of CAM estimates for the year. That is already counted: leave it out.
@@ -72,7 +79,7 @@ export function PriorEstimatesDialog({ row, onClose }: { row: Row; onClose: () =
         {months.length > 0 && (
           <div className="space-y-3">
             <Field
-              label="Total billed for those months ($)" htmlFor="prior-estimates-amount" required
+              label="Total estimates and escrows billed ($)" htmlFor="prior-estimates-amount" required
               error={amount.trim() !== '' && dollars === null ? 'Enter dollars and cents, such as 1,234.50' : undefined}
             >
               <TextInput id="prior-estimates-amount" inputMode="decimal" value={amount} onChange={(e) => setAmount(e.target.value)} />
