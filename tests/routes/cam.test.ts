@@ -100,6 +100,9 @@ const state = {
   /** Without explicit periods an estimate is billed as twelve monthly charges (no month left to ask about). */
   camEstimateCharges: [] as { amount: number; voided_at?: string | null; period_start?: string; period_end?: string }[],
   camChargesError: null as PgError | null,
+  /** Charges of type 'other' on the tenant's lease (escrows, parking, adjustments). */
+  otherCharges: [] as Row[],
+  otherChargesError: null as PgError | null,
   leaseSelectError: null as PgError | null,
   charges: [] as Row[],
   chargesInsertError: null as PgError | null,
@@ -283,12 +286,21 @@ function installDbMock() {
                     : { data: state.charges.filter((ch) => ch.idempotency_key === firstVal).map((ch) => ({ amount: ch.amount, voided_at: ch.voided_at ?? null, type: ch.type, lease_id: ch.lease_id })), error: null }
                 )),
               }
-            : pgTable(
-                state.camEstimateCharges.flatMap((c) => (c.period_start ? [c] : monthly(c))).map((c) => ({
-                  lease_id: firstVal, type: 'cam_estimate', voided_at: null, ...c,
-                })),
-                state.camChargesError ? { error: state.camChargesError } : {},
-              ).select()),
+            // The next filter is the charge type: estimates and 'other' charges are separate reads.
+            : {
+                eq: (col: string, type: unknown) => (col === 'type' && type === 'other'
+                  ? pgTable(
+                      state.otherCharges.map((c) => ({ lease_id: TENANT_LEASE_ID, type: 'other', voided_at: null, ...c })),
+                      state.otherChargesError ? { error: state.otherChargesError } : {},
+                    ).select() as { eq: (c: string, v: unknown) => { eq: (c: string, v: unknown) => unknown } }
+                  : pgTable(
+                      state.camEstimateCharges.flatMap((c) => (c.period_start ? [c] : monthly(c))).map((c) => ({
+                        lease_id: firstVal, type: 'cam_estimate', voided_at: null, ...c,
+                      })),
+                      state.camChargesError ? { error: state.camChargesError } : {},
+                    ).select() as { eq: (c: string, v: unknown) => { eq: (c: string, v: unknown) => unknown } }
+                ).eq(firstCol, firstVal).eq(col, type),
+              }),
         }),
         insert: vi.fn().mockImplementation(async (row: Row) => {
           chargesInsertSpy(row)
@@ -363,8 +375,10 @@ const env = {
 
 const app = createApp()
 
-function approve(id: string) {
-  return app.request(`/api/cam/${id}/approve`, { method: 'POST' }, env)
+function approve(id: string, body?: unknown) {
+  return app.request(`/api/cam/${id}/approve`, {
+    method: 'POST', ...(body === undefined ? {} : { headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) }),
+  }, env)
 }
 
 function calculate(body: unknown) {
@@ -431,6 +445,8 @@ beforeEach(() => {
   state.expensesError = null
   state.camEstimateCharges = []
   state.camChargesError = null
+  state.otherCharges = []
+  state.otherChargesError = null
   state.leaseSelectError = null
   state.charges = []
   state.chargesInsertError = null
@@ -2115,5 +2131,132 @@ describe('estimates billed outside the app (0040)', () => {
     expect(state.rec).toMatchObject({ prior_system_estimates: 10, share_basis: null })
     expect((await approve(REC_ID)).status).toBe(409)
     expect(state.charges).toHaveLength(0)
+  })
+})
+
+// ---------------------------------------------------------------------------
+// Review of PR #133 (2026-12-12): tax and insurance escrows are billed as charge type 'other' (0020), but
+// the taxes and insurance they pay for are in the recoverable pool and the true-up subtracts only
+// cam_estimate charges, so the tenant could be billed for the same cost twice.
+// ---------------------------------------------------------------------------
+const otherId = (n: number) => `aaaaaaaa-0000-4000-8000-${String(n).padStart(12, '0')}`
+/** A year of monthly lines: $200 a year of tax escrow at the default amounts. */
+const escrow = (): Row[] => ALL_MONTHS.map((m) => ({
+  id: otherId(m), charge_date: month(m, 0).period_start, period_start: month(m, 0).period_start, period_end: month(m, 0).period_end,
+  amount: m <= 8 ? 16.67 : 16.66, description: `Tax escrow ${m}/2025`,
+}))
+
+describe("tax and insurance escrows billed as type 'other'", () => {
+  beforeEach(() => {
+    approveFixture()
+    // $10,000 of taxes and $15,000 of CAM: the tenant's 2% is $500. It already paid $300 of CAM
+    // estimates and $200 of tax escrow, so it owes nothing more.
+    state.expenses = [
+      { id: 'e_1', property_id: PROPERTY_ID, expense_date: '2025-06-01', amount: 10000, recoverable: true, category: 'taxes' },
+      { id: 'e_2', property_id: PROPERTY_ID, expense_date: '2025-06-01', amount: 15000, recoverable: true, category: 'maintenance' },
+    ]
+    state.camEstimateCharges = [{ amount: 300 }]
+    state.otherCharges = escrow()
+    state.rec = freshRec({ lease_id: TENANT_LEASE_ID, ...ALL_BILLED_IN_APP, estimates_billed_in_app: 300, estimated_cam_paid: 300, true_up_amount: 200 })
+  })
+
+  const ids = () => state.otherCharges.map((c) => c.id)
+
+  it('approve does not bill the escrowed $200 a second time', async () => {
+    const res = await approve(REC_ID)
+    expect(state.charges).toHaveLength(0)
+    expect(res.status).toBe(409)
+    expect(state.rec?.status).toBe('draft')
+    expect(rpcSpy).not.toHaveBeenCalled()
+    const body = (await res.json()) as { error: string; code: string; other_charges: Row[] }
+    expect(body.code).toBe('other_charges_unreviewed')
+    expect(body.error).toMatch(/12 charge\(s\) of type "other" totalling \$200\.00/)
+    expect(body.other_charges).toHaveLength(12)
+    expect(body.other_charges[0]).toEqual({
+      id: otherId(1), charge_date: '2025-01-01', period_start: '2025-01-01', period_end: '2025-01-28', amount: 16.67, description: 'Tax escrow 1/2025',
+    })
+  })
+
+  it('calculate warns on the draft; the figures do not change', async () => {
+    state.rec = null
+    const body = (await (await calculate(camBody)).json()) as { data: Row; warnings: string[] }
+    expect(body.warnings.join()).toMatch(/totalling \$200\.00 since January 1, 2025/)
+    expect(body.data).toMatchObject({ estimated_cam_paid: 300, true_up_amount: 200 })
+  })
+
+  it('reviewed charges (parking, say) let it through, and who said so is recorded on the row', async () => {
+    const res = await approve(REC_ID, { reviewed_other_charge_ids: ids() })
+    expect(res.status).toBe(200)
+    expect(state.charges.map((c) => c.amount)).toEqual([200])
+    expect(state.rec?.status).toBe('billed')
+    expect(String(state.rec?.basis_warnings)).toMatch(/admin@example\.test confirmed on \d{4}-\d\d-\d\d that 12 charge\(s\).*\$200\.00 include no tax, insurance or CAM payment for 2025/)
+  })
+
+  it.each([
+    ['none', () => []],
+    ['one missing', () => ids().slice(1)],
+    ['one it never had', () => [...ids(), otherId(99)]],
+    ['a repeat hiding a missing one', () => [...ids().slice(1), otherId(2)]],
+  ])('a review of other charges than the lease has now is refused: %s', async (_n, reviewed) => {
+    expect((await approve(REC_ID, { reviewed_other_charge_ids: reviewed() })).status).toBe(409)
+    expect(state.charges).toHaveLength(0)
+    expect(camUpdateSpy).not.toHaveBeenCalled()
+  })
+
+  it.each([['a flag instead of ids', { reviewed_other_charge_ids: true }], ['not ids', { reviewed_other_charge_ids: ['x'] }], ['not an object', [1]]])(
+    '422 on %s', async (_n, body) => {
+      expect((await approve(REC_ID, body)).status).toBe(422)
+      expect(state.charges).toHaveLength(0)
+    })
+
+  it.each([[0, 'balanced'], [-100, 'a credit']])('a true-up of %s (%s) is asked too', async (trueUp) => {
+    state.camEstimateCharges = [{ amount: 500 - trueUp }]
+    state.rec = freshRec({ lease_id: TENANT_LEASE_ID, ...ALL_BILLED_IN_APP, estimates_billed_in_app: 500 - trueUp, estimated_cam_paid: 500 - trueUp, true_up_amount: trueUp })
+    expect((await approve(REC_ID)).status).toBe(409)
+    expect((await approve(REC_ID, { reviewed_other_charge_ids: ids() })).status).toBe(200)
+  })
+
+  it('voided, $0 and earlier-year charges are not asked about', async () => {
+    const [a, b, c] = escrow()
+    state.otherCharges = [
+      { ...a, voided_at: '2025-02-01T00:00:00Z' }, { ...b, amount: 0 },
+      { ...c, charge_date: '2024-12-01', period_start: '2024-12-01', period_end: '2024-12-31' },
+    ]
+    expect((await approve(REC_ID)).status).toBe(200)
+  })
+
+  it('a charge posted the next year for this year is asked about', async () => {
+    state.otherCharges = [{ ...escrow()[0], charge_date: '2026-02-10', period_start: '2026-02-01', period_end: '2026-02-28', description: '2025 taxes' }]
+    expect((await approve(REC_ID)).status).toBe(409)
+  })
+
+  it('a stale draft is refused as stale first, so nobody reviews charges for figures that will change', async () => {
+    state.rec = freshRec({ ...state.rec, true_up_amount: 150 })
+    expect(((await (await approve(REC_ID)).json()) as { error: string }).error).toMatch(/stale/)
+  })
+
+  it('a failed read of the other charges fails closed: 500, nothing priced or posted', async () => {
+    state.otherChargesError = { message: 'boom' }
+    expect((await approve(REC_ID)).status).toBe(500)
+    expect((await calculate(camBody)).status).toBe(500)
+    expect(state.charges).toHaveLength(0)
+  })
+
+  it('a non-numeric amount is refused, not read as $0', async () => {
+    state.otherCharges = [{ ...escrow()[0], amount: 'abc' }]
+    expect((await calculate(camBody)).status).toBe(422)
+  })
+
+  it('if the review cannot be recorded, nothing is posted', async () => {
+    state.reconciliationUpdateError = { message: 'boom' }
+    expect((await approve(REC_ID, { reviewed_other_charge_ids: ids() })).status).toBe(500)
+    expect(rpcSpy).not.toHaveBeenCalled()
+  })
+
+  it('a recalculation refused mid-approve keeps its own reason, and nothing is posted', async () => {
+    state.afterRecRead = () => { Object.assign(state.rec as Row, { share_basis: null, basis_warnings: 'Last recalculation was refused: x' }) }
+    expect((await approve(REC_ID, { reviewed_other_charge_ids: ids() })).status).toBe(409)
+    expect(state.rec?.basis_warnings).toBe('Last recalculation was refused: x')
+    expect(rpcSpy).not.toHaveBeenCalled()
   })
 })

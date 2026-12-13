@@ -5,6 +5,8 @@ import { api } from '../../lib/api'
 import { runExclusive } from '../../lib/run-exclusive'
 import { ConfirmDialog } from '../../components/ConfirmDialog'
 import { TrueUpConfirmDescription } from './TrueUpConfirmDescription'
+import { OtherChargesReview } from './OtherChargesReview'
+import { otherChargesToReview, type OtherCharge } from './other-charges'
 import { PriorEstimatesDialog } from './PriorEstimatesDialog'
 import { priorEstimatesState } from './prior-estimates'
 import { PageHeader } from '../../components/PageHeader'
@@ -76,6 +78,10 @@ export function CAMList() {
   const [dialogRow, setDialogRow] = useState<CAMRow | null>(null)
   // 0040: the draft whose outside-the-app estimates are being entered.
   const [priorRow, setPriorRow] = useState<CAMRow | null>(null)
+  // Charges of type 'other' the server wants a person to rule out as escrows before this draft is billed.
+  // Kept on close, like dialogRow, so the text doesn't blank during the exit animation.
+  const [review, setReview] = useState<{ row: CAMRow; charges: OtherCharge[] } | null>(null)
+  const [reviewOpen, setReviewOpen] = useState(false)
   // Synchronous in-flight guard (state updates are async, so a fast double click could slip past `approvingId`).
   const approveInFlight = useRef(false)
 
@@ -172,13 +178,15 @@ export function CAMList() {
   }
 
   // ── Approve & bill ─────────────────────────────────────────────────────────
-  // Endpoint and payload unchanged (POST /cam/:id/approve, {}) — only the confirmation UI moved
-  // from the browser confirm prompt to ConfirmDialog, and the error from a browser alert to a toast.
-  async function handleApprove(row: CAMRow) {
+  // reviewed: the 'other' charges a person has just confirmed are not escrows. The first attempt never
+  // carries them: the server answers with the list, and only the review dialog sends its ids back.
+  async function handleApprove(row: CAMRow, reviewed?: OtherCharge[]) {
     await runExclusive(approveInFlight, async () => {
       setApprovingId(row.id)
+      let toReview: OtherCharge[] | null = null
       try {
-        const res = await api.post<{ success?: boolean; true_up_amount: number; message?: string }>(`/cam/${row.id}/approve`, {})
+        const res = await api.post<{ success?: boolean; true_up_amount: number; message?: string }>(`/cam/${row.id}/approve`,
+          reviewed ? { reviewed_other_charge_ids: reviewed.map(ch => ch.id) } : {})
         await Promise.all([
           qc.invalidateQueries({ queryKey: ['cam'] }),
           qc.invalidateQueries({ queryKey: ['ar-aging'] }),
@@ -190,11 +198,15 @@ export function CAMList() {
           ? 'True-up approved and posted to the tenant ledger'
           : (res.message ?? 'Approved; no charge was posted'))
       } catch (err) {
-        toast.error(err instanceof Error ? err.message : 'Approve failed.')
+        toReview = otherChargesToReview(err)
+        if (toReview) setReview({ row, charges: toReview })
+        // A second list means the charges changed while the first was on screen.
+        if (!toReview || reviewed) toast.error(err instanceof Error ? err.message : 'Approve failed.')
       } finally {
         // Closed on failure too: re-posting a ledger charge must be a fresh, deliberate click.
         setApprovingId(null)
         setConfirmRow(null)
+        setReviewOpen(toReview !== null)
       }
     })
   }
@@ -483,6 +495,18 @@ export function CAMList() {
         pendingLabel="Billing…"
         pending={confirmRow !== null && approvingId === confirmRow.id}
         onConfirm={() => { if (confirmRow) void handleApprove(confirmRow) }}
+      />
+
+      <ConfirmDialog
+        open={reviewOpen}
+        onOpenChange={setReviewOpen}
+        title="Is any of these a tax, insurance or CAM payment?"
+        description={review && <OtherChargesReview year={review.row.reconciliation_year} tenant={review.row.leases?.tenants?.name} charges={review.charges} />}
+        cancelLabel="Yes or not sure: do not bill"
+        confirmLabel="None of them: approve & bill"
+        pendingLabel="Billing…"
+        pending={review !== null && approvingId === review.row.id}
+        onConfirm={() => { if (review) void handleApprove(review.row, review.charges) }}
       />
     </div>
   )

@@ -275,6 +275,44 @@ export function resolvePriorEstimates(
   }
 }
 
+/** A live charge of type 'other' on a lease, as the true-up approval shows it to a person. */
+export interface OtherCharge {
+  id: string
+  charge_date: string
+  period_start: string
+  period_end: string
+  amount: number
+  description: string | null
+}
+
+/**
+ * The 'other' charges a person must rule out before a year's true-up is approved. Tax and insurance escrows
+ * are billed as type 'other' (0020), beside parking, storage and adjustments. The true-up subtracts only
+ * cam_estimate charges, and only the description says which kind a charge is, so nothing here guesses.
+ * Every charge dated, or covering a period, on or after January 1 of the year: there is no upper bound,
+ * because a year's taxes are often billed the year after.
+ */
+export function otherChargesToReview(
+  charges: ReadonlyArray<Omit<OtherCharge, 'amount'> & { amount: number | string }>,
+  year: number,
+): OtherCharge[] {
+  const from = `${year}-01-01`
+  return charges
+    .map((c) => {
+      const amount = Number(c.amount)
+      if (!Number.isFinite(amount)) throw new CAMTermsError(`The amount of the "other" charge dated ${c.charge_date} is not a number`)
+      return { id: c.id, charge_date: c.charge_date, period_start: c.period_start, period_end: c.period_end, amount, description: c.description ?? null }
+    })
+    .filter((c) => c.amount !== 0 && (c.period_end >= from || c.charge_date >= from))
+    .sort((a, b) => a.charge_date.localeCompare(b.charge_date) || a.id.localeCompare(b.id))
+}
+
+/** "12 charge(s) of type "other" totalling $200.00", for the draft's warning and its approval record. */
+export function describeOtherCharges(charges: readonly OtherCharge[]): string {
+  const total = charges.reduce((s, c) => s + Math.round(c.amount * 100), 0) / 100
+  return `${charges.length} charge(s) of type "other" totalling $${total.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`
+}
+
 const isoOfDay = (day: number) => new Date(day * DAY_MS).toISOString().slice(0, 10)
 
 export interface CAMPoolLeaseInput {
