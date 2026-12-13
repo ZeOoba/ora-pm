@@ -308,10 +308,11 @@ export function otherChargesToReview(
     .sort((a, b) => a.charge_date.localeCompare(b.charge_date) || a.id.localeCompare(b.id))
 }
 
-/** The expenses a lease's true-up bills a share of, for the question a person answers: "taxes or insurance". */
-export function poolExpensesLabel(categories: readonly ExpenseCategory[] | null): string {
-  if (categories === null) return 'taxes, insurance, maintenance or any other recoverable expense'
-  const names = categories.map((c) => (c === 'other' ? 'other recoverable expenses' : c))
+/** The expenses a lease's true-up bills a share of, for the question a person answers: "taxes or insurance".
+ *  Only categories with money in the year's pool: naming taxes when none are recovered would have a person
+ *  rebill an escrow the true-up never duplicated. Empty when the pool is. */
+export function poolExpensesLabel(byCategory: Record<ExpenseCategory, number>, categories: readonly ExpenseCategory[] | null): string {
+  const names = EXPENSE_CATEGORIES.filter((c) => byCategory[c] !== 0 && (categories === null || categories.includes(c))).map((c) => (c === 'other' ? 'other recoverable' : c))
   return names.length > 1 ? `${names.slice(0, -1).join(', ')} or ${names[names.length - 1]}` : names.join()
 }
 

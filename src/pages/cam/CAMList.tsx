@@ -506,10 +506,10 @@ export function CAMList() {
       <ConfirmDialog
         open={reviewOpen}
         onOpenChange={setReviewOpen}
-        title={review && `Did any of these pay toward ${review.row.reconciliation_year} expenses?`}
+        title="Was any of these billed toward the expenses in this true-up?"
         description={review && <OtherChargesReview row={review.row} list={review.list} />}
         cancelLabel="Yes or not sure: do not bill"
-        confirmLabel={review ? `None paid toward ${review.row.reconciliation_year}: approve & bill` : undefined}
+        confirmLabel="None toward these expenses: approve & bill"
         destructive
         pendingLabel="Billing…"
         pending={review !== null && approvingId === review.row.id}

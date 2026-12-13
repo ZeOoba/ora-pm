@@ -12,9 +12,10 @@ export function OtherChargesReview({ row, list }: { row: Row; list: OtherCharges
   return (
     <>
       {row.leases?.tenants?.name ?? 'This tenant'} was also billed the charges below, and the {year} true-up
-      ({formatCurrency(Math.abs(trueUp))}{trueUp < 0 && ' credit'}) does not subtract them. It covers {year}{' '}
-      {list.poolExpenses}. A charge that paid toward those {year} expenses would be billed to the tenant twice. A
-      charge for anything else, or for another year, is fine.
+      ({formatCurrency(Math.abs(trueUp))}{trueUp < 0 && ' credit'}) does not subtract them. It covers {list.poolExpenses}{' '}
+      expenses dated in {year}, including bills for an earlier year that were paid in {year}. A charge billed toward any
+      of those expenses would be billed to the tenant twice. A charge is fine only if it was not billed toward any of
+      them, whatever period it names.
       <span className="mt-3 block max-h-64 overflow-y-auto rounded border border-border">
         {list.charges.map((c) => (
           <span key={c.id} className="flex justify-between gap-4 border-b border-border px-3 py-1.5 last:border-b-0">
@@ -27,8 +28,9 @@ export function OtherChargesReview({ row, list }: { row: Row; list: OtherCharges
         ))}
       </span>
       <span className="mt-3 block">
-        If one did, do not bill. This page cannot correct it: whoever maintains the database has to void the charge and
-        bill it again as CAM estimates with periods inside {year}. Then recalculate.
+        If one was, do not bill. This page cannot correct it: whoever maintains the database has to void those charges
+        and bill their total again as one CAM estimate for January 1 to December 31, {year}, not month by month. Then
+        recalculate, and enter any QuickBooks amount again if asked.
       </span>
     </>
   )

@@ -2184,7 +2184,7 @@ describe("tax and insurance escrows billed as type 'other'", () => {
   it('calculate warns on the draft; the figures do not change', async () => {
     state.rec = null
     const body = (await (await calculate(camBody)).json()) as { data: Row; warnings: string[] }
-    expect(body.warnings.join()).toMatch(/totalling \$200\.00 since January 1, 2024.*2025 taxes, insurance, maintenance or any other recoverable expense/)
+    expect(body.warnings.join()).toMatch(/totalling \$200\.00 since January 1, 2024.*expenses dated in 2025 \(taxes or maintenance\)/)
     expect(body.data).toMatchObject({ estimated_cam_paid: 300, true_up_amount: 200 })
   })
 
@@ -2193,7 +2193,7 @@ describe("tax and insurance escrows billed as type 'other'", () => {
     expect(res.status).toBe(200)
     expect(state.charges.map((c) => c.amount)).toEqual([200])
     expect(state.rec?.status).toBe('billed')
-    expect(String(state.rec?.basis_warnings)).toMatch(/admin@example\.test confirmed on \d{4}-\d\d-\d\d that none of 12 charge\(s\).*\$200\.00 paid toward 2025 taxes, insurance/)
+    expect(String(state.rec?.basis_warnings)).toMatch(/admin@example\.test confirmed on \d{4}-\d\d-\d\d that none of 12 charge\(s\).*\$200\.00 was billed toward the expenses dated in 2025 \(taxes or maintenance\)/)
     expect(String(state.rec?.basis_warnings)).not.toMatch(/must confirm/)
   })
 
@@ -2237,8 +2237,32 @@ describe("tax and insurance escrows billed as type 'other'", () => {
       estimated_cam_paid: 100, total_property_recoverable_expenses: 15000, actual_cam_owed: 300, true_up_amount: 200,
     })
     const body = (await (await approve(REC_ID)).json()) as { error: string; pool_expenses: string }
-    expect(body.pool_expenses).toBe('maintenance or other recoverable expenses')
-    expect(body.error).toMatch(/paid toward 2025 maintenance or other recoverable expenses before/)
+    expect(body.pool_expenses).toBe('maintenance')
+    expect(body.error).toMatch(/expenses dated in 2025 \(maintenance\) before/)
+  })
+
+  it('nothing in the pool it could duplicate: not asked', async () => {
+    state.leaseExtra = { recoverable_categories: ['utilities'] }
+    state.rec = null
+    expect(((await (await calculate(camBody)).json()) as { warnings: string[] }).warnings).toEqual([])
+  })
+
+  it('a gross lease that recovers nothing is asked only if it was billed estimates', async () => {
+    state.leaseRentType = 'gross'
+    state.rec = null
+    expect(((await (await calculate(camBody)).json()) as { warnings: string[] }).warnings.join()).toMatch(/type "other"/)
+    state.rec = null
+    state.camEstimateCharges = []
+    expect(((await (await calculate(camBody)).json()) as { warnings: string[] }).warnings).toEqual([])
+  })
+
+  // Why the dialog says ONE estimate for the year: monthly ones would read as QuickBooks' months covered.
+  it('the remedy in a cutover year: one full-year estimate still asks about the QuickBooks months', async () => {
+    state.otherCharges = []
+    state.camEstimateCharges = [...monthsFrom(6).map((m) => month(m, 25)), { amount: 120, period_start: '2025-01-01', period_end: '2025-12-31' }]
+    state.rec = freshRec({ lease_id: TENANT_LEASE_ID, ...UNANSWERED })
+    expect((await priorEstimates({ amount: 125, months: [1, 2, 3, 4, 5], billed_in_app: 295, note: 'QB' })).status).toBe(200)
+    expect(state.rec).toMatchObject({ estimated_cam_paid: 420, true_up_amount: 80 })
   })
 
   it('asks about every charge when there is more than one page of them', async () => {
