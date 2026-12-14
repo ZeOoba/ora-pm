@@ -103,7 +103,7 @@ function cleanSuite(raw) {
   return { suite: s, flagged }
 }
 
-// Strip mojibake / non-ASCII from tenant names (e.g. "PalmerÃ¢â‚¬â„¢s" → "Palmers").
+// Strip mojibake / non-ASCII from tenant names (e.g. "OakleyÃ¢â‚¬â„¢s" → "Oakleys").
 function cleanName(raw) {
   return String(raw).replace(/[^\x20-\x7E]/g, '').replace(/\s+/g, ' ').trim()
 }
