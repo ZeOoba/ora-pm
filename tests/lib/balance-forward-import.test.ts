@@ -26,7 +26,7 @@ describe('parseSignedCents', () => {
 
 describe('normalizeName', () => {
   it('ignores case, punctuation, & and entity suffixes; keeps the job separator', () => {
-    expect(normalizeName('Heritage Pool Supply, LLC')).toBe('heritage pool supply')
+    expect(normalizeName('Sample Tool Supply, LLC')).toBe('sample tool supply')
     expect(normalizeName('A & B Co.')).toBe(normalizeName('A and B'))
     expect(normalizeName('Acme Inc:Suite 4')).toBe('acme :suite 4') // the job matcher compares the part before ':', trimmed
   })
@@ -35,7 +35,7 @@ describe('normalizeName', () => {
 describe('parseAgingSummary', () => {
   it('customers, the TOTAL row and the As-of date; a job is named "<customer>:<job>"; subtotals skipped', () => {
     const p = parseAgingSummary(csv([
-      'Heritage Pool Supply,,"1,000.00",500.00,0.00,0.00,0.00,"1,500.00"',
+      'Sample Tool Supply,,"1,000.00",500.00,0.00,0.00,0.00,"1,500.00"',
       'Bigco,,,,,,,',
       ',Unit 4,0.00,100.00,0.00,0.00,0.00,100.00',
       'Total Bigco,,0.00,100.00,0.00,0.00,0.00,100.00',
@@ -45,7 +45,7 @@ describe('parseAgingSummary', () => {
     expect(p.errors).toEqual([])
     expect(p.as_of).toBe('2026-11-12')
     expect(p.total_cents).toBe(135000)
-    expect(p.customers.map((c) => [c.customer, c.cents])).toEqual([['Heritage Pool Supply', 150000], ['Bigco:Unit 4', 10000], ['Credit Tenant', -25000]])
+    expect(p.customers.map((c) => [c.customer, c.cents])).toEqual([['Sample Tool Supply', 150000], ['Bigco:Unit 4', 10000], ['Credit Tenant', -25000]])
   })
 
   it('fails when the rows do not add to TOTAL, TOTAL is missing, a customer repeats, or there is no header', () => {
@@ -63,12 +63,12 @@ describe('planBalanceForwards', () => {
   it('auto-matches by tenant name; adjustment = QuickBooks − app; a lease absent from the file is QuickBooks 0', () => {
     const plan = planBalanceForwards({
       ...base,
-      leases: [lease('l1', 'Heritage Pool Supply', 3416000), lease('l2', 'Quiet Tenant', 120000), lease('l3', 'Square Tenant', 50000)],
-      aging: parseAgingSummary(csv(['"Heritage Pool Supply, LLC",,0,0,0,0,"1,500.00","1,500.00"', 'Square Tenant,,500.00,0,0,0,0,500.00', 'TOTAL,,500,0,0,0,"1,500.00","2,000.00"'])),
+      leases: [lease('l1', 'Sample Tool Supply', 3416000), lease('l2', 'Quiet Tenant', 120000), lease('l3', 'Square Tenant', 50000)],
+      aging: parseAgingSummary(csv(['"Sample Tool Supply, LLC",,0,0,0,0,"1,500.00","1,500.00"', 'Square Tenant,,500.00,0,0,0,0,500.00', 'TOTAL,,500,0,0,0,"1,500.00","2,000.00"'])),
     })
     expect(plan.errors).toEqual([])
     const by = Object.fromEntries(plan.rows.map((r) => [r.lease_id, r]))
-    expect(by.l1).toMatchObject({ qb_cents: 150000, app_cents: 3416000, adjustment_cents: 150000 - 3416000, status: 'adjust', qb_source: 'file', qb_customers: ['Heritage Pool Supply, LLC'] })
+    expect(by.l1).toMatchObject({ qb_cents: 150000, app_cents: 3416000, adjustment_cents: 150000 - 3416000, status: 'adjust', qb_source: 'file', qb_customers: ['Sample Tool Supply, LLC'] })
     expect(by.l2).toMatchObject({ qb_cents: 0, adjustment_cents: -120000, status: 'adjust', qb_source: 'absent_from_file' })
     expect(by.l3).toMatchObject({ adjustment_cents: 0, status: 'no_change' })
     expect(plan.adjust_count).toBe(2)

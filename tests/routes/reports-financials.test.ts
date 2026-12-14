@@ -45,7 +45,7 @@ function wire(tables: Record<string, Builder>) {
 
 const get = (path: string, headers: Record<string, string> = AUTH) => app.request(`/api/reports${path}`, { headers }, env)
 
-const LEASE_META = [{ id: 'L1', tenants: { name: 'Adkins Towing' }, units: { suite: '08A', property_id: P1, properties: { name: 'nbc-a' } } }]
+const LEASE_META = [{ id: 'L1', tenants: { name: 'Sample Towing' }, units: { suite: '08A', property_id: P1, properties: { name: 'nbc-a' } } }]
 const PAYMENTS = [
   { id: 'p1', lease_id: 'L1', payment_date: '2026-11-09', method: 'check', stripe_status: null, amount: '705.55', check_number: null, notes: null },
   { id: 'p2', lease_id: 'L1', payment_date: '2026-11-06', method: 'ach_stripe', stripe_status: 'processing', amount: '240.00', check_number: null, notes: null },
