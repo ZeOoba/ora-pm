@@ -163,7 +163,7 @@ describe('buildCashFlow', () => {
 })
 
 describe('buildCashActivity', () => {
-  const meta = new Map([['L1', { tenant_name: 'Adkins Towing', property_id: 'P1', property_name: 'nbc-a', suite: '08A' }]])
+  const meta = new Map([['L1', { tenant_name: 'Sample Towing', property_id: 'P1', property_name: 'nbc-a', suite: '08A' }]])
   const payments = [
     { id: 'p1', lease_id: 'L1', payment_date: '2026-11-09', method: 'check', stripe_status: null, amount: '705.55', check_number: '1001', notes: null },
     { id: 'p2', lease_id: 'L1', payment_date: '2026-11-02', method: 'ach_stripe', stripe_status: 'failed', amount: '705.55', check_number: null, notes: null },
@@ -175,7 +175,7 @@ describe('buildCashActivity', () => {
   it('merges received payments and expenses newest-first with a running period net', () => {
     const a = buildCashActivity(payments, expenses, meta, R)
     expect(a.rows.map((r) => r.id)).toEqual(['p1', 'e1'])
-    expect(a.rows[0]).toMatchObject({ kind: 'cash_in', party: 'Adkins Towing', property_name: 'nbc-a', suite: '08A', amount: 705.55, running_net: 465.55 })
+    expect(a.rows[0]).toMatchObject({ kind: 'cash_in', party: 'Sample Towing', property_name: 'nbc-a', suite: '08A', amount: 705.55, running_net: 465.55 })
     expect(a.rows[1]).toMatchObject({ kind: 'cash_out', party: 'Host Co', amount: -240, running_net: -240 })
     expect(a.totals).toEqual({ cash_in: 705.55, cash_out: 240, net: 465.55, pending_ach: 0 })
   })
