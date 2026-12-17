@@ -1,0 +1,8 @@
+{
+  "_example": true,
+  "_comment": "Synthetic shape only. The real file is ~/.ora-private/contract/crosswalk.local.json and is never committed. The crosswalk OWNER is oxford-command-center (entity_xref); this file only documents the row shape the unmapped-id report reads. Never put a real property id, address, tenant or deal here.",
+  "links": [
+    { "entity_type": "property", "canonical_id": "EXAMPLE-P-001", "system": "workbook", "external_id": "EXAMPLE-W-001", "match_method": "exact_id" },
+    { "entity_type": "property", "canonical_id": "EXAMPLE-P-001", "system": "ora_pm", "external_id": "00000000-0000-0000-0000-000000000000", "match_method": "manual" }
+  ]
+}
