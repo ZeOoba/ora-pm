@@ -5,7 +5,8 @@
 // the self-consistency half only (no network, no private data, no npm dependencies, Node built-ins only):
 //   1. contracts/ora-shared.contract.json validates against contracts/ora-shared.contract.schema.json;
 //   2. contracts/ora-shared.contract.sha256 matches the LF-normalised contract bytes, so an edit to this copy
-//      without the owner's restamp and contract_version bump fails;
+//      without the owner's restamp fails (the contract_version bump is enforced only in ora-skills, where the
+//      history is: `contract_sync.py check --base`; a consumer that restamps its own copy is caught by --against);
 //   3. optionally (--against <repo-dir>, repeatable) the four shared files are byte-identical to another repo's copy.
 // Edit the contract only in ora-skills (tools/contract_sync.py build + sync-to). The file holds no tenant data,
 // no property ids and no deal terms: real ids stay under ~/.ora-private/contract/ and are never committed.
@@ -86,6 +87,45 @@ export function validate(value, schema, path = '$') {
   return errs
 }
 
+/**
+ * First object key that repeats inside one object, or null. A duplicate resolves last-wins in every parser, so the
+ * bytes a person reads could differ from the value a checker sees; the checkers refuse the file instead.
+ * Call only on text JSON.parse already accepted. Keys are compared decoded, like Python's object_pairs_hook.
+ */
+export function findDuplicateKey(text) {
+  const stack = [] // a Set is an object's keys so far; null is an array
+  let expectKey = false
+  for (let i = 0; i < text.length; i++) {
+    const c = text[i]
+    if (c === '"') {
+      let j = i + 1
+      while (j < text.length && text[j] !== '"') j += text[j] === '\\' ? 2 : 1
+      const top = stack[stack.length - 1]
+      if (expectKey && top) {
+        const key = JSON.parse(text.slice(i, j + 1))
+        if (top.has(key)) return key
+        top.add(key)
+        expectKey = false
+      }
+      i = j
+    } else if (c === '{') {
+      stack.push(new Set())
+      expectKey = true
+    } else if (c === '[') {
+      stack.push(null)
+      expectKey = false
+    } else if (c === '}' || c === ']') {
+      stack.pop()
+      expectKey = false
+    } else if (c === ',') {
+      expectKey = stack[stack.length - 1] instanceof Set
+    } else if (c === ':') {
+      expectKey = false
+    }
+  }
+  return null
+}
+
 export function checkSelf(root) {
   const errs = []
   for (const rel of [CONTRACT_REL, SCHEMA_REL, STAMP_REL]) if (!existsSync(join(root, rel))) errs.push(`missing ${rel}`)
@@ -96,8 +136,14 @@ export function checkSelf(root) {
   try {
     // fatal: invalid UTF-8 must fail like Python's strict decode, not silently become U+FFFD.
     // ignoreBOM: true keeps a leading BOM in the text, so JSON.parse rejects it exactly as Python does.
-    contract = JSON.parse(new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(raw))
-    schema = JSON.parse(readFileSync(join(root, SCHEMA_REL), 'utf-8'))
+    const contractText = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(raw)
+    const schemaText = readFileSync(join(root, SCHEMA_REL), 'utf-8')
+    contract = JSON.parse(contractText)
+    schema = JSON.parse(schemaText)
+    for (const [rel, text] of [[CONTRACT_REL, contractText], [SCHEMA_REL, schemaText]]) {
+      const dup = findDuplicateKey(text)
+      if (dup !== null) errs.push(`${rel}: duplicate object key ${JSON.stringify(dup)}`)
+    }
   } catch (e) {
     return [`contract or schema is not valid JSON: ${e.message}`]
   }
@@ -107,7 +153,7 @@ export function checkSelf(root) {
   if (want !== got) {
     errs.push(
       `stamp mismatch: ${STAMP_REL} says ${want.slice(0, 12) || '(empty)'}, contract hashes to ${got.slice(0, 12)} ` +
-        '-- the contract changed without `contract_sync.py stamp` (and a contract_version bump) in ora-skills',
+        '-- the contract changed without `contract_sync.py stamp` in ora-skills (the version bump is enforced there)',
     )
   }
   return errs

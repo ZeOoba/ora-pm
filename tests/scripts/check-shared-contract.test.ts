@@ -17,6 +17,7 @@ import {
   contractHash,
   main,
   validate,
+  findDuplicateKey,
 } from '../../scripts/check-shared-contract.mjs'
 
 const REPO = resolve(dirname(fileURLToPath(import.meta.url)), '..', '..')
@@ -107,6 +108,29 @@ describe('drift paths fail', () => {
   it('a missing file fails closed', () => {
     rmSync(join(dir, SCHEMA_REL))
     expect(main([], dir)).toBe(1)
+  })
+
+  it('a duplicate object key fails even when the stamp is refreshed', () => {
+    const p = join(dir, CONTRACT_REL)
+    const before = readFileSync(p, 'utf-8')
+    const text = before.replace('"dscr_floor": 1.25,', '"dscr_floor": 9,\n    "dscr_floor": 1.25,')
+    expect(text).not.toBe(before)
+    writeFileSync(p, text, 'utf-8')
+    writeFileSync(join(dir, STAMP_REL), `${contractHash(Buffer.from(text))}  ${CONTRACT_REL}\n`, 'utf-8')
+    expect(checkSelf(dir).join(' ')).toContain('duplicate object key')
+    expect(main([], dir)).toBe(1)
+  })
+
+  it.each([
+    ['no duplicates', '{"a":1,"b":{"a":2},"c":[{"a":3},{"a":4}]}', null],
+    ['top-level duplicate', '{"a":1,"a":2}', 'a'],
+    ['nested duplicate', '{"o":{"k":1,"k":2}}', 'k'],
+    ['duplicate via escape', '{"a":1,"\\u0061":2}', 'a'],
+    ['same key in sibling arrays is fine', '{"x":[{"k":1}],"y":[{"k":1}]}', null],
+    ['a string value equal to a key is fine', '{"a":"a","b":"a"}', null],
+    ['braces inside strings are ignored', '{"a":"{\\"a\\":1,\\"a\\":2}"}', null],
+  ])('findDuplicateKey: %s', (_n, text, want) => {
+    expect(findDuplicateKey(text)).toBe(want)
   })
 
   it('invalid UTF-8 in the contract fails instead of being silently repaired', () => {
