@@ -1,8 +1,8 @@
 {
-  "contract_version": "1.1.0",
-  "updated": "2026-12-17",
+  "contract_version": "1.1.1",
+  "updated": "2026-12-21",
   "owner_repo": "ora-skills",
-  "target_markets_version": "1.16",
+  "target_markets_version": "1.18",
   "clusters": [
     {
       "market": "Columbus OH",
