@@ -1,17 +1,17 @@
-// evals/lease-intake-model-eval/run-eval.ts — opus-5 vs sonnet-5 lease-intake accuracy
+// evals/lease-intake-model-eval/run-eval.ts — default model vs prior default lease-intake accuracy
 // comparison, requested before any change to INTAKE_MODEL's default (currently
-// claude-opus-5 on every lease-PDF upload). Calls the REAL production extraction path
+// claude-opus-5-6 on every lease-PDF upload). Calls the REAL production extraction path
 // (server/lib/lease-extract.ts's extractLease(), unmodified) against synthetic,
 // entirely-fictional lease fixtures with known ground truth, for both candidate models,
 // and reports per-field accuracy + hallucination rate for each.
 //
 // This does NOT change INTAKE_MODEL's default -- that decision is Gabriel's, informed by
 // this eval's output. Requires a real ANTHROPIC_API_KEY (this incurs actual API cost --
-// FIXTURES.length * 2 models small structured-extraction calls, max_tokens=1024 each).
+// FIXTURES.length * 2 models small structured-extraction calls, max_tokens=16000 each, thinking included).
 //
 // Usage:
 //   ANTHROPIC_API_KEY=sk-... npx tsx evals/lease-intake-model-eval/run-eval.ts
-//   ANTHROPIC_API_KEY=sk-... npx tsx evals/lease-intake-model-eval/run-eval.ts --models=claude-opus-5,claude-sonnet-5
+//   ANTHROPIC_API_KEY=sk-... npx tsx evals/lease-intake-model-eval/run-eval.ts --models=claude-opus-5-6,claude-sonnet-5-6
 import { extractLease } from '../../server/lib/lease-extract'
 import { extractAbstract } from '../../server/lib/lease-abstract'
 import { abstractToLegacyFields, ABSTRACT_SKIPPED_FIELDS } from './abstract-adapter'
@@ -21,7 +21,7 @@ import { inspectPdf } from '../../server/lib/pdf-extract'
 import { FIXTURES } from './fixtures'
 import { scoreExtraction, summarizeModel, type ModelSummary } from './score'
 
-const DEFAULT_MODELS = [ANTHROPIC_MODEL, 'claude-sonnet-5']
+const DEFAULT_MODELS = [ANTHROPIC_MODEL, 'claude-opus-5'] // current default vs the one it replaced
 
 function parseModelsArg(argv: string[]): string[] {
   const arg = argv.find(a => a.startsWith('--models='))

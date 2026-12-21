@@ -73,9 +73,12 @@ export function buildExtractionRequest(pages: readonly string[], model: string) 
   if (!Array.isArray(pages)) throw new TypeError('buildExtractionRequest expects scanned page text (string[]), not a PDF')
   return {
     model,
-    max_tokens: 1024,
+    // Opus 5.6 / Sonnet 5.6 reject forced tool_choice (400) and always think, and thinking counts toward
+    // max_tokens. The prompt asks for the tool call; a reply without one falls back to manual entry.
+    max_tokens: 16_000,
+    output_config: { effort: 'high' },
     tools: [EXTRACT_TOOL],
-    tool_choice: { type: 'tool', name: 'extract_lease' },
+    tool_choice: { type: 'auto' },
     messages: [{
       role: 'user',
       content: [
@@ -84,7 +87,8 @@ export function buildExtractionRequest(pages: readonly string[], model: string) 
           text: 'Below is the extracted text of a commercial lease, page by page. Text was extracted '
             + 'from a PDF, so layout, tables and images are not preserved and words may be split '
             + 'across lines. Extract the lease terms into the extract_lease tool. Only include fields '
-            + 'clearly stated in the text; set a _confidence value (0..1) for each field you fill.\n\n'
+            + 'clearly stated in the text; set a _confidence value (0..1) for each field you fill. Call extract_lease exactly '
+            + 'once, even if few fields are stated, and do not reply with prose.\n\n'
             + formatPages(pages),
         },
       ],
@@ -93,7 +97,11 @@ export function buildExtractionRequest(pages: readonly string[], model: string) 
 }
 
 export function parseExtractionResponse(json: unknown): ExtractionResult {
-  const content = (json as { content?: Array<Record<string, unknown>> }).content ?? []
+  const res = json as { stop_reason?: string; content?: Array<Record<string, unknown>> }
+  // Any stop other than tool_use (max_tokens, refusal, context window, schema failure) can leave a partial
+  // tool input; never present it as a complete extraction.
+  const finished = res.stop_reason === undefined || res.stop_reason === 'tool_use'
+  const content = finished ? res.content ?? [] : []
   const tool = content.find(b => b.type === 'tool_use' && b.name === 'extract_lease') as
     | { input?: Record<string, unknown> } | undefined
   if (!tool?.input) {

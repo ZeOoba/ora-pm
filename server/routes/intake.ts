@@ -33,7 +33,10 @@ const INTAKE_RATE_LIMIT = { scope: 'intake', maxCalls: 10, windowMs: 24 * 60 * 6
 // was "use my override", not "block lease intake"; the resulting request
 // still runs, just against a known-good model. Update this list when a new
 // model id is approved for lease-intake use.
-const ALLOWED_MODELS = new Set<string>([ANTHROPIC_MODEL, 'claude-sonnet-5'])
+const ALLOWED_MODELS = new Set<string>([
+  ANTHROPIC_MODEL, 'claude-sonnet-5-6',
+  'claude-opus-5', 'claude-sonnet-5', // previous defaults: rollback, and no silent switch if production already sets one
+])
 
 function resolveModel(requested: string | undefined): string {
   return requested && ALLOWED_MODELS.has(requested) ? requested : DEFAULT_MODEL

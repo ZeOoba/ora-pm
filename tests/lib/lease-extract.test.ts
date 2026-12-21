@@ -4,10 +4,12 @@ import { buildExtractionRequest, parseExtractionResponse, extractLease } from '.
 describe('buildExtractionRequest', () => {
   // REFUTE round 2: the request carries ONLY the scanned per-page text, never the raw PDF, so what
   // leaves is exactly what the confidentiality scan saw.
-  it('sends the scanned pages as ONE text block with page separators, and forces the extract_lease tool', () => {
-    const req = buildExtractionRequest(['First page text', 'Second page text'], 'claude-opus-5')
-    expect(req.model).toBe('claude-opus-5')
-    expect(req.tool_choice).toEqual({ type: 'tool', name: 'extract_lease' })
+  it('sends the scanned pages as ONE text block with page separators, and asks for the extract_lease tool without forcing it', () => {
+    const req = buildExtractionRequest(['First page text', 'Second page text'], 'claude-opus-5-6')
+    expect(req.model).toBe('claude-opus-5-6')
+    expect(req.tool_choice).toEqual({ type: 'auto' }) // forced tool_choice is a 400 on 5.6
+    expect(req.max_tokens).toBeGreaterThanOrEqual(16_000) // thinking counts toward max_tokens
+    expect(JSON.stringify(req)).toContain('Call extract_lease exactly once')
     const content = req.messages[0].content as Array<Record<string, unknown>>
     expect(content.every(b => b.type === 'text')).toBe(true)
     const all = content.map(b => b.text as string).join('\n')
@@ -43,6 +45,15 @@ describe('parseExtractionResponse', () => {
     expect(out.fields.base_rent_monthly).toBe(4500)
     expect(out.confidence.start_date).toBe(0.6)
     expect(out.warnings).toEqual([])
+  })
+  it.each(['max_tokens', 'refusal', 'model_context_window_exceeded', 'schema_enforcement_failed'])('drops a reply stopped by %s instead of presenting a partial extraction', (stop_reason) => {
+    const out = parseExtractionResponse({ stop_reason, content: [{ type: 'tool_use', name: 'extract_lease', input: { base_rent_monthly: 45 } }] })
+    expect(out.fields).toEqual({})
+    expect(out.warnings.length).toBeGreaterThan(0)
+  })
+  it('reads the tool call after a leading thinking block', () => {
+    const out = parseExtractionResponse({ stop_reason: 'tool_use', content: [{ type: 'thinking', thinking: '' }, { type: 'tool_use', name: 'extract_lease', input: { base_rent_monthly: 4500 } }] })
+    expect(out.fields.base_rent_monthly).toBe(4500)
   })
   it('warns when no tool_use block is present', () => {
     const out = parseExtractionResponse({ content: [{ type: 'text', text: 'I cannot read this.' }] })

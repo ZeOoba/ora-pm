@@ -29,7 +29,7 @@ import {
 //
 // Transport: raw fetch (Cloudflare Worker, matching lease-extract.ts). Structured outputs
 // (output_config.format json_schema), NOT forced tool_choice: forced tool use returns a 400 on Claude
-// Opus 5.5, while structured outputs work on both the current default (claude-opus-5) and Opus 5.5.
+// Opus 5.5 and later, including the current default (claude-opus-5-6).
 
 // ── JSON schema sent to the API ───────────────────────────────────────────────
 //

@@ -158,7 +158,7 @@ describe('INTAKE_MODEL allowlist', () => {
     expect(fetchMock).toHaveBeenCalledOnce()
     const sentBody = JSON.parse((fetchMock.mock.calls[0][1] as RequestInit).body as string) as { model: string }
     expect(sentBody.model).not.toBe('some-untrusted-model-id')
-    expect(sentBody.model).toBe('claude-opus-5') // DEFAULT_MODEL
+    expect(sentBody.model).toBe('claude-opus-5-6') // DEFAULT_MODEL
   })
 
   it('honors INTAKE_MODEL when it IS on the allowlist', async () => {
@@ -167,9 +167,9 @@ describe('INTAKE_MODEL allowlist', () => {
     const pdfBytes = await buildTextPdf('Ordinary lease terms, nothing sensitive here')
     await app().request('/intake/lease',
       body({ filename: 'acme.pdf', pdfBase64: toBase64(pdfBytes), tenant_id: 't', unit_id: 'u' }),
-      { ...env, INTAKE_MODEL: 'claude-sonnet-5' })
+      { ...env, INTAKE_MODEL: 'claude-sonnet-5-6' })
     const sentBody = JSON.parse((fetchMock.mock.calls[0][1] as RequestInit).body as string) as { model: string }
-    expect(sentBody.model).toBe('claude-sonnet-5')
+    expect(sentBody.model).toBe('claude-sonnet-5-6')
   })
 })
 
