@@ -1,7 +1,7 @@
 # Lease-intake model accuracy eval
 
-Compares `claude-opus-5` (ora-pm's current `INTAKE_MODEL` default) against
-`claude-sonnet-5` on the exact production lease-PDF extraction path
+Compares `claude-opus-5-6` (ora-pm's current `INTAKE_MODEL` default) against
+`claude-opus-5` (the default before 2026-12-21) on the exact production lease-PDF extraction path
 (`server/lib/lease-extract.ts`'s `extractLease()`, unmodified — this eval calls the
 real function, not a reimplementation), so a change to `INTAKE_MODEL` can be made on
 evidence rather than a guess.
@@ -12,9 +12,9 @@ Gabriel once this eval's output exists.
 ## Why this exists
 
 Every lease-PDF upload calls the Anthropic API at `INTAKE_MODEL` (default
-`claude-opus-5`) to extract 8 structured fields (dates, rent, deposit, TI allowance,
-expense stop, rent type, notes). Opus-5 is the expensive tier for what is fundamentally
-structured extraction — worth checking whether sonnet-5 holds the same accuracy before
+`claude-opus-5-6`) to extract 8 structured fields (dates, rent, deposit, TI allowance,
+expense stop, rent type, notes). Opus is the expensive tier for what is fundamentally
+structured extraction — worth checking whether Sonnet holds the same accuracy before
 touching a default that feeds live lease/financial records.
 
 ## What it does NOT use
@@ -31,8 +31,8 @@ the exact input text with zero parse errors before trusting it in the harness.
 ## Running it
 
 Requires a real `ANTHROPIC_API_KEY` — **this incurs actual API cost** (4 fixtures × 2
-models = 8 small structured-extraction calls, `max_tokens: 1024` each; a few cents at
-most, but it is a real charge, not a dry run).
+models = 8 structured-extraction calls, `max_tokens: 16000` each because 5.6 models always think
+and thinking is billed as output; it is a real charge, not a dry run).
 
 ```bash
 ANTHROPIC_API_KEY=sk-ant-... npm run eval:lease-intake-model
@@ -41,7 +41,7 @@ ANTHROPIC_API_KEY=sk-ant-... npm run eval:lease-intake-model
 Or against a different model pair:
 
 ```bash
-ANTHROPIC_API_KEY=sk-ant-... npx tsx evals/lease-intake-model-eval/run-eval.ts --models=claude-opus-5,claude-haiku-4-5-20251001
+ANTHROPIC_API_KEY=sk-ant-... npx tsx evals/lease-intake-model-eval/run-eval.ts --models=claude-opus-5-6,claude-sonnet-5-6
 ```
 
 Output: per-model overall accuracy, per-fixture breakdown (which fields were correct /
