@@ -202,6 +202,12 @@ export const CamCalculateSchema = z.object({
   total_leased_sf: positiveAmount.optional(),
 })
 
+// POST /cam/:id/approve. reviewed_other_charge_ids: the 'other' and utility charges the page listed and
+// the person confirmed are not for this year's recoverable expenses. Must be exactly what the server finds now.
+export const CamApproveSchema = z.object({
+  reviewed_other_charge_ids: z.array(z.string().uuid()).max(10_000).optional(),
+})
+
 // PUT /cam/:id/prior-estimates (0040): CAM estimates billed outside the app for `months`. months and
 // billed_in_app are what the page showed when the amount was entered. amount null clears the answer; otherwise the source is required.
 export const CamPriorEstimatesSchema = z.object({

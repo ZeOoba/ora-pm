@@ -2,10 +2,10 @@ import { Hono } from 'hono'
 import { getDb } from '../db/client'
 import {
   assertBaseYearCategoriesMatch, assertCamReconciled, assertDenominatorCoversPool, assertNoStaleClosedLeases, assertValidCategories, calculateCAMTrueUp,
-  computeCamPool, CAMTermsError, EXPENSE_CATEGORIES, overRecoveryWarningByCategory, peakConcurrentLeasedSF, poolForCategories,
-  resolvePriorEstimates, resolveTenantShare, sameMonths, unbilledEstimateMonths, type CAMPool, type CAMRentType, type ExpenseCategory, type ResolvedShare,
+  chargeTypesToReview, computeCamPool, CAMTermsError, describeOtherCharges, EXPENSE_CATEGORIES, otherChargesToReview, overRecoveryWarningByCategory, peakConcurrentLeasedSF, poolExpensesLabel, poolForCategories,
+  resolvePriorEstimates, resolveTenantShare, sameMonths, unbilledEstimateMonths, type CAMPool, type CAMRentType, type ExpenseCategory, type OtherCharge, type ResolvedShare,
 } from '../lib/cam'
-import { CamCalculateSchema, CamPriorEstimatesSchema, CamRecoverableQuerySchema } from '../lib/schemas'
+import { CamApproveSchema, CamCalculateSchema, CamPriorEstimatesSchema, CamRecoverableQuerySchema } from '../lib/schemas'
 import { dbError } from '../lib/api-error'
 import { fetchAllPages, fetchChunked, POSTGREST_MAX_ROWS } from '../lib/postgrest-paging'
 
@@ -387,6 +387,11 @@ type Computed =
     blocker: string | null
     unbilledMonths: number[]
     billedInApp: number
+    /** Charges the true-up does not subtract that a person must rule out: possible escrows (type 'other') and utilities. */
+    otherCharges: OtherCharge[]
+    otherChargesWarning: string | null
+    /** The expenses this lease is billed a share of, in words. */
+    poolExpenses: string
   }
   /** The lease's terms or data do not support a reconciliation (422/400): the user fixes data. */
   | { kind: 'refused'; message: string; httpStatus: 422 | 400 }
@@ -530,6 +535,19 @@ async function computeReconciliation(db: Db, lease_id: string, reconciliation_ye
     return { kind: 'db_error', error: { message: 'non-numeric CAM estimate charge amount' }, label: 'Failed to sum CAM estimate charges' }
   }
 
+  // Review of PR #133: tax and insurance escrows are billed as type 'other' (0020), so the read above
+  // does not see them. Only a person can tell one from a parking fee: /approve asks about these, and
+  // about utility charges when the lease's pool has utilities in it (review of PR #135).
+  const { data: otherRows, error: otherErr } = await fetchAllPages<Omit<OtherCharge, 'amount'> & { amount: number | string }>((after) => {
+    let q = db.from('charges').select('id, type, charge_date, period_start, period_end, amount, description')
+      .eq('lease_id', lease_id)
+      .in('type', chargeTypesToReview(recoverable.byCategory, recoverableCategories))
+      .is('voided_at', null)
+    if (after !== null) q = q.gt('id', after)
+    return q.order('id').limit(POSTGREST_MAX_ROWS)
+  }, (ch) => ch.id)
+  if (otherErr) return { kind: 'db_error', error: otherErr, label: 'Failed to load the other charges on this lease' }
+
   // 0040: plus what a person recorded as billed outside the app for the months it has no estimate for.
   const { data: saved, error: savedErr } = await db
     .from('cam_reconciliations')
@@ -543,7 +561,9 @@ async function computeReconciliation(db: Db, lease_id: string, reconciliation_ye
   if (!term) return refused('Lease is missing from its CAM pool')
   let unbilledMonths: number[]
   let prior: { amount: number; blocker: string | null }
+  let otherCharges: OtherCharge[]
   try {
+    otherCharges = otherChargesToReview(otherRows, reconciliation_year)
     unbilledMonths = unbilledEstimateMonths(term.start_date, term.end_date, reconciliation_year, camCharges ?? [])
     prior = resolvePriorEstimates(unbilledMonths, billedInApp, {
       amount: numOrNull(answer?.prior_system_estimates), months: answer?.prior_system_estimate_months ?? null,
@@ -586,6 +606,13 @@ async function computeReconciliation(db: Db, lease_id: string, reconciliation_ye
 
   // Non-blocking warnings travel with every successful response (and are saved on the draft).
   // The denominator warning (H1) only bears on a computed share; a stated share ignores the RSF.
+  // Nothing to ask when nothing can be billed twice: no expense in the pool, or (as for the estimates
+  // above) a gross lease that recovers none and was billed no estimates.
+  const poolExpenses = poolExpensesLabel(recoverable.byCategory, recoverableCategories)
+  if (poolExpenses === '' || (result.recoveryBasis === 'none_gross' && estimatedCamPaid === 0)) otherCharges = []
+  const otherChargesWarning = otherCharges.length === 0 ? null
+    : `This lease has ${describeOtherCharges(otherCharges)} since January 1, ${reconciliation_year - 1}, which this true-up does not subtract. `
+      + `Before it is approved, a person must confirm that none of them was billed toward the expenses dated in ${reconciliation_year} (${poolExpenses}).`
   const warnings = [
     ...share.warnings,
     ...(poolShares.poolWarning ? [poolShares.poolWarning] : []),
@@ -593,6 +620,7 @@ async function computeReconciliation(db: Db, lease_id: string, reconciliation_ye
     ...(holdoverFlag ? [holdoverFlag] : []),
     ...result.warnings,
     ...(blocker ? [blocker] : []),
+    ...(otherChargesWarning ? [otherChargesWarning] : []),
   ]
   return {
     kind: 'ok',
@@ -600,6 +628,9 @@ async function computeReconciliation(db: Db, lease_id: string, reconciliation_ye
     blocker,
     unbilledMonths,
     billedInApp,
+    otherCharges,
+    otherChargesWarning,
+    poolExpenses,
     patch: {
       total_property_recoverable_expenses,
       tenant_pro_rata_share_pct: result.tenantProRataSharePct,
@@ -938,6 +969,16 @@ function approveRefusal(c: Parameters<typeof dbError>[0], o: ApproveRefusal, r: 
 camRouter.post('/:id/approve', async (c) => {
   const db = getDb(c.env)
   const id = c.req.param('id')
+  // No body is an approval with nothing reviewed; a body that does not parse is an error, not that.
+  const text = await c.req.text()
+  let raw: unknown = {}
+  try {
+    if (text.trim() !== '') raw = JSON.parse(text)
+  } catch {
+    raw = null
+  }
+  const input = CamApproveSchema.safeParse(raw)
+  if (!input.success) return c.json({ error: input.error.flatten().fieldErrors }, 422)
   const { data: rec, error: recErr } = await db
     .from('cam_reconciliations')
     .select('*')
@@ -984,6 +1025,38 @@ camRouter.post('/:id/approve', async (c) => {
     const mismatch = draftMismatch(rec as Record<string, unknown>, now.patch)
     if (mismatch) {
       return c.json({ error: `This draft is stale: the lease, property or expense data changed since it was calculated (${mismatch}). Recalculate it before approving.` }, 409)
+    }
+    // Tax and insurance escrows are billed as type 'other' and utilities as utility_*; neither is subtracted,
+    // so the true-up could bill them again. A person must have seen exactly these charges and said none was
+    // billed toward this lease's pool. Like the check above, it does not see a charge posted between here and stage 2.
+    if (now.otherCharges.length > 0) {
+      const reviewed = new Set(input.data.reviewed_other_charge_ids ?? [])
+      if (reviewed.size !== now.otherCharges.length || !now.otherCharges.every((ch) => reviewed.has(ch.id))) {
+        return c.json({
+          error: `This lease has ${describeOtherCharges(now.otherCharges)} that this true-up does not subtract. `
+            + `Confirm that none of them was billed toward the expenses dated in ${r.reconciliation_year} (${now.poolExpenses}) before approving. Nothing was posted.`,
+          code: 'other_charges_unreviewed',
+          pool_expenses: now.poolExpenses,
+          other_charges: now.otherCharges,
+        }, 409)
+      }
+      const by = c.get('adminEmail')
+      if (!by) return c.json({ error: 'No signed-in admin to record this against' }, 403)
+      // Recorded before anything posts, and only on the draft as it was read above.
+      const { data: noted, error: noteErr } = await db
+        .from('cam_reconciliations')
+        .update({
+          // The confirmation replaces the warning that asked for it.
+          basis_warnings: [...now.warnings.filter((w) => w !== now.otherChargesWarning),
+            `${by} confirmed on ${new Date().toISOString().slice(0, 10)} that none of ${describeOtherCharges(now.otherCharges)} `
+            + `was billed toward the expenses dated in ${r.reconciliation_year} (${now.poolExpenses}).`].join('\n'),
+        })
+        .eq('id', id)
+        .eq('status', 'draft')
+        .eq('share_basis', r.share_basis as string)
+        .select()
+      if (noteErr) return dbError(c, noteErr, 'Failed to record the review of the other charges. Nothing was posted')
+      if (!noted || noted.length === 0) return c.json({ error: 'This draft changed while it was being approved. Nothing was posted. Reload and try again.' }, 409)
     }
   }
 

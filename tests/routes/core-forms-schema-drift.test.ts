@@ -174,7 +174,7 @@ const TENANT_FILLED = {
 }
 
 const TENANT_BLANK = {
-  name: 'Lamar Advantage',
+  name: 'Sample Outdoor',
   contact_name: null,
   contact_email: null,
   contact_phone: null,

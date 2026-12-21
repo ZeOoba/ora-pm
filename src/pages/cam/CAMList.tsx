@@ -5,6 +5,8 @@ import { api } from '../../lib/api'
 import { runExclusive } from '../../lib/run-exclusive'
 import { ConfirmDialog } from '../../components/ConfirmDialog'
 import { TrueUpConfirmDescription } from './TrueUpConfirmDescription'
+import { OtherChargesReview } from './OtherChargesReview'
+import { otherChargesToReview, type OtherChargesToReview } from './other-charges'
 import { PriorEstimatesDialog } from './PriorEstimatesDialog'
 import { priorEstimatesState } from './prior-estimates'
 import { PageHeader } from '../../components/PageHeader'
@@ -76,6 +78,10 @@ export function CAMList() {
   const [dialogRow, setDialogRow] = useState<CAMRow | null>(null)
   // 0040: the draft whose outside-the-app estimates are being entered.
   const [priorRow, setPriorRow] = useState<CAMRow | null>(null)
+  // Charges ('other', utilities) the server wants a person to rule out before this draft is billed.
+  // Kept on close, like dialogRow, so the text doesn't blank during the exit animation.
+  const [review, setReview] = useState<{ row: CAMRow; list: OtherChargesToReview } | null>(null)
+  const [reviewOpen, setReviewOpen] = useState(false)
   // Synchronous in-flight guard (state updates are async, so a fast double click could slip past `approvingId`).
   const approveInFlight = useRef(false)
 
@@ -172,13 +178,15 @@ export function CAMList() {
   }
 
   // ── Approve & bill ─────────────────────────────────────────────────────────
-  // Endpoint and payload unchanged (POST /cam/:id/approve, {}) — only the confirmation UI moved
-  // from the browser confirm prompt to ConfirmDialog, and the error from a browser alert to a toast.
-  async function handleApprove(row: CAMRow) {
+  // reviewed: the charges a person has just confirmed were not billed toward the pool. The first attempt never
+  // carries them: the server answers with the list, and only the review dialog sends its ids back.
+  async function handleApprove(row: CAMRow, reviewed?: OtherChargesToReview) {
     await runExclusive(approveInFlight, async () => {
       setApprovingId(row.id)
+      let toReview: OtherChargesToReview | null = null
       try {
-        const res = await api.post<{ success?: boolean; true_up_amount: number; message?: string }>(`/cam/${row.id}/approve`, {})
+        const res = await api.post<{ success?: boolean; true_up_amount: number; message?: string }>(`/cam/${row.id}/approve`,
+          reviewed ? { reviewed_other_charge_ids: reviewed.charges.map(ch => ch.id) } : {})
         await Promise.all([
           qc.invalidateQueries({ queryKey: ['cam'] }),
           qc.invalidateQueries({ queryKey: ['ar-aging'] }),
@@ -190,11 +198,21 @@ export function CAMList() {
           ? 'True-up approved and posted to the tenant ledger'
           : (res.message ?? 'Approved; no charge was posted'))
       } catch (err) {
-        toast.error(err instanceof Error ? err.message : 'Approve failed.')
+        const list = otherChargesToReview(err)
+        if (list && reviewed) {
+          // Never swapped in under the button just clicked: the new list gets its own fresh approval.
+          toast.error('The charges on this lease changed while you were reviewing them. Nothing was posted. Approve again to see the current list.')
+        } else if (list) {
+          toReview = list
+          setReview({ row, list })
+        } else {
+          toast.error(err instanceof Error ? err.message : 'Approve failed.')
+        }
       } finally {
         // Closed on failure too: re-posting a ledger charge must be a fresh, deliberate click.
         setApprovingId(null)
         setConfirmRow(null)
+        setReviewOpen(toReview !== null)
       }
     })
   }
@@ -425,7 +443,7 @@ export function CAMList() {
                       >
                         {prior === 'answered'
                           ? `Includes ${formatCurrency(Number(row.prior_system_estimates))} billed outside the app`
-                          : 'Enter estimates billed in QuickBooks'}
+                          : 'Enter estimates and escrows billed in QuickBooks'}
                       </button>
                     )}
                   </td>
@@ -444,7 +462,7 @@ export function CAMList() {
                       <button
                         onClick={() => { setDialogRow(row); setConfirmRow(row) }}
                         disabled={isApproving || prior === 'needed' || prior === 'recalculate'}
-                        title={prior === 'needed' ? 'Enter the CAM estimates billed in QuickBooks first' : prior === 'recalculate' ? 'Recalculate this draft first' : undefined}
+                        title={prior === 'needed' ? 'Enter the estimates and escrows billed in QuickBooks first' : prior === 'recalculate' ? 'Recalculate this draft first' : undefined}
                         className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded text-xs font-medium transition-colors
                           ${isApproving || prior === 'needed' || prior === 'recalculate'
                             ? 'bg-muted text-muted-foreground cursor-not-allowed'
@@ -483,6 +501,19 @@ export function CAMList() {
         pendingLabel="Billing…"
         pending={confirmRow !== null && approvingId === confirmRow.id}
         onConfirm={() => { if (confirmRow) void handleApprove(confirmRow) }}
+      />
+
+      <ConfirmDialog
+        open={reviewOpen}
+        onOpenChange={setReviewOpen}
+        title="Was any of these billed toward the expenses in this true-up?"
+        description={review && <OtherChargesReview row={review.row} list={review.list} />}
+        cancelLabel="Yes or not sure: do not bill"
+        confirmLabel="None toward these expenses: approve & bill"
+        destructive
+        pendingLabel="Billing…"
+        pending={review !== null && approvingId === review.row.id}
+        onConfirm={() => { if (review) void handleApprove(review.row, review.list) }}
       />
     </div>
   )
