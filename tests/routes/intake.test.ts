@@ -161,15 +161,15 @@ describe('INTAKE_MODEL allowlist', () => {
     expect(sentBody.model).toBe('claude-opus-5-6') // DEFAULT_MODEL
   })
 
-  it('honors INTAKE_MODEL when it IS on the allowlist', async () => {
+  it.each(['claude-sonnet-5-6', 'claude-opus-5', 'claude-sonnet-5'])('honors INTAKE_MODEL=%s, which is on the allowlist', async (model) => {
     const fetchMock = vi.fn().mockResolvedValue({ ok: true, json: async () => ({ content: [] }) })
     vi.stubGlobal('fetch', fetchMock)
     const pdfBytes = await buildTextPdf('Ordinary lease terms, nothing sensitive here')
     await app().request('/intake/lease',
       body({ filename: 'acme.pdf', pdfBase64: toBase64(pdfBytes), tenant_id: 't', unit_id: 'u' }),
-      { ...env, INTAKE_MODEL: 'claude-sonnet-5-6' })
+      { ...env, INTAKE_MODEL: model })
     const sentBody = JSON.parse((fetchMock.mock.calls[0][1] as RequestInit).body as string) as { model: string }
-    expect(sentBody.model).toBe('claude-sonnet-5-6')
+    expect(sentBody.model).toBe(model)
   })
 })
 
