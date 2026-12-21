@@ -65,6 +65,11 @@ jobs:
       - name: Pre-push installed-hook (pinned-first) tests
         run: python3 scripts/test_install_prepush_hook.py
 
+      # ORA shared cross-repo contract (owner: ora-skills): schema + hash stamp of the byte-identical
+      # copy in contracts/. No network, no private data.
+      - name: Shared contract (schema + stamp)
+        run: npm run check:shared-contract
+
       - name: Type check
         run: npm run typecheck
 

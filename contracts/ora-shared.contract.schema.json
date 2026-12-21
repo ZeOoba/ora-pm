@@ -1,0 +1,63 @@
+{
+  "$comment": "Schema for contracts/ora-shared.contract.json (ORA shared cross-repo contract v1). Byte-identical in ora-skills, oxford-command-center and ora-pm; owner is ora-skills (tools/contract_sync.py). Uses only the JSON-Schema subset the three repo checks implement: type, required, properties, additionalProperties:false, items, enum, const, minItems, uniqueItems, minLength, pattern, minimum, maximum.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["contract_version", "updated", "owner_repo", "target_markets_version", "clusters", "county_labels", "governors", "crosswalk"],
+  "properties": {
+    "contract_version": { "type": "string", "pattern": "^\\d+\\.\\d+\\.\\d+$" },
+    "updated": { "type": "string", "pattern": "^\\d{4}-\\d{2}-\\d{2}$" },
+    "owner_repo": { "type": "string", "const": "ora-skills" },
+    "target_markets_version": { "type": "string", "minLength": 1 },
+    "clusters": {
+      "type": "array",
+      "minItems": 1,
+      "uniqueItems": true,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["market", "state", "status"],
+        "properties": {
+          "market": { "type": "string", "minLength": 1 },
+          "state": { "type": "string", "pattern": "^[A-Z]{2}$" },
+          "status": { "type": "string", "enum": ["established", "entry_phase"] }
+        }
+      }
+    },
+    "county_labels": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["frozen", "live", "static_tier_c"],
+      "properties": {
+        "frozen": { "type": "boolean", "const": true },
+        "live": { "type": "array", "minItems": 1, "uniqueItems": true, "items": { "type": "string", "minLength": 1 } },
+        "static_tier_c": { "type": "array", "uniqueItems": true, "items": { "type": "string", "minLength": 1 } }
+      }
+    },
+    "governors": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["mirror_only", "dscr_floor", "aggregate_ltv_ceiling", "per_property_ltv_ceiling"],
+      "properties": {
+        "mirror_only": { "type": "boolean", "const": true },
+        "dscr_floor": { "type": "number", "minimum": 1, "maximum": 3 },
+        "aggregate_ltv_ceiling": { "type": "number", "minimum": 0.01, "maximum": 1 },
+        "per_property_ltv_ceiling": { "type": "number", "minimum": 0.01, "maximum": 1 }
+      }
+    },
+    "crosswalk": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["owner_repo", "owner_module", "private_path", "entity_types", "match_methods", "systems_active", "systems_reserved", "unmapped_issue_kind"],
+      "properties": {
+        "owner_repo": { "type": "string", "const": "oxford-command-center" },
+        "owner_module": { "type": "string", "minLength": 1 },
+        "private_path": { "type": "string", "pattern": "^~/\\.ora-private/" },
+        "entity_types": { "type": "array", "minItems": 1, "uniqueItems": true, "items": { "type": "string", "enum": ["property", "unit", "tenant", "lease"] } },
+        "match_methods": { "type": "array", "minItems": 1, "uniqueItems": true, "items": { "type": "string", "enum": ["exact_id", "exact_address", "identity_key", "manual", "ambiguous"] } },
+        "systems_active": { "type": "array", "minItems": 1, "uniqueItems": true, "items": { "type": "string", "pattern": "^[a-z][a-z0-9_]*$" } },
+        "systems_reserved": { "type": "array", "uniqueItems": true, "items": { "type": "string", "pattern": "^[a-z][a-z0-9_]*$" } },
+        "unmapped_issue_kind": { "type": "string", "minLength": 1 }
+      }
+    }
+  }
+}

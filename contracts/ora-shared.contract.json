@@ -1,0 +1,124 @@
+{
+  "contract_version": "1.1.0",
+  "updated": "2026-12-17",
+  "owner_repo": "ora-skills",
+  "target_markets_version": "1.16",
+  "clusters": [
+    {
+      "market": "Columbus OH",
+      "state": "OH",
+      "status": "established"
+    },
+    {
+      "market": "Kansas City MO/KS",
+      "state": "MO",
+      "status": "established"
+    },
+    {
+      "market": "Indianapolis IN",
+      "state": "IN",
+      "status": "established"
+    },
+    {
+      "market": "Maryland (Baltimore/DC)",
+      "state": "MD",
+      "status": "established"
+    },
+    {
+      "market": "Cincinnati OH",
+      "state": "OH",
+      "status": "established"
+    },
+    {
+      "market": "Madison WI",
+      "state": "WI",
+      "status": "established"
+    },
+    {
+      "market": "Grand Rapids MI",
+      "state": "MI",
+      "status": "entry_phase"
+    },
+    {
+      "market": "Richmond VA",
+      "state": "VA",
+      "status": "entry_phase"
+    },
+    {
+      "market": "Des Moines IA",
+      "state": "IA",
+      "status": "entry_phase"
+    },
+    {
+      "market": "Louisville KY",
+      "state": "KY",
+      "status": "entry_phase"
+    },
+    {
+      "market": "Chicago\u2013Greater Cook County IL",
+      "state": "IL",
+      "status": "entry_phase"
+    }
+  ],
+  "county_labels": {
+    "frozen": true,
+    "live": [
+      "Franklin",
+      "Hamilton",
+      "Baltimore County",
+      "Cook",
+      "Polk",
+      "Marion IN",
+      "Hamilton IN",
+      "Boone IN",
+      "Hendricks IN",
+      "Johnson IN",
+      "Hancock IN"
+    ],
+    "static_tier_c": [
+      "Warren",
+      "Johnson",
+      "Platte",
+      "Kent"
+    ]
+  },
+  "governors": {
+    "mirror_only": true,
+    "dscr_floor": 1.25,
+    "aggregate_ltv_ceiling": 0.4,
+    "per_property_ltv_ceiling": 0.65
+  },
+  "crosswalk": {
+    "owner_repo": "oxford-command-center",
+    "owner_module": "server/warehouse/entity-xref.ts",
+    "private_path": "~/.ora-private/contract/crosswalk.local.json",
+    "entity_types": [
+      "property",
+      "unit",
+      "tenant",
+      "lease"
+    ],
+    "match_methods": [
+      "exact_id",
+      "exact_address",
+      "identity_key",
+      "manual",
+      "ambiguous"
+    ],
+    "systems_active": [
+      "workbook",
+      "lease_market"
+    ],
+    "systems_reserved": [
+      "ora_pm",
+      "notion",
+      "warehouse",
+      "yardi",
+      "appfolio",
+      "rentmanager",
+      "quickbooks",
+      "hubspot"
+    ],
+    "unmapped_issue_kind": "contract-crosswalk-unmapped"
+  }
+}
