@@ -71,6 +71,10 @@ export const FINANCIAL_SOURCE_PATHS: ReadonlySet<string> = new Set([
   'server/lib/lease-approve.ts',
   // Phase 7: refuses lease edits that billing would ignore or that move the term outside the schedule.
   'server/lib/lease-edit-guard.ts',
+  // Lease extension: decides which rent and recurring rows are retired and added.
+  'server/lib/lease-extension.ts',
+  // Months due but not billed, and the day billing's retry window closes (lease-extension.ts relies on it).
+  'server/lib/billing-gaps.ts',
   // Lease abstraction v2 (Phase 3): the money/date fields and cross-checks a human approves into the
   // rent schedule, plus the billing-engine dry run that gates approval.
   'server/lib/lease-abstract.ts',

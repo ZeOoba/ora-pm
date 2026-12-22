@@ -14,6 +14,7 @@ import { Field } from '../../components/form/Field'
 import { TextInput, DateInput, Select } from '../../components/form/inputs'
 import { formatCurrency, formatDate, formatSF, formatPSF } from '../../lib/format'
 import { CamTermsEditor } from './CamTermsEditor'
+import { ExtendLease } from './ExtendLease'
 import { LeaseTermTimeline } from './LeaseTermTimeline'
 import type { Lease, Tenant, Unit, Property, LeaseAmendment, BrokerCommission, LeaseDocument, TenantNotice } from '../../types'
 
@@ -255,9 +256,12 @@ export function LeaseDetail() {
           banner={<LeaseTermTimeline start={data.start_date} end={data.end_date} options={data.options} />}
           status={<StatusBadge status={data.status} />}
           actions={
-            <Button asChild variant="ghost" className="border border-border">
-              <Link to="/leases">← Back to leases</Link>
-            </Button>
+            <div className="flex gap-2">
+              {data.status === 'active' && <ExtendLease lease={data} />}
+              <Button asChild variant="ghost" className="border border-border">
+                <Link to="/leases">← Back to leases</Link>
+              </Button>
+            </div>
           }
           kpis={[
             { label: 'Base Rent', value: `${formatCurrency(data.base_rent_monthly)}/mo`, sub: psf != null ? `${formatPSF(psf)}/yr` : undefined },
