@@ -61,7 +61,7 @@ export function asReports(w: World, seed: number): { world: World; styles: Map<s
       const sums = new Map<string, number>()
       for (const f of facts) if ((f.type === 'manager_receipt' || f.type === 'manager_payment') && f.date.startsWith(y) && (style !== 'income_statement' || f.category !== 'security_deposit')) sums.set(`${f.type}|${f.category}`, (sums.get(`${f.type}|${f.category}`) ?? 0) + f.amount_cents)
       papers.push(make(`${c.id}-year-${y}`, from, to, [...sums].filter(([, n]) => round(n)).map(([k, n]) => { const [type, category] = k.split('|'); return { f: { type, category, amount_cents: round(n), period: { from, to }, date: to } as Record<string, unknown>, label: LABEL[category] ?? category } })
-        .concat(yearCash ? inYear.flatMap((p) => p.facts as M[]).filter((f) => f.type === 'manager_balance' && f.when === 'closing' && f.date === to).map((f) => ({ f: { type: 'manager_balance', when: 'closing', date: to, amount_cents: round(f.amount_cents) }, label: 'Ending cash' })) : []), { use: 'control' }))
+        .concat(yearCash ? inYear.flatMap((p) => p.facts as M[]).filter((f) => f.type === 'manager_balance' && f.when === 'closing' && f.date === to).map((f) => ({ f: { type: 'manager_balance', when: 'closing', date: to, amount_cents: round(f.amount_cents) }, label: 'Ending cash' })) : []), { use: 'control', ...(Number(y) % 2 ? { prints: 'profit_and_loss' } : {}) }))
     }
   }
   return { world: { ...w, setup: { ...w.setup, companies }, papers }, styles }

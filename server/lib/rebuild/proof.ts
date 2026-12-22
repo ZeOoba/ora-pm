@@ -59,8 +59,9 @@ export function proofs(setup: Setup, r: RebuildResult, months: MonthGaps[]): Map
           ? { ...row, rounding_cents: allowed || own, grade: 'dollar', why: `to the dollar: ${source(fact)}${more}, within ${usd(allowed || own)} of rounding` } : { ...row, grade: 'cent', why: `to the cent: ${source(fact)}${more}` })
         // Whatever any paper states for it, money nobody has seen arrive is not proved.
         if (a.name === clearing) {
+          const silent = waiting.filter((x) => x.assumed).length
           const needs = [...new Set(waiting.map(missingStatements))]
-          return no(`${waiting.length} payment${waiting.length === 1 ? '' : 's'} the manager reports, not yet seen at the bank; needs ${needs.slice(0, 3).join(', ')}${needs.length > 3 ? ` and ${needs.length - 3} more` : ''}`)
+          return no(`${waiting.length} payment${waiting.length === 1 ? '' : 's'} the manager reports, not yet seen at the bank${silent ? `, and for ${silent === waiting.length ? 'each' : silent} of them it is an assumption that it went there, because the report does not say who was paid` : ''}; needs ${needs.slice(0, 3).join(', ')}${needs.length > 3 ? ` and ${needs.length - 3} more` : ''}`)
         }
         const still = r.tieouts.find((t) => t.company === c.id && t.accounts.length === 1 && t.accounts[0] === a.name && t.date <= e && monthOf(t.date) === g.month && t.unchanged_since)
         const same = still ? `; the same difference as on ${still.unchanged_since}, so what moved since agrees` : ''
@@ -68,6 +69,9 @@ export function proofs(setup: Setup, r: RebuildResult, months: MonthGaps[]): Map
         const missing = known && roundedAmount(known, own)
         if (missing) return no(missing.about_cents !== undefined ? `about ${usd(missing.about_cents)} ${missing.about_cents > 0 ? 'debit' : 'credit'} is missing (${missing.gaps.join(', ')})${same}` : missing.amount_cents === null ? `something is missing and the amount is not known (${missing.gaps.join(', ')})` : `${usd(missing.amount_cents)} ${missing.amount_cents > 0 ? 'debit' : 'credit'} is missing (${missing.gaps.join(', ')})${same}`)
         const p = proved.get(a.name)
+        // The report states what the manager held. Whether money it had sent was still on its way on that day, only the bank shows.
+        const sent = r.clearing.filter((x) => x.company === c.id && x.from <= e && `${monthOf(x.to)}-01` > e && c.managers.some((m) => m.key === x.manager && m.account === a.name))
+        if (p && sent.length) return no(`it agrees with ${source(p.fact)}, but ${usd(sent.reduce((s, x) => s + x.amount_cents, 0))} the manager says it sent may not have left by then; needs ${missingStatements(sent[0])}`)
         if (p) return yes(p.fact, p.rounding_cents)
         const here = stated.filter((t) => t.accounts.includes(a.name) && t.date === e)
         const alone = here.find((t) => t.accounts.length === 1)

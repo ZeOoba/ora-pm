@@ -89,13 +89,15 @@ export function scoreTrialBalances(rebuilt: Map<string, Balances>, hidden: Map<s
 }
 
 /** One month of gaps.json: what the rebuild says is missing from its own balances. Cents are what to add, debit positive. */
-export type StatedGaps = { company: string; month: string; corrections: { account: string; amount_cents: number | null; gaps: string[] }[]; unplaced: { amount_cents: number; gap: string; rounding_cents?: number }[]; grade?: string; /** What the rebuild says rounding in whole-dollar papers can do to an account. */ rounding?: { account: string; cents: number }[] }
+export type StatedGaps = { company: string; month: string; corrections: { account: string; amount_cents: number | null; gaps: string[] }[]; unplaced: { amount_cents: number; gap: string; rounding_cents?: number }[]; grade?: string; /** The grade the rebuild gives each balance. */ accounts?: { account: string; grade: string }[]; /** What the rebuild says rounding in whole-dollar papers can do to an account. */ rounding?: { account: string; cents: number }[] }
 export type ExplainedScore = {
   months: number; tied: number
   /** Not to the cent, but every difference is within the rounding the rebuild states for that account, and never more than MOST_ROUNDING. */
   toTheDollar: number
   /** Months the rebuild calls tied to the cent, or to the dollar, that are not. */
   claimedWrongly: number
+  /** Balances marked proved, in any month, and those of them that differ by more than their grade allows. */
+  balancesProved: number; balancesProvedWrongly: number
   /** Not tied, and the stated corrections bring every balance to the cent. */
   toTheCent: number
   /** Not tied, every wrong account is stated with a named paper, some amounts "not known". */
@@ -130,7 +132,7 @@ function takes(pool: number[], want: number, slack = 0): number[] | null {
  * amount the rebuild quotes from a paper as "account not known".
  */
 export function scoreExplained(rebuilt: Map<string, Balances>, hidden: Map<string, Balances>, stated: StatedGaps[]): ExplainedScore {
-  const s: ExplainedScore = { months: 0, tied: 0, toTheDollar: 0, claimedWrongly: 0, toTheCent: 0, named: 0, unexplained: 0, carried: 0, accountsStated: 0, accountsStatedWrong: 0, centsOff: 0, centsStated: 0, doubted: 0, open: [] }
+  const s: ExplainedScore = { months: 0, tied: 0, toTheDollar: 0, claimedWrongly: 0, balancesProved: 0, balancesProvedWrongly: 0, toTheCent: 0, named: 0, unexplained: 0, carried: 0, accountsStated: 0, accountsStatedWrong: 0, centsOff: 0, centsStated: 0, doubted: 0, open: [] }
   const by = new Map(stated.map((g) => [`${g.company}/${g.month}`, g]))
   let last = null as { company: string; off: Map<string, number> } | null
   for (const [k, want] of [...hidden].sort(([a], [b]) => (a < b ? -1 : 1))) {
@@ -146,14 +148,21 @@ export function scoreExplained(rebuilt: Map<string, Balances>, hidden: Map<strin
     const slack = new Map((g?.rounding ?? []).map((x) => [accountName(x.account), Math.min(x.cents, MOST_ROUNDING)]))
     const dollar = off.size > 0 && [...off].every(([n, v]) => Math.abs(v) <= (slack.get(n) ?? 0))
     if (off.size && (g?.grade === 'cent' || (g?.grade === 'dollar' && !dollar))) s.claimedWrongly++
-    if (dollar) { s.toTheDollar++; continue }
+    for (const a of g?.accounts ?? []) if (a.grade !== 'not_proved') {
+      const [n, v] = [accountName(a.account), Math.abs(off.get(accountName(a.account)) ?? 0)]
+      s.balancesProved++
+      if (v > (a.grade === 'dollar' ? slack.get(n) ?? 0 : 0)) s.balancesProvedWrongly++
+    }
+    // A month that rests on whole-dollar papers is tied to the dollar at best, even when the cents happen to agree.
+    if (dollar || (!off.size && g?.grade === 'dollar')) { s.toTheDollar++; if (!off.size && (g?.corrections.length || g?.unplaced.length)) s.doubted++; continue }
     if (!off.size) { s.tied++; if (g?.corrections.length || g?.unplaced.length) s.doubted++; continue }
-    for (const [n, v] of off) if (Math.abs(v) <= (slack.get(n) ?? 0)) off.delete(n) // rounding, not a gap
+    let near = false
+    for (const [n, v] of off) if (Math.abs(v) <= (slack.get(n) ?? 0)) { off.delete(n); near = true } // rounding, not a gap, and not a cent explained either
     const named = new Map((g?.corrections ?? []).filter((c) => c.gaps.length).map((c) => [accountName(c.account), c.amount_cents]))
     s.accountsStated += named.size
     s.accountsStatedWrong += [...named.keys()].filter((n) => off.has(n)).length
     for (const [n, cents] of off) { s.centsOff += Math.abs(cents); if (named.get(n) === cents) s.centsStated += Math.abs(cents) }
-    let exact = [...named].every(([n, cents]) => cents !== null && (off.get(n) ?? 0) === cents)
+    let exact = !near && [...named].every(([n, cents]) => cents !== null && (off.get(n) ?? 0) === cents)
     let pool: number[] | null = (g?.unplaced ?? []).map((u) => u.amount_cents)
     const open: string[] = []
     for (const [n, cents] of off) {
@@ -235,6 +244,7 @@ export function printExplained(s: ExplainedScore, reveal: boolean): string[] {
   const out = [
     `tied to the cent: ${s.tied} of ${s.months}; tied to the dollar, within the rounding of whole-dollar papers: ${s.toTheDollar}; not tied: ${untied}`,
     `months called tied that are not: ${s.claimedWrongly}`,
+    ...(s.balancesProved ? [`balances marked proved: ${s.balancesProved}; of those, not right: ${s.balancesProvedWrongly}`] : []),
     `not tied, the stated amounts explain every cent: ${s.toTheCent} of ${untied} (${pct(s.toTheCent, untied)})`,
     `not tied, every wrong account has a named paper but not every amount is known: ${s.named} of ${untied} (${pct(s.named, untied)})`,
     `not tied and not explained: ${s.unexplained} of ${untied} (${pct(s.unexplained, untied)})`,

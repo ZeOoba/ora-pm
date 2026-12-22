@@ -148,13 +148,14 @@ export function checkControls(setup: Setup, r: RebuildResult): ControlCheck[] {
         }, `${say(type)}${category ? ` ${category}` : ''}${property ? ` (${property})` : ''}`, blind)
       }
       for (const [k, fs] of groups) { const [type, category, property, from, to] = k.split('|'); compare(type, category, property || null, from, to, fs) }
-      // A category the monthly papers have and this report does not: it says zero by leaving it out.
+      // A category the monthly papers have and this report does not. It is a zero only where the report is known to print it.
+      const declared = (k: string) => (p.prints === 'profit_and_loss' ? ['income', 'expense'].includes(c.accounts.find((a) => a.name === c.categories[k])?.type ?? '') : p.prints?.includes(k) ?? false)
       const spans = [...new Set([...groups.keys()].filter((k) => k.split('|')[2] === '').map((k) => k.split('|').slice(3).join('|')))]
       if (p.status === 'readable' && spans.length === 1) {
         const [from, to] = spans[0].split('|')
         const types = new Set([...groups.keys()].map((k) => k.split('|')[0]))
         const silent = new Map<string, true>()
-        for (const f of monthly.flatMap((x) => x.facts)) if ((f.type === 'manager_charge' || f.type === 'manager_receipt' || f.type === 'manager_payment') && types.has(f.type) && f.date >= from && f.date <= to && !groups.has([f.type, f.category, '', from, to].join('|')) && !done.has(f.id)) silent.set(`${f.type}|${f.category}`, true)
+        for (const f of monthly.flatMap((x) => x.facts)) if ((f.type === 'manager_charge' || f.type === 'manager_receipt' || f.type === 'manager_payment') && types.has(f.type) && declared(f.category) && f.date >= from && f.date <= to && !groups.has([f.type, f.category, '', from, to].join('|')) && !done.has(f.id)) silent.set(`${f.type}|${f.category}`, true)
         for (const k of silent.keys()) { const [type, category] = k.split('|'); compare(type, category, null, from, to, []) }
       }
 

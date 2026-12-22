@@ -89,9 +89,12 @@ export function runRebuild(data: string, out: string): string[] {
   write(out, 'controls.json', r.controls)
   write(out, 'payments-not-seen-at-bank.json', r.clearing.map((x) => ({ ...x, source: r.facts.get(x.fact)?.source })))
   write(out, 'commissions-waiting.json', r.commissions.map((x) => ({ ...x, source: r.facts.get(x.fact)?.source })))
+  const sheets = r.papers.filter((p) => p.amounts === 'spreadsheet')
+  write(out, 'spreadsheet-papers.json', sheets.map((p) => ({ paper: p.id, company: p.company, document: p.document, kind: p.kind, period_start: p.period_start, period_end: p.period_end })))
+  const assumed = r.clearing.filter((x) => x.assumed).length
   const loose = r.papers.filter((p) => !p.sha256)
   write(out, 'not-hashed.json', loose.map((p) => ({ paper: p.id, document: p.document, source_uri: p.source_uri })))
-  write(out, 'gaps.json', { gaps: gaps(setup, r, months).gaps, months: months.map(({ company, month, state, grade, corrections, unplaced, accounts }) => ({ company, month, state, grade, corrections, unplaced, rounding: accounts.filter((a) => a.rounding_cents).map((a) => ({ account: a.account, cents: a.rounding_cents })) })) })
+  write(out, 'gaps.json', { gaps: gaps(setup, r, months).gaps, months: months.map(({ company, month, state, grade, corrections, unplaced, accounts }) => ({ company, month, state, grade, corrections, unplaced, accounts: accounts.map((a) => ({ account: a.account, grade: a.grade })), rounding: accounts.filter((a) => a.rounding_cents).map((a) => ({ account: a.account, cents: a.rounding_cents })) })) })
   write(out, 'coverage.md', coverageMarkdown(setup, r, months) + (refused.length ? `\n## Facts files refused\n\n${refused.map((x) => `- ${x.file}: ${x.problems.join('; ')}`).join('\n')}\n` : ''))
   const written = new Set<string>()
   for (const c of setup.companies) {
@@ -106,6 +109,8 @@ export function runRebuild(data: string, out: string): string[] {
     `${r.entries.length} entries posted; ${r.unposted.length} amounts not posted; ${r.conflicts.filter((c) => !c.resolved).length} open conflicts`,
     `${months.filter((m) => m.state === 'complete').length} of ${months.length} company-months complete; ${months.filter((m) => m.state === 'carried').length} more lack only what an earlier month lacks`,
     `Tied to the cent: ${grade('cent')}. Tied to the dollar: ${grade('dollar')}. Not proved: ${grade('not_proved')}`,
+    ...(sheets.length ? [`${sheets.length} papers are taken as exact only because they are marked "spreadsheet"; check the list in ${join(out, 'coverage.md')}`] : []),
+    ...(assumed ? [`${assumed} manager payments are assumed to have gone to the company's bank: the report does not say who was paid`] : []),
     ...(loose.length ? [`${loose.length} papers are known only by their address and were not hashed`] : []),
     ...(unseen ? [`${unseen} papers are not in the papers folder, so their hashes were not checked`] : []),
     ...(stale ? [`${stale} trial balances in the output folder are from an earlier run; use an empty folder before scoring`] : []),

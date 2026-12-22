@@ -46,7 +46,7 @@ export type RebuildResult = {
   /** Rounding of each fact read from a whole-dollar paper. Facts that are exact are not listed. */
   rounding: Map<string, number>
   /** Payments a manager's report states and no bank statement shows because one is missing. Held in the clearing account, each on its own. */
-  clearing: { company: string; manager: string; fact: string; amount_cents: number; /** First and last day it may have reached the bank. */ from: string; to: string; statements: { subject: string; month: string }[] }[]
+  clearing: { company: string; manager: string; fact: string; amount_cents: number; /** First and last day it may have reached the bank. */ from: string; to: string; statements: { subject: string; month: string }[]; /** The report does not say who was paid. The company's own bank is assumed. */ assumed: boolean }[]
   /** Leasing commissions still whole on the balance sheet, and what is needed to expense them. */
   commissions: { company: string; fact: string; date: string; amount_cents: number; tenant: string | null; needs: string }[]
   /** Bills nobody was seen to pay. */
@@ -58,6 +58,11 @@ export type RebuildResult = {
   papers: Paper[]
   facts: Map<string, Fact>
 }
+
+/** How the reason of a closing line that pays for several companies begins. */
+const UNSPLIT = 'this line also covers'
+/** Said wherever a manager's report is silent on who it paid. */
+export const ASSUMED_BANK = "the report does not say who was paid; the company's bank is assumed"
 
 /** A cited line that moves an account a statement states, and how far its amount can be from the real one. */
 export type Moved = { id: string; date: string; cents: number; rounding?: number }
@@ -118,9 +123,15 @@ export function rebuild(setup: Setup, input: Paper[], resolutions: Resolution[] 
   // ── Papers ────────────────────────────────────────────────────────────────────────────────
   const paperIds = new Set<string>()
   const byHash = new Map<string, Paper>()
+  const given = new Map(input.map((p) => [p.id, p]))
   for (const raw of [...input].sort((a, b) => (a.id < b.id ? -1 : 1))) {
     const problems = checkPaper(raw, setup)
     if (paperIds.has(raw.id)) problems.push(`two papers share the id ${raw.id}`)
+    if (raw.adds_to && raw.adds_to !== raw.id) {
+      const base = given.get(raw.adds_to)
+      if (!base || checkPaper(base, setup).length) problems.push(`it adds to ${raw.adds_to}, and that paper is ${base ? 'refused' : 'not here'}`)
+      else if (base.company !== raw.company || base.kind !== raw.kind || base.subject !== raw.subject || isControl(base) || base.adds_to || base.period_start > raw.period_start || base.period_end < raw.period_end) problems.push(`it can only add to a first report by the same manager that covers the same days; ${raw.adds_to} is not one`)
+    }
     if (problems.length) { res.rejected.push({ paper: raw.id, document: raw.document, company: raw.company, kind: raw.kind, subject: raw.subject ?? null, period_start: raw.period_start, period_end: raw.period_end, problems }); continue }
     paperIds.add(raw.id)
     const hashKey = [identityOf(raw), raw.company, raw.kind, raw.subject ?? '', raw.period_start, raw.period_end, (raw.properties ?? []).slice().sort().join()].join('|')
@@ -203,9 +214,12 @@ export function rebuild(setup: Setup, input: Paper[], resolutions: Resolution[] 
 
   // ── Overlapping manager statements: revised statements are common, and never added together ──
   const dropped = new Set<string>()
+  const spare: { c: Company; f: FactOf<'account_balance'> }[] = []
   for (const c of companies.values()) for (const m of c.managers) {
-    const ps = res.papers.filter((p) => p.company === c.id && p.kind === 'manager_statement' && p.subject === m.key && p.status !== 'unreadable' && !isControl(p))
-    wholeAndParts(c, ps)
+    // A report marked as adding to another is no rival of it, or of another addition to it. It is still a rival of a different version.
+    const ps = res.papers.filter((p) => p.company === c.id && p.kind === 'manager_statement' && p.subject === m.key && p.status !== 'unreadable' && !isControl(p)).sort((a, b) => Number(!!a.adds_to) - Number(!!b.adds_to))
+    const first = (p: Paper) => { const id = p.adds_to ?? p.id; return res.duplicates.find((d) => d.company === c.id && d.dropped === id && /^(the same file|two copies of one manager)/.test(d.why))?.kept ?? id }
+    wholeAndParts(c, ps.filter((p) => !p.adds_to))
     for (let i = 0; i < ps.length; i++) for (let j = i + 1; j < ps.length; j++) {
       const [a, b] = [ps[i], ps[j]]
       if (dropped.has(a.id) || dropped.has(b.id) || a.period_end < b.period_start || b.period_end < a.period_start || !a.facts.length || !b.facts.length) continue
@@ -216,6 +230,7 @@ export function rebuild(setup: Setup, input: Paper[], resolutions: Resolution[] 
         res.duplicates.push({ company: c.id, kept: a.id, dropped: b.id, why: 'two copies of one manager statement' })
         continue
       }
+      if (first(a) === first(b)) continue
       const pick = (p: Paper) => p.facts.find((f) => f.type === 'manager_balance' && f.when === 'closing') ?? p.facts[0]
       const cf = conflict(c.id, a.period_end, 'two_manager_statements', 'Two different manager statements cover the same days. Neither is used until someone says which is right (keep_fact: any fact of the right one). A year or trailing report should be marked use: "control".',
         [a, b].map((p) => cite(pick(p).id, amountOf(pick(p), 'amount_cents'))))
@@ -223,14 +238,15 @@ export function rebuild(setup: Setup, input: Paper[], resolutions: Resolution[] 
       if (keep?.startsWith(`${a.id}:`)) dropped.add(b.id)
       else if (keep?.startsWith(`${b.id}:`)) dropped.add(a.id)
       else {
-        for (const p of [a, b]) {
+        // What adds to a report nobody has chosen waits with it: the other version may already include it.
+        for (const p of [a, b, ...ps.filter((x) => x.adds_to && !dropped.has(x.id) && [first(a), first(b)].includes(first(x)) && x !== a && x !== b)]) {
           dropped.add(p.id)
           for (const f of p.facts as ManagerFact[]) if (f.type.startsWith('manager_') && f.type !== 'manager_balance' && inBooks(c, f.date)) skip(c.id, f.date, f.id, f.amount_cents, 'two different manager statements cover these days', 'a decision on which statement is right')
         }
       }
     }
   }
-  for (const id of dropped) for (const f of res.papers.find((p) => p.id === id)!.facts) facts.delete(f.id)
+  for (const id of dropped) for (const f of res.papers.find((p) => p.id === id)!.facts) if (!spare.some((x) => x.f === f)) facts.delete(f.id)
   for (const id of [...res.conflicts.flatMap((cf) => cf.statements.map((s) => s.fact)), ...res.unposted.map((u) => u.fact)]) if (!facts.has(id)) {
     // Keep both papers' facts readable in the report even when neither is posted.
     const p = res.papers.find((x) => id.startsWith(`${x.id}:`))!
@@ -318,7 +334,11 @@ export function rebuild(setup: Setup, input: Paper[], resolutions: Resolution[] 
       if (!off.length) {
         // A property with nothing to report has no report of its own; only the one for all of them says so.
         if ((states([w]) && !states(parts)) || without.length) aside(parts, w.id, 'the report for all properties adds up to these')
-        else aside([w], parts[0].id, 'the reports for single properties add up to it')
+        else {
+          aside([w], parts[0].id, 'the reports for single properties add up to it')
+          // What it prints for the whole company's accounts no single report says. It is still checked; it posts nothing.
+          for (const f of w.facts) if (f.type === 'account_balance') spare.push({ c, f })
+        }
         continue
       }
       const larger = off.every((x) => Math.abs(a.get(x.k) ?? 0) > Math.abs(b.get(x.k) ?? 0))
@@ -641,7 +661,7 @@ export function rebuild(setup: Setup, input: Paper[], resolutions: Resolution[] 
   const closings = [...companies.values()].flatMap((c) => {
     const groups = new Map<string, FactOf<'closing_line'>[]>()
     for (const f of all(c, 'closing_line').filter((x) => inBooks(c, x.date))) { const k = `${f.id.split(':')[0]}|${f.entry}`; groups.set(k, [...(groups.get(k) ?? []), f]) }
-    return [...groups].map(([k, lines]) => ({ c, k, lines, cash: lines.filter((f) => f.category === 'cash').map((f): CashLine => ({ f, settled: null })) }))
+    return [...groups].map(([k, every]) => ({ k, every, lines: every.filter((f) => !f.shared_with), shared: every.filter((f) => f.shared_with) })).map(({ k, every, lines, shared }) => ({ c, k, every, lines, shared, cash: lines.filter((f) => f.category === 'cash').map((f): CashLine => ({ f, settled: null })) }))
   })
   const records = new Map([...companies.values()].map((c) => [c.id, all(c, 'owner_record').filter((f) => inBooks(c, f.date)).map((f) => ({ f, done: false }))]))
   const deposits = new Map([...companies.values()].map((c) => {
@@ -854,14 +874,18 @@ export function rebuild(setup: Setup, input: Paper[], resolutions: Resolution[] 
   const alike = (a: Fact[], b: Fact[]) => a.map(line).sort().join() === b.map(line).sort().join()
 
   // ── Closings: posted only when every wire is found ────────────────────────────────────────
-  for (const { c, k, lines, cash: wires } of closings) {
+  for (const { c, k, every, lines, shared, cash: wires } of closings) {
+    // One amount for two companies, and nothing says how much is whose.
+    for (const f of shared) skip(c.id, f.date, f.id, f.amount_cents, `${UNSPLIT} ${f.shared_with!.map((x) => companies.get(x)!.name).join(' and ')}, and it is not split`, 'the split of this line between the companies')
+    if (!lines.length) continue
     // Printed totals tell what an unreadable line must be. That is a check for the person who reads it again, not a fact.
-    const read = (side: 'debit' | 'credit') => lines.reduce((s, f) => s + (f.side === side ? f.amount_cents : 0), 0)
+    const read = (side: 'debit' | 'credit', of = lines) => of.reduce((s, f) => s + (f.side === side ? f.amount_cents : 0), 0)
     const totals = all(c, 'closing_total').filter((f) => `${f.id.split(':')[0]}|${f.entry}` === k)
-    const short = totals.map((f) => ({ side: f.side, by: f.amount_cents - read(f.side) })).filter((x) => x.by !== 0)
+    const short = totals.map((f) => ({ side: f.side, by: f.amount_cents - read(f.side, every) })).filter((x) => x.by !== 0)
     const off = read('debit') - read('credit')
     if (short.length || off) {
       const must = (side: string, by: number) => (by > 0 ? `the ${side} lines not read must total ${(by / 100).toFixed(2)}` : `the ${side} lines read are ${(-by / 100).toFixed(2)} more than the printed total`)
+      if (shared.length && !short.length) { for (const f of lines) skip(c.id, f.date, f.id, f.amount_cents, `the closing cannot be posted until ${shared.map((x) => `"${x.description}" (${(x.amount_cents / 100).toFixed(2)})`).join(', ')} is split between the companies`, 'the split of the shared lines'); continue }
       const why = short.length ? short.map((x) => must(x.side, x.by)).join(', and ') : `if one line was not read, it is a ${off > 0 ? 'credit' : 'debit'} of ${(Math.abs(off) / 100).toFixed(2)}`
       for (const f of lines) skip(c.id, f.date, f.id, f.amount_cents, `the closing lines do not balance (off by ${(Math.abs(off) / 100).toFixed(2)}); for the ${totals.length ? 'printed totals' : 'two sides'} to agree, ${why}. This is a check, not a fact`, 'the unreadable line, read from a better copy')
       continue
@@ -871,7 +895,7 @@ export function rebuild(setup: Setup, input: Paper[], resolutions: Resolution[] 
       if (r) { r.done = true; w.settled = 'owner'; w.owner = r.f.id; settled.add(r.f.id) }
     }
     const open = wires.filter((w) => !w.settled)
-    const copy = open.length ? closings.find((x) => x.c === c && x.lines !== lines && postedOn.has(x.lines[0].id) && alike(x.lines, lines)) : undefined
+    const copy = open.length ? closings.find((x) => x.c === c && x.lines !== lines && x.lines.length > 0 && postedOn.has(x.lines[0].id) && alike(x.lines, lines)) : undefined
     if (copy && secondCopy(c, lines[0].date, lines, copy.lines)) continue
     if (open.length) {
       for (const f of lines) skip(c.id, f.date, f.id, f.amount_cents, `the closing funds (${open.map((w) => (w.f.amount_cents / 100).toFixed(2)).join(', ')}) are not on any bank statement`, 'the bank statement showing the wire, or the owner record if a member paid it')
@@ -945,9 +969,9 @@ export function rebuild(setup: Setup, input: Paper[], resolutions: Resolution[] 
       const h = missingBank(c, r.f.date)
       if (!h || h.from > end) continue
       // The manager's cash went down; where it arrived is on a statement nobody has. Held by name until that comes.
-      r.done = post(c, h.from, 'manager_clearing', `${r.f.amount_cents > 0 ? 'Sent by' : 'Sent to'} ${r.m.name}, ${r.f.date}; not yet seen at the bank`, 'manager statement; the bank statement is missing', [
+      r.done = post(c, h.from, 'manager_clearing', `${r.f.amount_cents > 0 ? 'Sent by' : 'Sent to'} ${r.m.name}, ${r.f.date}; not yet seen at the bank${r.f.paid_to ? '' : ` (${ASSUMED_BANK})`}`, r.f.paid_to ? 'manager statement; the bank statement is missing' : `manager statement; the bank statement is missing; assumption: ${ASSUMED_BANK}`, [
         { account: role(c, 'manager_clearing'), side: 'debit', parts: [whole(r.f.id)] }, { account: r.m.account, side: 'credit', parts: [whole(r.f.id)] }])
-      if (r.done) res.clearing.push({ company: c.id, manager: r.m.key, fact: r.f.id, amount_cents: r.f.amount_cents, ...h })
+      if (r.done) res.clearing.push({ company: c.id, manager: r.m.key, fact: r.f.id, amount_cents: r.f.amount_cents, ...h, assumed: !r.f.paid_to })
     }
     for (const x of escrowIn.get(c.id)!) if (!x.done && !inTransit(x.f.date, 10)) skip(c.id, x.f.date, x.f.id, x.f.amount_cents, 'the lender received this escrow deposit and no loan statement, schedule or bank line shows the payment it came in', 'the loan statement or the bank statement for that month')
     for (const r of remittances.get(c.id)!) if (!r.done && !inTransit(r.f.date, 10)) skip(c.id, r.f.date, r.f.id, r.f.amount_cents, 'the manager reports this payment but no bank statement shows it', 'the bank statement around that date')
@@ -997,7 +1021,7 @@ export function rebuild(setup: Setup, input: Paper[], resolutions: Resolution[] 
     record(c, f.date, f.accounts.join(' + '), 'stated balance', f, f.side === 'debit' ? f.amount_cents : -f.amount_cents, lines.reduce((s, { l }) => s + l.debit_cents - l.credit_cents, 0), 0, f.with_income ? [...f.accounts, 'the income of the year'] : f.accounts, true, fuzz(f.id) + roundingAllowance(each.map((x) => x.cents), Math.max(0, ...each.map((x) => x.by))))
   }
   /** Closing and CPA lines that move an account a statement also states. */
-  const others = (c: Company, account: string, category: string | null) => [...all(c, 'closing_line').filter((x) => x.category === category), ...all(c, 'cpa_line').filter((x) => x.account === account)]
+  const others = (c: Company, account: string, category: string | null) => [...all(c, 'closing_line').filter((x) => x.category === category && !x.shared_with), ...all(c, 'cpa_line').filter((x) => x.account === account)]
     .filter((x) => inBooks(c, x.date)).map((x) => ({ id: x.id, date: x.date, cents: x.side === 'debit' ? x.amount_cents : -x.amount_cents }))
   for (const c of companies.values()) {
     const byProperty = new Map<string, { p: Paper; f: FactOf<'manager_balance'> }[]>()
@@ -1033,6 +1057,7 @@ export function rebuild(setup: Setup, input: Paper[], resolutions: Resolution[] 
       else for (const x of xs) res.notUsed.push({ company: c.id, fact: x.f.id, amount_cents: x.f.amount_cents, reason: 'another property states no balance on that day, so the total cannot be checked' })
     }
   }
+  for (const { c, f } of spare) if (f.date >= addDays(start(c), -1) && f.date <= end) statedBalance(c, f)
   verifyLedger(res.entries, setup.companies, facts)
   res.unpaid = [...bills.values()].flat().filter((b) => b.open > 0).map((b) => b.f.id)
   // ── Rounding, balance by balance ──────────────────────────────────────────────────────────

@@ -231,7 +231,10 @@ describe('control papers', () => {
     Object.assign(feb.facts[2], { amount_cents: 900_10 }); feb.facts[2].source.quote = 'opening 900.10'
     const lamp = sheet('x', 'manager_statement', month('02'), [{ type: 'manager_payment', category: 'utilities', amount_cents: 12_00, date: '2023-02-20' }], { subject: 'pine' }).facts[0]
     feb.facts.push({ ...lamp, id: 'f9', source: { ...lamp.source, document: feb.document, sha256: feb.sha256 } })
-    expect(books([all()[0], feb, all()[2], quarter(3_300_60, 258_00)]).controls.find((c) => c.category === 'utilities')).toMatchObject({ result: 'differs', stated_cents: 0, found_cents: 12_00 })
+    const lampOn = (prints?: Paper['prints']) => books([all()[0], feb, all()[2], { ...quarter(3_300_60, 258_00), prints }]).controls.find((c) => c.category === 'utilities')
+    expect(lampOn('profit_and_loss')).toMatchObject({ result: 'differs', stated_cents: 0, found_cents: 12_00 })
+    expect(lampOn(['utilities'])).toMatchObject({ result: 'differs' })
+    expect(lampOn()).toBeUndefined() // nothing says this report would print it
   })
   it('checks one account of the books against a yearly form', () => {
     const form = (cents: number) => sheet('form', 'tax_return', ['2023-01-01', '2023-03-31'], [{ type: 'control_total', account: 'Rent', side: 'credit', amount_cents: cents, period: { from: '2023-01-01', to: '2023-03-31' } }], { use: 'control' })
@@ -311,7 +314,8 @@ describe('money a manager sends out', () => {
   it('waits by name for a missing bank statement, ties the manager, and is never proved', () => {
     const x = books([stmt('01', 900_00, [sent('01', 900_00)]), stmt('02', 800_00, [sent('02', 750_00)], 50_00)], op, [], '2023-02')
     expect(x.tb()).toEqual({ Rent: -1_700_00, 'Held by Pinecrest': 50_00, [CLEARING_ACCOUNT]: 1_650_00 })
-    expect(x.proof('02', 'Held by Pinecrest')).toMatchObject({ grade: 'cent' })
+    // The balance agrees with the report. Whether the money had left the manager by that day, only the bank shows.
+    expect(x.proof('02', 'Held by Pinecrest')).toMatchObject({ grade: 'not_proved', net_cents: 50_00, why: expect.stringMatching(/it agrees with pine-02\.txt.*\$750\.00 the manager says it sent.*needs bank statement op for 2023-02/) })
     expect(x.proof('02', CLEARING_ACCOUNT)).toMatchObject({ grade: 'not_proved', why: expect.stringMatching(/2 payments the manager reports.*needs bank statement op for 2023-01, bank statement op for 2023-02/) })
     expect(x.clearing.map((c) => [c.fact, c.amount_cents])).toEqual([['pine-01:f2', 900_00], ['pine-02:f2', 750_00]])
     expect(x.months.map((m) => m.grade)).toEqual(['not_proved', 'not_proved'])

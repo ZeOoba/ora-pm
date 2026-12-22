@@ -1,7 +1,7 @@
 // Source-paper rebuild: which papers each company-month has, and what a missing one prevents.
 import { isControl, placeOf, type Company, type Setup } from './facts'
 import { covers, liveProperties, readInFull } from './controls'
-import { addDays, monthOf, monthRange, type RebuildResult } from './engine'
+import { ASSUMED_BANK, addDays, monthOf, monthRange, type RebuildResult } from './engine'
 import { gaps, type MonthGaps } from './gaps'
 import { lastDay } from './ledger'
 import { missingStatements, proofs, roundedAmount, type Grade, type Proof } from './proof'
@@ -172,12 +172,14 @@ export function coverageMarkdown(setup: Setup, r: RebuildResult, months: Coverag
   }
   if (r.clearing.length) {
     out.push('', '## Payments from a manager not yet seen at the bank', '', "A manager's report states each of these, and the bank statement that would show it is missing. They wait in one account, never proved, until it comes.", '')
-    for (const x of r.clearing) { const s = r.facts.get(x.fact)!.source; out.push(`- ${name.get(x.company)}: ${usd(x.amount_cents)}, ${s.document} ${placeOf(s)}; needs ${missingStatements(x)}`) }
+    for (const x of r.clearing) { const s = r.facts.get(x.fact)!.source; out.push(`- ${name.get(x.company)}: ${usd(x.amount_cents)}, ${s.document} ${placeOf(s)}; needs ${missingStatements(x)}${x.assumed ? `. ASSUMPTION: ${ASSUMED_BANK}` : ''}`) }
   }
   if (r.commissions.length) {
     out.push('', '## Leasing commissions waiting for a lease', '', 'They stay whole on the balance sheet.', '')
     for (const x of r.commissions) { const s = r.facts.get(x.fact)!.source; out.push(`- ${name.get(x.company)}: ${usd(x.amount_cents)}, ${s.document} ${placeOf(s)}; needs ${x.needs}`) }
   }
+  const sheets = r.papers.filter((p) => p.amounts === 'spreadsheet')
+  if (sheets.length) out.push('', '## Papers taken as exact because the facts file says so', '', 'Each of these shows no cents and is marked "spreadsheet": exact amounts that are only shown short, 450.00 as 450. Nothing here can check that. If one is really rounded, mark it whole_dollars: what it proves to the cent is then proved to the dollar only.', '', ...sheets.map((p) => `- ${name.get(p.company)}: ${p.document} (${p.id}), ${p.kind.replace(/_/g, ' ')}, ${p.period_start} to ${p.period_end}`))
   const loose = r.papers.filter((p) => !p.sha256)
   if (loose.length) out.push('', '## Not hashed', '', `${loose.length} papers are known only by their address. If a file changes at that address, nothing here will notice.`, '', ...loose.slice(0, 50).map((p) => `- ${p.document}: ${p.source_uri}`), ...(loose.length > 50 ? [`- and ${loose.length - 50} more, listed in \`not-hashed.json\``] : []))
   if (r.controls.length) {

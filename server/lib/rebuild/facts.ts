@@ -54,7 +54,9 @@ const Facts = z.discriminatedUnion('type', [
   z.object({ ...base, type: z.literal('scheduled_payment'), date, total_cents: positive, principal_cents: notNegative, interest_cents: notNegative, balance_cents: notNegative.optional() }).strict(),
   z.object({ ...base, type: z.literal('escrow_payment'), date, payee: text, category: key, amount_cents: positive }).strict(),
   /** One line of a closing statement, as this company's debit or credit. category 'cash' = money wired. */
-  z.object({ ...base, type: z.literal('closing_line'), entry: key, date, category: key, side, amount_cents: positive, description: text }).strict(),
+  z.object({ ...base, type: z.literal('closing_line'), entry: key, date, category: key, side, amount_cents: positive, description: text,
+    /** Other companies this one line also pays for, when the statement does not say how it is split. It is never posted. */
+    shared_with: z.array(key).min(1).max(20).optional() }).strict(),
   /** The total a closing statement prints for one side. Checks the lines; posts nothing. */
   z.object({ ...base, type: z.literal('closing_total'), entry: key, date, side, amount_cents: positive }).strict(),
   z.object({ ...base, type: z.literal('bill'), vendor: text, invoice_no: text.optional(), date, amount_cents: positive, category: key, description: text, service_from: date.optional(), service_to: date.optional(), /** Whose lease a leasing commission is for. */ tenant: text.optional() }).strict(),
@@ -119,6 +121,13 @@ export const PaperSchema = z.object({
   period_end: date,
   /** control: a year, year-to-date or trailing report. It posts nothing and checks the months it covers. */
   use: z.enum(['post', 'control']).optional(),
+  /** The manager's report this one adds to: a second report for the same days, with other money on it. Without it, two reports that differ are rivals. */
+  adds_to: key.optional(),
+  /**
+   * What a control report is known to print, so that a category it leaves out is a zero: 'profit_and_loss' for every
+   * income and expense category, or the categories by name. Without it, nothing is said about what it does not print.
+   */
+  prints: z.union([z.literal('profit_and_loss'), z.array(key).min(1).max(200)]).optional(),
   /** How amounts are printed. spreadsheet: exact, but 450.00 shows as 450. whole_dollars: rounded. */
   amounts: z.enum(['cents', 'spreadsheet', 'whole_dollars']).optional(),
   /** How far one whole-dollar amount can be from the real one: 50 when rounded, 100 when cents are cut off. */
@@ -316,6 +325,10 @@ export function checkPaper(p: Paper, setup: Setup): string[] {
   for (const x of p.properties ?? []) if (!known.has(x)) out.push(`property "${x}" is not in this company's setup`)
   const control = isControl(p)
   if (control && !['manager_statement', 'loan_statement', 'cpa_schedule', 'tax_return'].includes(p.kind)) out.push(`a ${p.kind.replace(/_/g, ' ')} cannot be a control paper`)
+  if (p.adds_to && (p.kind !== 'manager_statement' || control)) out.push('only a manager statement that posts can add to another')
+  if (p.adds_to === p.id) out.push('it cannot add to itself')
+  if (p.prints && (!control || p.kind !== 'manager_statement')) out.push('prints is only for a manager report used as a control paper')
+  for (const k of Array.isArray(p.prints) ? p.prints : []) if (!c.categories[k]) out.push(`prints: "${k}" is not one of this company's categories`)
   if (p.rounding_cents && p.amounts !== 'whole_dollars') out.push('rounding_cents is only for a paper in whole dollars')
   if (p.amounts === 'whole_dollars' && p.kind === 'bank_statement') out.push('a bank statement prints cents; cash is never taken from a rounded amount')
   // Whole dollars that are not marked would pass as exact. Leases, bills and records often state one round amount; reports do not.
@@ -363,6 +376,7 @@ export function checkPaper(p: Paper, setup: Setup): string[] {
     if (f.type === 'bill' && (!f.service_from !== !f.service_to || (f.service_from && f.service_to! < f.service_from))) out.push(`fact ${f.id}: give both service dates, in order`)
     if (f.type === 'depreciation' && (!f.monthly_from !== !f.monthly_to || (f.monthly_from && f.monthly_to! < f.monthly_from))) out.push(`fact ${f.id}: give both monthly_from and monthly_to, in order`)
     if (f.type === 'loan_balance' && f.principal_cents === undefined && f.escrow_cents === undefined) out.push(`fact ${f.id}: give the principal, the escrow balance, or both`)
+    if (f.type === 'closing_line') for (const x of f.shared_with ?? []) if (x === p.company || !setup.companies.some((o) => o.id === x)) out.push(`fact ${f.id}: shared_with "${x}" is not another company in the setup file`)
     if (f.type === 'lease_term' && f.to < f.from) out.push(`fact ${f.id}: the lease ends before it starts`)
     if (f.type === 'lease_charge' && f.to < f.from) out.push(`fact ${f.id}: the charge ends before it starts`)
   }
