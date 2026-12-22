@@ -1,6 +1,6 @@
 // Month-end close: request schemas, the response shapes and the recurring-entry plan hash.
 // FINANCIAL-DECISION CODE (refute-gated). The database decides everything that matters: migration
-// 0047 runs the checks, refuses a sign-off while one fails, and locks the month in the same transaction.
+// 0048 runs the checks, refuses a sign-off while one fails, and locks the month in the same transaction.
 import { z } from 'zod'
 import { isRealIsoDate, isUuid, ledgerToday, parseCents } from './gl'
 

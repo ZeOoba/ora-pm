@@ -1,4 +1,4 @@
-// Every TypeScript rule that asks whether a payment counts, against a returned check (0051).
+// Every TypeScript rule that asks whether a payment counts, against a returned check (0052).
 import { describe, expect, it } from 'vitest'
 import { matchBank } from '../../server/lib/bank-match'
 import { buildCashActivity, buildCashFlow } from '../../server/lib/financial-report'

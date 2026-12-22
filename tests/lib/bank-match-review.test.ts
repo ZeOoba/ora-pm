@@ -50,7 +50,7 @@ export function messyYear(seed: number): { lines: BankLine[]; items: OpenItem[];
     let size = int(1, 4)
     for (const d of drawer) { if (!batches.length || batches[batches.length - 1].length >= size) { batches.push([]); size = int(1, 4) } batches[batches.length - 1].push(d) }
     if (late.length) batches.push(late)
-    for (const b of batches) line(Math.max(...b.map((x) => x.day)) + int(0, 3), b.reduce((s, x) => s + x.cents, 0), pick(['DEPOSIT', 'MOBILE DEPOSIT', 'BRANCH DEPOSIT 0042', 'REMOTE DEPOSIT']), null, b.map((x) => x.i))
+    for (const b of batches) line(Math.max(...b.map((x) => x.day)) + int(0, 3), b.reduce((s, x) => s + x.cents, 0), pick(['DEPOSIT', 'MOBILE DEPOSIT', 'BRANCH DEPOSIT 0043', 'REMOTE DEPOSIT']), null, b.map((x) => x.i))
     // Bills: checks and bill pay, two companies with near names, same amounts, some never recorded.
     let check = 2000 + m * 40
     for (let k = 0; k < 9; k++) {

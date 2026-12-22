@@ -31,7 +31,7 @@ export interface Statement {
   openingCents: number
   chargesCents: number
   paymentsCents: number
-  /** Payments the bank returned inside the period (0051). */
+  /** Payments the bank returned inside the period (0052). */
   returnsCents?: number
   forwardCents: number
   closingCents: number

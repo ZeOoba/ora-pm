@@ -168,7 +168,7 @@ export const PaymentInsertSchema = z.object({
   idempotency_key: z.string().min(1).optional(),
 }).strict()
 
-// The bank returned a check, wire or other payment (0051).
+// The bank returned a check, wire or other payment (0052).
 export const PaymentReturnSchema = z.object({
   returned_on: bankDate,
   reason,
@@ -214,7 +214,7 @@ export const CamCalculateSchema = z.object({
   total_leased_sf: positiveAmount.optional(),
 })
 
-// POST /cam/changed-since-billed/settle (0050). current_total: the total the person saw, as an exact string.
+// POST /cam/changed-since-billed/settle (0051). current_total: the total the person saw, as an exact string.
 export const CamSettleSchema = z.object({
   reconciliation_ids: z.array(z.string().uuid()).min(1).max(500),
   current_total: z.string().regex(/^-?\d{1,12}(\.\d{1,2})?$/, 'Must be an amount like 1250.00'),

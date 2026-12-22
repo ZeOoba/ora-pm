@@ -1,4 +1,4 @@
--- 0043 with 0042, 0046 and 0047: what the independent review of bills found. Each check failed before its fix.
+-- 0044 with 0043, 0047 and 0048: what the independent review of bills found. Each check failed before its fix.
 \set ON_ERROR_STOP on
 SET client_min_messages = notice;
 BEGIN;
@@ -65,7 +65,7 @@ END $$;
 
 SET ROLE service_role;
 
--- ── Account roles wait for a signer (0042) ──
+-- ── Account roles wait for a signer (0043) ──
 BEGIN;
 SELECT pg_temp.eq('nothing holds the company row yet', pg_temp.held(1), FALSE);
 UPDATE gl_account_roles SET account_id = pg_temp.acct(1, 5) WHERE entity_id = pg_temp.ent(1);
@@ -202,11 +202,11 @@ BEGIN
     jsonb_build_object('account_id', pg_temp.acct(3, 3), 'amount_cents', 30000), jsonb_build_object('account_id', pg_temp.acct(3, 3), 'amount_cents', 5000) || shared)), 'clerk');
   PERFORM ap_approve_bill(b, 2, TRUE, 'boss');
   -- linking afterwards is checked too
-  -- 0050: not by taking it off a shared bill while the tenant is charged; that hid the charge from the bill's own limit
+  -- 0051: not by taking it off a shared bill while the tenant is charged; that hid the charge from the bill's own limit
   PERFORM pg_temp.must_fail('taking a charged cost off its shared bill', format($q$SELECT wo_link_bill(%L, NULL, 'a')$q$, c), '%Void the tenant''s charge first%');
   PERFORM ap_void_bill(b, NULL, 'entered again', 'boss');
   other := pg_temp.bill(3, 'E-10', '2026-05-04', 30000, '{}', shared);
-  -- 0050: ticking the box is no longer enough; the person must link the cost or say how the work differs
+  -- 0051: ticking the box is no longer enough; the person must link the cost or say how the work differs
   PERFORM pg_temp.must_fail('approving a look-alike of charged work', format($q$SELECT ap_approve_bill(%L, 1, TRUE, 'boss')$q$, other), '%say why it is different work%');
   PERFORM wo_mark_different(w, other, 'Second fixture, other dock', 'a');
   PERFORM ap_approve_bill(other, 1, TRUE, 'boss');
@@ -221,7 +221,7 @@ END $$;
 ROLLBACK;
 RESET ROLE;
 
--- ── The whole close, with the real bills check (0047 was never run together with it) ──
+-- ── The whole close, with the real bills check (0048 was never run together with it) ──
 BEGIN;
 DO $$
 DECLARE k TEXT;

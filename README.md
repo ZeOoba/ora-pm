@@ -246,7 +246,7 @@ The default **Full abstract** mode extracts the whole lease with a page and quot
 
 - **CAM true-up.** The server computes each lease's share of the year's recoverable expenses and subtracts the CAM estimates billed. Before a true-up can be approved, an admin must enter any estimates or escrows billed outside the app and confirm that no "other" charge (or utility charge, when the lease shares utilities) already covered the same expenses. Approval recomputes everything, then posts in one transaction. [Diagram](docs/diagrams.md#cam-true-up).
 - **General ledger.** Each LLC gets a chart of accounts, an opening balance and an AR tie-out that must match to the cent before tenant activity can post. Entries are balanced and immutable, and locked months stay locked. [Diagram](docs/diagrams.md#general-ledger).
-- **Returned checks.** A check, wire or other manual payment the bank sends back is marked once, on Payments or from the bank line, with the bank's date, a reason and an optional fee (`0051_returned_payments.sql`). It counts as paid until that date, so earlier months keep their figures; the payment and its return both post. When a cash-basis company had already refunded the deposit that check paid, the person chooses the account that shows what the tenant owes back.
+- **Returned checks.** A check, wire or other manual payment the bank sends back is marked once, on Payments or from the bank line, with the bank's date, a reason and an optional fee (`0052_returned_payments.sql`). It counts as paid until that date, so earlier months keep their figures; the payment and its return both post. When a cash-basis company had already refunded the deposit that check paid, the person chooses the account that shows what the tenant owes back.
 
 ## Tech stack
 

@@ -1,4 +1,4 @@
--- 0053: settling the notice that shared costs changed after tenants were billed (0043, E5).
+-- 0054: settling the notice that shared costs changed after tenants were billed (0044, E5).
 -- "_non_gl": needs tables the ledger SQL harness does not have.
 --
 --   T1. A person settles a change for one tenant's reconciliation with a reason and, when the tenant was credited or
@@ -10,7 +10,7 @@
 --   T4. Settlements are kept, never edited; one can be undone, which brings the notice back.
 -- Settling moves no money and changes no bill, charge or ledger entry.
 --
--- ORDERING: after 0052_bill_expenses_non_gl.sql, whose cam_billed_cost_changes it replaces. Re-runnable.
+-- ORDERING: after 0053_bill_expenses_non_gl.sql, whose cam_billed_cost_changes it replaces. Re-runnable.
 
 CREATE TABLE IF NOT EXISTS cam_cost_settlements (
   id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
@@ -69,7 +69,7 @@ AS $$
    WHERE r.status <> 'draft' AND n.total <> round(r.total_property_recoverable_expenses, 2)
 $$;
 
--- Replaces 0043's: what still needs a person.
+-- Replaces 0044's: what still needs a person.
 CREATE OR REPLACE FUNCTION cam_billed_cost_changes() RETURNS JSONB
 LANGUAGE sql STABLE
 SET search_path = public, pg_temp

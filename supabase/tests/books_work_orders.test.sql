@@ -1,4 +1,4 @@
--- 0046: work orders. Runs after the other books suites, as service_role, on the shared test database.
+-- 0047: work orders. Runs after the other books suites, as service_role, on the shared test database.
 \set ON_ERROR_STOP on
 SET client_min_messages = notice;
 BEGIN;

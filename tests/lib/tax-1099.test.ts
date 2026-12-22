@@ -84,10 +84,10 @@ describe('credits', () => {
 })
 
 it('CSV: quotes fields, neutralises formulas, keeps cents, lists card payments', () => {
-  const t = build1099(2026, [paid('a', 200001), paid('a', 99, 'nec', { method: 'credit_card' })], [vendor('a', { name: '=SUM(A1), "Paving"', address: '1 Sample Way\nSampleton', tin_last4: '0042' })], E)
+  const t = build1099(2026, [paid('a', 200001), paid('a', 99, 'nec', { method: 'credit_card' })], [vendor('a', { name: '=SUM(A1), "Paving"', address: '1 Sample Way\nSampleton', tin_last4: '0043' })], E)
   const rows = parseCsv(csv1099(t))
   expect(rows[1].slice(1, 11)).toEqual(['Elm LLC', '\'=SUM(A1), "Paving"', '', '1 Sample Way\nSampleton', '1099-NEC', '1a', 'Services', '2000.01', '2000.00', 'At or over the limit'])
-  expect(rows[1][13]).toBe('0042')
+  expect(rows[1][13]).toBe('0043')
   expect(rows[2][8]).toBe('0.99')
   expect(new Set(rows.filter((r) => r.length > 1).map((r) => r.length))).toEqual(new Set([17]))
 })

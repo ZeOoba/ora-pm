@@ -1,5 +1,5 @@
 // Bank accounts, statement import, matching and reconciliation (admin-only). FINANCIAL-DECISION CODE
-// (refute-gated). Migration 0044 is the authority: every write is one RPC or one guarded row, and the
+// (refute-gated). Migration 0045 is the authority: every write is one RPC or one guarded row, and the
 // database re-checks the arithmetic. This file reads files, plans, previews and passes the plan on.
 import { Hono, type Context } from 'hono'
 import { z } from 'zod'

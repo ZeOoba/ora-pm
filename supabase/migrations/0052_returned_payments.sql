@@ -1,4 +1,4 @@
--- 0051: a tenant's paper check, wire or other manual payment returned by the bank.
+-- 0052: a tenant's paper check, wire or other manual payment returned by the bank.
 --
 -- Until now every payment that was not an online (ACH) one counted as collected for ever, so a bounced
 -- check could not be recorded: the tenant's balance stayed too low and the bank's line had no match.
@@ -38,7 +38,7 @@
 --   P6. The bank's fee is an ordinary 'other' charge, at most one per return.
 --
 -- A deposit already paid back (cash companies). The deposit left the account when it was refunded; when the
--- check that paid it comes back, the lease is short, and 0045 S3 stops the whole tenant-activity run. Now a
+-- check that paid it comes back, the lease is short, and 0046 S3 stops the whole tenant-activity run. Now a
 -- person says once, on the payment, that the tenant owes it back and in which asset account that is kept
 -- (deposit_owed_back). From then on the run itself posts, as deposit records:
 --   owed_back        Dr that account / Cr deposits, for exactly what the lease is short, on the day it is
@@ -51,12 +51,12 @@
 --   this: the return puts the amount back in receivables. A deposit applied to rent needs none either:
 --   the money left pays the oldest charge, so the rent becomes unpaid again.
 --
--- REPLACED FUNCTIONS. Others are still finishing 0042, 0047 and 0048, so this file does not paste copies of
+-- REPLACED FUNCTIONS. Others are still finishing 0043, 0048 and 0049, so this file does not paste copies of
 -- older functions over theirs. It edits the function that is in the database: each edit below names the exact
 -- text it replaces and how often it must occur, and the migration fails if the text is not there. Everything
 -- outside those fragments is untouched, which is the proof that no other protection is lost.
 --
--- ORDERING: requires 0023, 0028–0030, 0032, 0042, 0044, 0045, 0047 (and 0038 where the app's own tables
+-- ORDERING: requires 0023, 0028–0030, 0032, 0043, 0045, 0046, 0048 (and 0038 where the app's own tables
 -- exist). Re-runnable. If an earlier migration that defines one of these functions is run again by hand,
 -- run this one after it. Functions are SECURITY INVOKER with search_path = public, pg_temp.
 
@@ -66,9 +66,9 @@ ALTER TABLE payments DROP CONSTRAINT IF EXISTS payments_returned_on_manual;
 ALTER TABLE payments ADD CONSTRAINT payments_returned_on_manual
   CHECK ((returned_on IS NOT NULL) = (method <> 'ach_stripe' AND stripe_status IS NOT DISTINCT FROM 'returned') AND (returned_on IS NULL OR returned_on >= payment_date));
 CREATE INDEX IF NOT EXISTS payments_returned_on_idx ON payments (returned_on) WHERE returned_on IS NOT NULL;
-COMMENT ON COLUMN payments.returned_on IS 'Check, wire or other payment: the day the bank returned it (0051). ACH returns use status_changed_at.';
+COMMENT ON COLUMN payments.returned_on IS 'Check, wire or other payment: the day the bank returned it (0052). ACH returns use status_changed_at.';
 
--- No foreign keys to payments and charges, as in 0045: a returned payment cannot be deleted (P1), the check at
+-- No foreign keys to payments and charges, as in 0046: a returned payment cannot be deleted (P1), the check at
 -- commit reads both rows, and 0030's own refusal to truncate those tables stays the one that answers.
 CREATE TABLE IF NOT EXISTS payment_returns (
   payment_id UUID PRIMARY KEY,
@@ -102,7 +102,7 @@ BEGIN
   END LOOP;
 END $$;
 
--- 0045's kinds plus the two the run writes.
+-- 0046's kinds plus the two the run writes.
 ALTER TABLE deposit_events DROP CONSTRAINT IF EXISTS deposit_events_kind_check;
 ALTER TABLE deposit_events ADD CONSTRAINT deposit_events_kind_check CHECK (kind IN (
   'opening', 'received', 'interest', 'refunded', 'applied_rent', 'applied_damages', 'transferred_lease', 'transferred_owner', 'owed_back', 'owed_back_paid'));
@@ -182,7 +182,7 @@ LEFT JOIN payment_totals pt ON pt.lease_id = l.id
 LEFT JOIN forwards bf ON bf.lease_id = l.id;
 ALTER VIEW ar_ledger SET (security_invoker = true);
 
--- ── Edits to functions of 0028–0047 (see REPLACED FUNCTIONS above) ─────────────────────────────
+-- ── Edits to functions of 0028–0048 (see REPLACED FUNCTIONS above) ─────────────────────────────
 DO $migration$
 DECLARE
   e RECORD;
@@ -223,7 +223,7 @@ BEGIN
     -- ... and what a tenant owes back on a refunded deposit follows every event of the run.
     (15, 'gl_post_ar_cash_batch(uuid,date,jsonb,text)', 1,
       $o$  -- Surface any failure from this call, then restore deferral (REFUTE D5).$o$,
-      $n$  -- 0051 O1: leases where a person recorded that the tenant owes a refunded deposit back.
+      $n$  -- 0052 O1: leases where a person recorded that the tenant owes a refunded deposit back.
   PERFORM deposit_settle_owed_back(p_entity_id, x.lease_id, true, p_posted_by)
     FROM (SELECT DISTINCT o.lease_id FROM deposit_owed_back o WHERE o.entity_id = p_entity_id ORDER BY o.lease_id) x;
 
@@ -308,7 +308,7 @@ BEGIN
   END IF;$o$,
       $n$deposit_usd(v_bal), v_on USING ERRCODE = 'check_violation';
   END IF;
-  -- 0051 O1
+  -- 0052 O1
   IF EXISTS (SELECT 1 FROM deposit_events WHERE lease_id = p_lease_id AND kind IN ('owed_back', 'owed_back_paid'))
      AND EXISTS (SELECT 1 FROM deposit_owed_back_by_day(p_entity_id, p_lease_id) d WHERE d.owed <> GREATEST(0, -d.raw)) THEN
     RAISE EXCEPTION 'gl: what % owes back on the deposit must equal what the deposit is short on every day. Post tenant activity, then try again', deposit_lease_label(p_lease_id) USING ERRCODE = 'check_violation';
@@ -342,14 +342,14 @@ BEGIN
     -- The ledger's own test schema has no autopay; the app always does.
     CONTINUE WHEN v_fn IS NULL AND e.sig LIKE 'reserve\_autopay%' AND to_regprocedure('public.reserve_payment_intent(uuid,uuid,bigint,text)') IS NULL;
     IF v_fn IS NULL THEN
-      RAISE EXCEPTION '0051 edit %: function % does not exist', e.n, e.sig;
+      RAISE EXCEPTION '0052 edit %: function % does not exist', e.n, e.sig;
     END IF;
     v_def := pg_get_functiondef(v_fn);
     v_new := (length(v_def) - length(replace(v_def, e.new_text, ''))) / length(e.new_text);
     CONTINUE WHEN v_new = e.times;  -- already applied
     v_old := (length(v_def) - length(replace(v_def, e.old_text, ''))) / length(e.old_text);
     IF v_old <> e.times OR v_new <> 0 THEN
-      RAISE EXCEPTION '0051 edit %: % no longer reads as expected (found % of %). Compare it with this migration before going on', e.n, e.sig, v_old, e.times;
+      RAISE EXCEPTION '0052 edit %: % no longer reads as expected (found % of %). Compare it with this migration before going on', e.n, e.sig, v_old, e.times;
     END IF;
     EXECUTE replace(v_def, e.old_text, e.new_text);
   END LOOP;
@@ -493,7 +493,7 @@ $$;
 
 -- O1, O2: brings the owed-back records to exactly what the lease is short, day by day. Does nothing for a
 -- lease no person has decided on. p_may_grow: only the tenant-activity run (a returned payment) can make the
--- tenant owe more; a refund of money that is not there stays refused (0045 S3).
+-- tenant owe more; a refund of money that is not there stays refused (0046 S3).
 CREATE OR REPLACE FUNCTION deposit_settle_owed_back(p_entity_id UUID, p_lease_id UUID, p_may_grow BOOLEAN, p_by TEXT) RETURNS INTEGER
 LANGUAGE plpgsql
 SET search_path = public, pg_temp
@@ -700,7 +700,7 @@ BEGIN
 END;
 $$;
 
--- ── Access (0042's pattern) ────────────────────────────────────────────────────────────────────
+-- ── Access (0043's pattern) ────────────────────────────────────────────────────────────────────
 DO $$
 DECLARE
   t TEXT;

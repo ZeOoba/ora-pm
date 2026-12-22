@@ -3,7 +3,7 @@
 // Balances follow ar_ledger exactly (supabase/migrations/0016_charges_void.sql), so a statement
 // whose `end` is on or after the lease's latest activity closes on ar_ledger.balance:
 //   * charges: the caller passes only non-voided rows (voided_at IS NULL); a void is not a credit.
-//   * payments: check/wire/other count until the bank returns them (0051); ach_stripe counts only when stripe_status is
+//   * payments: check/wire/other count until the bank returns them (0052); ach_stripe counts only when stripe_status is
 //     'succeeded'. 'pending'/'processing' ACH is listed as a memo that does NOT reduce the balance
 //     (Gabriel ruling 2026-11-09). Anything else (failed, returned, canceled, unknown) is excluded.
 //     Status is today's status — the schema keeps no status history.
@@ -39,7 +39,7 @@ export interface StatementPayment {
   method: string
   stripe_status: string | null
   check_number: string | null
-  /** The bank's date for a returned check, wire or other payment (0051). */
+  /** The bank's date for a returned check, wire or other payment (0052). */
   returned_on?: string | null
   amountCents: number
 }

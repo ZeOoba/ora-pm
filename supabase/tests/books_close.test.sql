@@ -1,4 +1,4 @@
--- 0047: month-end close. Runs after the other suites (scripts/verify-gl-sql.sh); attacks as service_role.
+-- 0048: month-end close. Runs after the other suites (scripts/verify-gl-sql.sh); attacks as service_role.
 -- Every month used has ended (2026); the test companies' books start 2026-05-01.
 \set ON_ERROR_STOP on
 SET client_min_messages = notice;

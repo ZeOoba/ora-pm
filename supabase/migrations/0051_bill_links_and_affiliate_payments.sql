@@ -1,4 +1,4 @@
--- 0050: one company paying another's bill, and work order costs on the bill that paid them.
+-- 0051: one company paying another's bill, and work order costs on the bill that paid them.
 --
 -- ══ A BILL PAID BY ANOTHER COMPANY ══
 -- The bill stays with the company that owes it. bill_payments.payer_entity_id / payer_account_id name the company
@@ -6,7 +6,7 @@
 --   company that owes   Dr accounts payable (accrual) or the bill's lines (cash) / Cr due to affiliates
 --   company that paid   Dr due from affiliates                                    / Cr its bank (or card) account
 -- so aged payables fall in the first, the bank line appears once in the second, and the two owe each other the
--- same amount. It is settled later with a transfer (0045, repayment).
+-- same amount. It is settled later with a transfer (0046, repayment).
 --   A1. Both entries exist or neither does; a void reverses both, on one date (deferred check).
 --   A2. Both entries carry the same date: the first day open in BOTH companies. So the pair nets to zero on
 --       every date, and closed months of either company stay as signed.
@@ -17,7 +17,7 @@
 --   every company, whose form they go on, so no payment is reported twice or by nobody.
 --
 -- ══ WORK ORDER COSTS AND BILLS ══
--- A tenant charged for a repair and every tenant sharing the same bill is paying twice. 0046 stops it once the cost
+-- A tenant charged for a repair and every tenant sharing the same bill is paying twice. 0047 stops it once the cost
 -- is linked to the bill (wo_link_bill). Here the unlinked look-alike is stopped too, in both orders:
 --   L1. A bill shared with tenants cannot be approved while a cost that looks like it, on work a tenant was
 --       charged for, is neither linked to a bill nor marked as different work.
@@ -30,8 +30,8 @@
 --   L3. Costs cannot change under a live tenant charge so that L1 and L2 would have refused it: adding a cost that
 --   looks like an approved shared bill, taking a cost off such a bill, or voiding the cost that was charged for.
 --
--- ORDERING: requires 0043, 0045 and 0046. Replaces functions of theirs (named in place). Re-runnable; applying 0043,
--- 0045 or 0046 again afterwards needs this file again.
+-- ORDERING: requires 0044, 0046 and 0047. Replaces functions of theirs (named in place). Re-runnable; applying 0044,
+-- 0046 or 0047 again afterwards needs this file again.
 
 ALTER TABLE bill_payments ADD COLUMN IF NOT EXISTS payer_entity_id UUID REFERENCES gl_entities(id);
 ALTER TABLE bill_payments ADD COLUMN IF NOT EXISTS payer_account_id UUID;
@@ -108,7 +108,7 @@ AS $$
     FROM bill_payments p CROSS JOIN (VALUES (1), (2)) x(n) WHERE p.id = p_payment_id AND p.payer_entity_id IS NOT NULL ORDER BY x.n
 $$;
 
--- Replaces 0043's: the payer's entry is checked here, the other by ap_verify_posting as before.
+-- Replaces 0044's: the payer's entry is checked here, the other by ap_verify_posting as before.
 CREATE OR REPLACE FUNCTION gl_verify_doc_bill_payment(p_posting_id UUID) RETURNS void
 LANGUAGE plpgsql
 SET search_path = public, pg_temp
@@ -149,7 +149,7 @@ BEGIN
 END;
 $$;
 
--- ── 0043 and 0045 functions, with the paying company added (otherwise unchanged) ───────────────
+-- ── 0044 and 0046 functions, with the paying company added (otherwise unchanged) ───────────────
 CREATE OR REPLACE FUNCTION ap_payment_entry_lines(p_payment_id UUID)
 RETURNS TABLE (line_no INTEGER, account_id UUID, debit_cents BIGINT, credit_cents BIGINT, memo TEXT)
 LANGUAGE plpgsql STABLE
@@ -453,7 +453,7 @@ AS $$
    WHERE p.doc_type = 'owner_transfer' AND (p_entity_id IS NULL OR p.entity_id = p_entity_id) AND (p_counterparty_id IS NULL OR x.cp = p_counterparty_id)
    GROUP BY p.entity_id, x.cp, e.entry_date, t.id, p.id
   UNION ALL
-  -- 0050: one company's bill paid by another. Read from each company's own entry, as transfers are.
+  -- 0051: one company's bill paid by another. Read from each company's own entry, as transfers are.
   SELECT p.entity_id, x.cp, e.entry_date,
          coalesce(sum(l.debit_cents - l.credit_cents) FILTER (WHERE r.role = 'due_from_affiliates'), 0)::bigint,
          coalesce(sum(l.credit_cents - l.debit_cents) FILTER (WHERE r.role = 'due_to_affiliates'), 0)::bigint, b.id
@@ -625,7 +625,7 @@ $$;
 DROP TRIGGER IF EXISTS work_order_costs_link_review ON work_order_costs;
 CREATE TRIGGER work_order_costs_link_review AFTER UPDATE OF bill_id ON work_order_costs FOR EACH ROW WHEN (NEW.bill_id IS NOT NULL) EXECUTE FUNCTION wo_link_replaces_review();
 
--- Replaces 0046's: same matches, but a linked cost or a stated difference answers it.
+-- Replaces 0047's: same matches, but a linked cost or a stated difference answers it.
 CREATE OR REPLACE FUNCTION wo_bill_warnings(p_bill_id UUID) RETURNS TABLE (code TEXT, message TEXT, needs_ack BOOLEAN)
 LANGUAGE sql STABLE
 SET search_path = public, pg_temp
@@ -752,7 +752,7 @@ AS $$
      ORDER BY rank, b.bill_date DESC, b.id LIMIT 100) z
 $$;
 
--- ── Access (0042's pattern) ────────────────────────────────────────────────────────────────────
+-- ── Access (0043's pattern) ────────────────────────────────────────────────────────────────────
 ALTER TABLE work_order_bill_reviews ENABLE ROW LEVEL SECURITY;
 ALTER TABLE tax_1099_choices ENABLE ROW LEVEL SECURITY;
 REVOKE ALL ON work_order_bill_reviews, tax_1099_choices FROM PUBLIC, anon, authenticated;

@@ -13,14 +13,14 @@
 //   payment         received (ACH succeeded; check/wire/other), dated payment_date ≥ start; or a
 //                   pre-start payment the tie-out did NOT count (cleared later), dated the start date
 //   payment_return  a posted payment now failed/returned; dated by the status change (else through), or for a
-//                   check, wire or other payment by the bank's date (returned_on, 0051). Such a payment did come
+//                   check, wire or other payment by the bank's date (returned_on, 0052). Such a payment did come
 //                   in, so when neither has posted yet both do, each on its own day
 //   payment_return_pre  a pre-start payment counted at the tie-out, now failed/returned
 // Any of these dated in a locked month posts on the first day of the next open month.
 // Anything the rules cannot place (a pre-start charge or payment created after the tie-out, a
 // counted payment now back in a pending state) is listed under `attention` and never posted.
 
-// ── Does a payment count? One place for every reader (the SQL twins are in migration 0051) ───────
+// ── Does a payment count? One place for every reader (the SQL twins are in migration 0052) ───────
 // A check, wire or other manual payment has no status until the bank returns it: then stripe_status is
 // 'returned' and returned_on is the bank's date. It counted until that day, so earlier months do not change.
 // An online (ACH) payment counts only while it reads 'succeeded', as always.

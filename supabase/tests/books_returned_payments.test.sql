@@ -1,4 +1,4 @@
--- 0051: a check, wire or other payment returned by the bank. Attacks as service_role.
+-- 0052: a check, wire or other payment returned by the bank. Attacks as service_role.
 -- Two invented LLCs, both starting 2026-10-01: 'Ret Accrual LLC' (a) and 'Ret Cash LLC' (b).
 \set ON_ERROR_STOP on
 SET client_min_messages = notice;
@@ -407,7 +407,7 @@ BEGIN
   SELECT string_agg(p.proname, ', ' ORDER BY p.proname) INTO v_new FROM pg_proc p WHERE p.pronamespace = 'public'::regnamespace
      AND p.prosrc ~* '(from|join|into|update|table charges,) +(public\.)?payments\M'
      AND p.proname NOT IN (
-       -- ask one of the five questions of 0051
+       -- ask one of the five questions of 0052
        'balance_forward_app_cents', 'balance_forward_insert_guard', 'close_check_deposits', 'deposit_tenant_owes', 'deposit_unpaid', 'deposit_unposted_reversals', 'deposit_owe_back',
        'gl_ar_tieout_source', 'gl_check_ar_cash_event', 'gl_check_ar_posting', 'gl_close_ar_pending', 'gl_close_check_tenant_exceptions', 'gl_close_tenant_balance', 'gl_payment_counted_on',
        'gl_post_ar_batch', 'gl_post_ar_cash_batch', 'payment_return_checked', 'payment_return_earliest', 'payment_return_preview', 'record_payment_return', 'bank_open_items', 'reserve_autopay_payment',

@@ -1,5 +1,5 @@
 // Bills, vendor credits, payments and aged payables (admin-only). FINANCIAL-DECISION CODE. Every write is one
-// 0043 function, so the document and its posting land in one transaction. No route moves money: a payment is a
+// 0044 function, so the document and its posting land in one transaction. No route moves money: a payment is a
 // record of what a person already did at the bank.
 import { Hono, type Context } from 'hono'
 import { getDb } from '../db/client'
@@ -148,7 +148,7 @@ apRouter.get('/last-coding', async (c) => {
   return c.json({ data: lines.data })
 })
 
-/** Work order costs that this bill may be for: linked, look-alike, or marked as different work (0050). */
+/** Work order costs that this bill may be for: linked, look-alike, or marked as different work (0051). */
 apRouter.get('/bills/:id/work-orders', async (c) => {
   const id = c.req.param('id')
   if (!isUuid(id)) return c.json({ error: 'id must be a uuid' }, 422)
