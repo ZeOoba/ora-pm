@@ -76,4 +76,30 @@ describe('returnedInGrace', () => {
       expect(got - after).toBeLessThanOrEqual(more * 100)
     }
   })
+  it('random histories: never a fee that aging each dollar of rent on its own would not charge', () => {
+    // Independent model: rent dollars in due order, payments cover the oldest, and a dollar a return uncovers is dated by it.
+    let seed = 11
+    const rnd = (k: number) => (seed = (seed * 48271) % 2147483647) % k
+    const date = (d: number) => new Date(Date.UTC(2026, 0, 1 + d)).toISOString().slice(0, 10)
+    const TODAY = 40, cutoff = TODAY - 10
+    let fees = 0
+    for (let t = 0; t < 5000; t++) {
+      const rent = Array.from({ length: 1 + rnd(5) }, () => Array<number>(1 + rnd(4)).fill(rnd(TODAY + 3))).flat().sort((a, b) => a - b)
+      const checks = Array.from({ length: 1 + rnd(5) }, () => { const on = rnd(TODAY); return { on, amount: 1 + rnd(5), back: rnd(2) ? on + rnd(TODAY + 1 - on) : null } })
+      const uncovered = rent.map(() => -1)
+      let paid = 0
+      const giveBack = (c: { amount: number }, d: number) => { uncovered.fill(d, Math.max(0, paid - c.amount), Math.max(0, paid)); paid -= c.amount }
+      for (let d = 0; d <= TODAY; d++) {
+        for (const c of checks) if (c.back === d && c.on < d) giveBack(c, d)
+        for (const c of checks) if (c.back === d && c.on === d) paid += c.amount
+        for (const c of checks) if (c.back === d && c.on === d) giveBack(c, d)
+        for (const c of checks) if (c.back !== d && c.on === d) paid += c.amount
+      }
+      const due = rent.filter((d, i) => i >= paid && d <= cutoff && uncovered[i] <= cutoff).length
+      const kept = cents(checks.map((c) => (c.back === null ? pay(date(c.on), c.amount) : bounced(date(c.on), date(c.back), c.amount))), date(cutoff)) / 100
+      const overdue = rent.length - paid - rent.filter((d) => d > cutoff).length - kept // the job's own sum
+      if (overdue > 0) { fees++; expect(due).toBeGreaterThan(0) }
+    }
+    expect(fees).toBeGreaterThan(1000)
+  })
 })
