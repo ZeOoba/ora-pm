@@ -78,7 +78,11 @@ INSERT INTO qb_difference_explanations (id, entity_id, month, account_id, amount
 SELECT pg_temp.must_be('explained to the cent is tied', pg_temp.chk('2025-01-31'), 'true 0');
 SELECT pg_temp.must_fail('Q3 editing an explanation', $q$UPDATE qb_difference_explanations SET amount_cents = 7 WHERE id = '48200000-0000-0000-0000-000000000003'$q$, '%cannot be edited%');
 SELECT pg_temp.must_fail('Q3 deleting an explanation', $q$DELETE FROM qb_difference_explanations$q$, '%permission denied%');
+BEGIN;
 UPDATE qb_difference_explanations SET withdrawn_by = 't', withdrawn_at = now() WHERE id = '48200000-0000-0000-0000-000000000003';
+SELECT pg_temp.must_be('withdrawing locks the company row, so it waits for the close',
+  (SELECT (xmax::text::bigint = pg_current_xact_id()::text::bigint)::text FROM gl_entities WHERE id = '48000000-0000-0000-0000-000000000001'), 'true');
+COMMIT;
 SELECT pg_temp.must_be('a withdrawn explanation no longer counts', pg_temp.chk('2025-01-31'), 'false 1');
 SELECT pg_temp.must_fail('Q3 withdrawing twice', $q$UPDATE qb_difference_explanations SET withdrawn_by = 'x', withdrawn_at = now() WHERE id = '48200000-0000-0000-0000-000000000003'$q$, '%already withdrawn%');
 SELECT pg_temp.must_fail('Q3 un-withdrawing', $q$UPDATE qb_difference_explanations SET withdrawn_by = NULL, withdrawn_at = NULL WHERE id = '48200000-0000-0000-0000-000000000003'$q$, '%already withdrawn%');
@@ -90,6 +94,10 @@ SELECT pg_temp.must_be('an out-of-date explanation is not hidden', pg_temp.chk('
 SELECT pg_temp.must_be('Q1 the books did not move', (SELECT (count(*), sum(debit_cents))::text FROM gl_journal_lines), (SELECT (n, d)::text FROM before_books));
 SELECT pg_temp.must_be('the status lists every company and month', (SELECT count(*)::text FROM jsonb_array_elements(qb_compare_status('2025-01-01', '2025-03-01')) x WHERE x->>'entity_id' LIKE '48000000%'), '6');
 RESET ROLE;
+SELECT pg_temp.must_be('every table the close check reads points at gl_entities itself',
+  (SELECT count(DISTINCT conrelid)::text FROM pg_constraint WHERE contype = 'f' AND confrelid = 'gl_entities'::regclass
+      AND conrelid IN ('qb_trial_balances'::regclass, 'qb_trial_balance_lines'::regclass, 'qb_difference_explanations'::regclass, 'gl_account_roles'::regclass, 'gl_accounts'::regclass, 'gl_journal_entries'::regclass)), '6');
+SELECT pg_temp.must_be('the close check is stable', (SELECT provolatile::text FROM pg_proc WHERE proname = 'close_check_quickbooks'), 's');
 GRANT USAGE ON SCHEMA public TO anon;
 SET ROLE anon;
 SELECT pg_temp.must_fail('anon cannot read', 'SELECT * FROM qb_difference_explanations', '%permission denied%');

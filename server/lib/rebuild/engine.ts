@@ -276,7 +276,8 @@ export function rebuild(setup: Setup, input: Paper[], resolutions: Resolution[] 
       }
     }
     const any = open.filter((b) => b.open === cents)
-    return namesNobody(text) && any.length === 1 ? { bills: any, strong: false } : null
+    // An unnamed check: only when every bill it could be settling is the same vendor and account.
+    return namesNobody(text) && any.length && any.every((b) => b.account === any[0].account && nameKey(b.f.vendor) === nameKey(any[0].f.vendor)) ? { bills: [any[0]], strong: false } : null
   }
   /** Debit side of a payment that settles bills. Marks them paid only once the entry is in. */
   const payBills = (c: Company, date: string, flow: string, field: string, paid: Bill[], from: string, match: string) => {
@@ -307,6 +308,10 @@ export function rebuild(setup: Setup, input: Paper[], resolutions: Resolution[] 
       const owed = lease.reduce((s, d) => s + d.f.monthly_cents, 0)
       if (lease.length && billed !== owed && same[0] === f) conflict(c.id, f.date, 'billed_differs_from_lease', `The manager billed ${f.tenant} a different ${f.category} than the lease states. The books follow what was billed.`,
         [...same.map((g) => cite(g.id, g.amount_cents)), ...lease.map((d) => cite(d.f.id, d.f.monthly_cents))])
+    }
+    for (const d of due) if (billedByManager.has(d.month) && !charges.some((f) => monthOf(f.date) === d.month && f.category === d.f.category && (!f.tenant || nameKey(f.tenant) === nameKey(d.f.tenant)))) {
+      const any = charges.find((f) => monthOf(f.date) === d.month)!
+      conflict(c.id, `${d.month}-01`, 'lease_charge_not_billed', `The lease bills ${d.f.tenant} ${d.f.category} in ${d.month}, and the manager's statement shows no such charge. Nothing is posted for it.`, [cite(d.f.id, d.f.monthly_cents), cite(any.id, any.amount_cents)])
     }
     for (const d of due) if (!billedByManager.has(d.month)) attempt(c, `${d.month}-01`, d.f.id, d.f.monthly_cents, () => post(c, `${d.month}-01`, 'charge', `Billed ${d.f.tenant}: ${d.f.category} ${d.month}`, 'lease', [
       { account: role(c, 'receivable'), side: 'debit', parts: [{ ...whole(d.f.id, 'monthly_cents'), month: d.month }] },
@@ -574,8 +579,10 @@ export function rebuild(setup: Setup, input: Paper[], resolutions: Resolution[] 
 
   // ── What nothing on a bank or manager statement backed up ─────────────────────────────────
   for (const c of companies.values()) {
-    for (const p of loanPays.get(c.id)!) if (!p.done) skip(c.id, p.f.date, p.f.id, p.f.total_cents, 'the loan statement shows this payment but no bank or manager statement does', 'the bank statement for that month')
-    for (const r of remittances.get(c.id)!) if (!r.done) skip(c.id, r.f.date, r.f.id, r.f.amount_cents, 'the manager reports this payment but no bank statement shows it', 'the bank statement around that date')
+    // Still in transit when the books end: the next bank statement will show it. The tie-out lists it as waiting.
+    const inTransit = (d: string, days: number) => addDays(d, days) > end
+    for (const p of loanPays.get(c.id)!) if (!p.done && !inTransit(p.f.date, 7)) skip(c.id, p.f.date, p.f.id, p.f.total_cents, 'the loan statement shows this payment but no bank or manager statement does', 'the bank statement for that month')
+    for (const r of remittances.get(c.id)!) if (!r.done && !inTransit(r.f.date, 10)) skip(c.id, r.f.date, r.f.id, r.f.amount_cents, 'the manager reports this payment but no bank statement shows it', 'the bank statement around that date')
     for (const r of records.get(c.id)!) if (!r.done) skip(c.id, r.f.date, r.f.id, r.f.amount_cents, `the ${r.f.kind} record has no matching bank line`, 'the bank statement around that date')
     for (const d of deposits.get(c.id)!) if (!d.done) for (const i of d.items) skip(c.id, i.date, i.id, i.amount_cents, 'no bank deposit matches this deposit detail', 'the bank statement around that date')
     if (c.basis === 'cash') for (const b of bills.get(c.id)!) if (b.open && b.f.date >= start(c)) settled.add(b.f.id) // unpaid: nothing to record on the cash basis

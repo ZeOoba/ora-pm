@@ -39,8 +39,9 @@ export function accountKind(a: { name: string; type: string }): Kind {
 }
 
 const DAY = 86_400_000
+const shift = (m: string, n: number) => new Date(Date.UTC(Number(m.slice(0, 4)), Number(m.slice(5)) - 1 + n, 1)).toISOString().slice(0, 7)
 const daysApart = (a: string, b: string) => Math.abs(Date.parse(a) - Date.parse(b)) / DAY
-const median = (xs: number[]) => [...xs].sort((a, b) => a - b)[Math.floor(xs.length / 2)]
+const median = (xs: number[]) => [...xs].sort((a, b) => a - b)[Math.floor((xs.length - 1) / 2)]
 const usd = (c: number) => `$${(c / 100).toLocaleString('en-US', { minimumFractionDigits: 2 })}`
 
 export function detect(books: Books, evidence?: Evidence): Finding[] {
@@ -78,6 +79,8 @@ export function detect(books: Books, evidence?: Evidence): Finding[] {
       open.set(k, [...(open.get(k) ?? []), e])
     }
   }
+  /** The second booking of a duplicated bill, so it cannot stand in for a month that is missing. */
+  const copies = new Set<string>()
   const live = (c: string) => byCompany.get(c)!.filter((e) => !undone.has(e.id))
 
   for (const c of books.companies) {
@@ -91,7 +94,10 @@ export function detect(books: Books, evidence?: Evidence): Finding[] {
   }
   affiliates()
   managers()
-  return out.sort((a, b) => (a.company + a.month + a.id < b.company + b.month + b.id ? -1 : 1))
+  // When only the net remittance was booked, that month's rents and costs are all absent for one reason, and
+  // a late payment that landed in it is gone too. One finding says so.
+  const netted = new Set(out.filter((f) => f.detector === 'manager_disagrees' && f.explanation.startsWith('Only the')).flatMap((f) => [-1, 0, 1].map((n) => `${f.company}|${shift(f.month, n)}`)))
+  return out.filter((f) => f.detector !== 'missing_recurring' || !netted.has(`${f.company}|${f.month}`)).sort((a, b) => (a.company + a.month + a.id < b.company + b.month + b.id ? -1 : 1))
 
   // ── 1. Distributions booked as expense ──────────────────────────────────────────────────────
   function ownerDistributions(c: BookCompany, es: BookEntry[]) {
@@ -174,8 +180,14 @@ export function detect(books: Books, evidence?: Evidence): Finding[] {
     }
     const groups = new Map<string, typeof small>()
     for (const s of small) if (s.e.name) { const k = `${nameKey(s.e.name)}|${s.what}`; groups.set(k, [...(groups.get(k) ?? []), s]) }
-    for (const g of groups.values()) {
-      const run = g.filter((s) => daysApart(s.e.date, g[0].e.date) <= 150)
+    // One vendor can do several jobs: a pause of more than 60 days starts a new one.
+    const jobs = [...groups.values()].flatMap((g) => g.reduce<(typeof small)[]>((js, s) => {
+      const job = js[js.length - 1]
+      if (job && daysApart(job[job.length - 1].e.date, s.e.date) <= 60) job.push(s)
+      else js.push([s])
+      return js
+    }, []))
+    for (const run of jobs) {
       const sum = run.reduce((n, s) => n + s.l.debit_cents, 0)
       const oneJob = run.every((s) => /progress|phase|draw|deposit|final|balance|\d+ of \d+|payment \d/.test(text(s.e, s.l)))
       if (run.length > 1 && oneJob && sum >= c.capitalize_over_cents) report(run, 0.75, `${run.length} payments to ${run[0].e.name} for one job add up to ${usd(sum)}, above this company's ${usd(c.capitalize_over_cents)} limit.`)
@@ -203,7 +215,7 @@ export function detect(books: Books, evidence?: Evidence): Finding[] {
       const debits = e.lines.filter((l) => l.debit_cents > 0)
       if (!e.name || !debits.length || !debits.every((l) => ['operating', 'capital', 'other_asset'].includes(kind(e, l)!))) continue
       const credits = e.lines.filter((l) => l.credit_cents > 0)
-      if (!credits.every((l) => ['payable', 'cash'].includes(kind(e, l)!))) continue
+      if (!credits.every((l) => ['payable', 'cash'].includes(kind(e, l)!) || /escrow/i.test(l.account))) continue
       const cents = debits.reduce((s, l) => s + l.debit_cents, 0)
       costs.set(cents, [...(costs.get(cents) ?? []), { e, cents, from: credits.some((l) => kind(e, l) === 'payable') ? 'payable' : 'cash', inv: invoice(e) }])
     }
@@ -215,7 +227,7 @@ export function detect(books: Books, evidence?: Evidence): Finding[] {
         if (flagged.has(b) || flagged.has(a) || !(nameKey(a.e.name!) === nameKey(b.e.name!) || named(a.e.name!, b.e.name!) || named(b.e.name!, a.e.name!))) continue
         const gap = daysApart(a.e.date, b.e.date)
         const family = all.filter((x) => nameKey(x.e.name!) === nameKey(a.e.name!))
-        const often = family.length >= 4 && median(family.slice(1).map((x, k) => daysApart(x.e.date, family[k].e.date))) <= 10
+        const often = family.filter((x) => daysApart(x.e.date, b.e.date) <= 21).length >= 3 // a weekly service
         const same = a.e.memo.trim().toLowerCase() === b.e.memo.trim().toLowerCase()
         let confidence = 0
         let why = ''
@@ -230,6 +242,7 @@ export function detect(books: Books, evidence?: Evidence): Finding[] {
         } else if (gap <= 10 && same && !often && a.e.memo.trim()) { confidence = 0.7; why = `the same description ${gap} days apart` }
         if (!confidence) continue
         flagged.add(b)
+        copies.add(b.e.id)
         const payable = accountOf(c, 'payable')
         const mixed = a.from !== b.from && payable
         const extra = (a.from === 'cash' ? a : b).e
@@ -308,7 +321,7 @@ export function detect(books: Books, evidence?: Evidence): Finding[] {
   function missingRecurring(c: BookCompany, es: BookEntry[]) {
     const months = monthRange(c.from, c.through)
     const series = new Map<string, { account: string; name: string; hits: { m: string; cents: number; e: BookEntry }[] }>()
-    for (const e of es) for (const l of e.lines) {
+    for (const e of es) if (!copies.has(e.id)) for (const l of e.lines) {
       const k = kind(e, l)!
       if (!['operating', 'interest', 'depreciation', 'income'].includes(k)) continue
       if ((k === 'income') === (l.debit_cents > 0)) continue
@@ -333,7 +346,9 @@ export function detect(books: Books, evidence?: Evidence): Finding[] {
       if (last === months.length - 2 && on.slice(-6).every((v, i, a) => i === 0 || v === a[i - 1] + 1)) gaps.push({ at: last + 1, len: 1, tail: true })
       for (const g of gaps) {
         if (g.len > 2) continue // stopped and restarted, or seasonal
-        if ((count[g.at - 1] ?? 0) > typical || (count[g.at + g.len] ?? 0) > typical) continue // paid early or late, not missed
+        // Paid early or late, not missed: the months next to the gap make up the count, even through a run of late ones.
+        const sum = (i: number, j: number) => count.slice(Math.max(i, 0), j + 1).reduce((x, y) => x + y, 0)
+        if ([1, 2, 3].some((w) => sum(g.at, g.at + g.len - 1 + w) >= typical * (g.len + w)) || sum(g.at - 1, g.at + g.len - 1) >= typical * (g.len + 1)) continue
         for (let i = g.at; i < g.at + g.len; i++) {
           const m = months[i]
           // Someone else did it that month, or took it over.
@@ -358,8 +373,15 @@ export function detect(books: Books, evidence?: Evidence): Finding[] {
       const c = companies.get(setup.id)
       if (!c) continue
       const es = live(c.id)
-      for (const p of evidence!.papers) {
-        if (p.company !== c.id || p.kind !== 'manager_statement' || p.status !== 'readable') continue
+      const statements = evidence!.papers.filter((p) => p.company === c.id && p.kind === 'manager_statement' && p.status === 'readable')
+      /** Book lines a month's own statement already accounts for; another month cannot claim them. */
+      const claimed = new Set<BookLine>()
+      for (const p of statements) for (const f of p.facts) if (f.type === 'manager_payment') {
+        const account = setup.categories[f.category]
+        const hit = es.filter((e) => monthOf(e.date) === monthOf(f.date)).flatMap((e) => e.lines).find((l) => l.account === account && net(l) === f.amount_cents && !claimed.has(l))
+        if (hit) claimed.add(hit)
+      }
+      for (const p of statements) {
         const m = setup.managers.find((x) => x.key === p.subject)
         const month = monthOf(p.period_end)
         if (!m || month < c.from || month > c.through) continue
@@ -382,7 +404,7 @@ export function detect(books: Books, evidence?: Evidence): Finding[] {
         const touched: string[] = []
         for (const [account, items] of want) {
           const total = items.reduce((s, n) => s + n, 0)
-          const near = es.flatMap((e) => e.lines.filter((l) => l.account === account).map((l) => ({ e, n: net(l) }))).filter((x) => x.e.date >= addDays(p.period_start, -45) && x.e.date <= addDays(p.period_end, 20))
+          const near = es.flatMap((e) => e.lines.filter((l) => l.account === account).map((l) => ({ e, l, n: net(l) }))).filter((x) => x.e.date >= addDays(p.period_start, -45) && x.e.date <= addDays(p.period_end, 20))
           const here = near.filter((x) => monthOf(x.e.date) === month)
           const mine = here.filter((x) => named(m.name, text(x.e)))
           const sum = (xs: typeof near) => xs.reduce((s, x) => s + x.n, 0)
@@ -391,7 +413,7 @@ export function detect(books: Books, evidence?: Evidence): Finding[] {
           let found = 0
           const left = items.filter((n) => {
             const at = pool.findIndex((x) => x.n === n && (monthOf(x.e.date) === month)) >= 0 ? pool.findIndex((x) => x.n === n && monthOf(x.e.date) === month)
-              : c.accounts.find((a) => a.name === account)!.type === 'expense' && accrual ? pool.findIndex((x) => x.n === n) : -1
+              : c.accounts.find((a) => a.name === account)!.type === 'expense' && accrual ? pool.findIndex((x) => x.n === n && !claimed.has(x.l)) : -1
             if (at < 0) return true
             pool.splice(at, 1); found += n
             return false

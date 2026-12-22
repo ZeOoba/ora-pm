@@ -19,6 +19,8 @@ export type CoverageMonth = {
   unposted_count: number
   unposted_cents: number
   open_conflicts: number
+  /** Later payments nobody can explain. On the accrual basis the bill behind one may belong to this month. */
+  unexplained_later_payments: number
   /** Dollars by which printed balances and the books differ with nobody able to say why. */
   unexplained_cents: number
 }
@@ -70,10 +72,15 @@ export function coverage(setup: Setup, r: RebuildResult): CoverageMonth[] {
     const unposted = r.unposted.filter((u) => u.company === c.id && u.month === m)
     const conflicts = r.conflicts.filter((x) => x.company === c.id && x.month === m && !x.resolved)
     const gap = r.tieouts.filter((t) => t.company === c.id && t.month === m).reduce((s, t) => s + Math.abs(t.unexplained_cents), 0)
+    const later = c.basis === 'accrual' ? r.unposted.filter((u) => {
+      const f = r.facts.get(u.fact)
+      return u.company === c.id && u.month > m && f?.type === 'bank_transaction' && f.amount_cents < 0 && addDays(f.date, -60) <= to
+    }).length : 0
     out.push({
+      unexplained_later_payments: later,
       company: c.id, month: m, needs, unposted_count: unposted.length, unposted_cents: unposted.reduce((s, u) => s + Math.abs(u.amount_cents), 0),
       open_conflicts: conflicts.length, unexplained_cents: gap,
-      state: needs.every((n) => n.status === 'present') && !unposted.length && !conflicts.length && gap === 0 ? 'complete' : 'incomplete',
+      state: needs.every((n) => n.status === 'present') && !unposted.length && !conflicts.length && !later && gap === 0 ? 'complete' : 'incomplete',
     })
   }
   return out
@@ -101,6 +108,7 @@ export function coverageMarkdown(setup: Setup, r: RebuildResult, months: Coverag
       const s = r.facts.get(u.fact)?.source
       out.push(`- Not posted: ${usd(u.amount_cents)}, ${s?.document ?? u.fact} page ${s?.page ?? '?'}: ${u.reason}. Needs ${u.needs}.`)
     }
+    if (m.unexplained_later_payments) out.push(`- ${m.unexplained_later_payments} payment(s) in the next 60 days have no bill. If a bill is dated in this month, its cost is missing here.`)
     for (const x of r.conflicts) if (x.company === m.company && x.month === m.month && !x.resolved) out.push(`- Conflict \`${x.id}\`: ${x.note} ${x.statements.map((s) => `${s.document} page ${s.page} says ${usd(s.amount_cents)}`).join('; ')}.`)
     for (const t of r.tieouts) if (t.company === m.company && t.month === m.month && t.unexplained_cents) out.push(`- ${t.what} (${t.subject}) on ${t.date}: the paper says ${usd(t.paper_cents)}, the books ${usd(t.books_cents)}, ${usd(t.waiting_cents)} is waiting, ${usd(t.unexplained_cents)} is unexplained.`)
   }

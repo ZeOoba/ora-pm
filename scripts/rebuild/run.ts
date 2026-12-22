@@ -1,0 +1,157 @@
+// Rebuilds the books from facts read off source papers, and looks for errors in imported books.
+//
+//   npx tsx scripts/rebuild/run.ts rebuild --data <dir> --out <dir>
+//   npx tsx scripts/rebuild/run.ts detect  --data <dir> --out <dir> [--books <dir>]
+//   npx tsx scripts/rebuild/run.ts sample  --out <dir> [--seed 1]     (invented companies, to try it)
+//
+// Both folders must be outside this repository. What goes in the data folder: docs/rebuild.md.
+import { createHash } from 'node:crypto'
+import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs'
+import { join } from 'node:path'
+import { pathToFileURL } from 'node:url'
+import {
+  PaperSchema, ResolutionsSchema, SetupSchema, bookCompany, checkSetup, coverage, coverageMarkdown, detect, ledgerLines, monthRange, parseQbJournal, rebuild, trialBalanceAt,
+  type Books, type Finding, type Paper, type Resolution, type Setup, type TbRow,
+} from '../../server/lib/rebuild'
+import { isInside, option, realLocation, requireOutsideRepository } from './private-paths'
+
+const readJson = (path: string): unknown => { try { return JSON.parse(readFileSync(path, 'utf8')) } catch (e) { throw new Error(`${path} is not valid JSON: ${(e as Error).message}`) } }
+
+export function loadSetup(data: string): Setup {
+  const parsed = SetupSchema.safeParse(readJson(join(data, 'companies.json')))
+  if (!parsed.success) throw new Error(`companies.json has problems:\n${parsed.error.issues.slice(0, 20).map((i) => `  ${i.path.join('.')}: ${i.message}`).join('\n')}`)
+  const bad = checkSetup(parsed.data)
+  if (bad.length) throw new Error(`companies.json has problems:\n${bad.map((b) => `  ${b}`).join('\n')}`)
+  return parsed.data
+}
+
+/** Reads every facts file. When the paper itself is in <data>/papers, its hash must match. */
+export function loadPapers(data: string): { papers: Paper[]; refused: { file: string; problems: string[] }[] } {
+  const dir = join(data, 'facts')
+  const papers: Paper[] = []
+  const refused: { file: string; problems: string[] }[] = []
+  for (const file of readdirSync(dir, { recursive: true }).map(String).filter((f) => f.endsWith('.json')).sort()) {
+    let raw: unknown
+    try { raw = readJson(join(dir, file)) } catch (e) { refused.push({ file, problems: [(e as Error).message] }); continue }
+    const parsed = PaperSchema.safeParse(raw)
+    if (!parsed.success) { refused.push({ file, problems: parsed.error.issues.slice(0, 10).map((i) => `${i.path.join('.')}: ${i.message}`) }); continue }
+    const p = parsed.data
+    const original = realLocation(join(data, 'papers', p.document))
+    if (!isInside(original, realLocation(join(data, 'papers')))) { refused.push({ file, problems: ['the document name points outside the papers folder'] }); continue }
+    if (existsSync(original) && createHash('sha256').update(readFileSync(original)).digest('hex') !== p.sha256) { refused.push({ file, problems: [`the hash does not match papers/${p.document}`] }); continue }
+    papers.push(p)
+  }
+  return { papers, refused }
+}
+
+const cell = (s: string) => (/[",\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s)
+const amount = (c: number) => (c > 0 ? `${Math.floor(c / 100)}.${String(c % 100).padStart(2, '0')}` : '')
+/** The same shape the app and the scorer read: Account, Debit, Credit and a TOTAL row. */
+export function trialBalanceCsv(rows: TbRow[]): string {
+  const total = rows.reduce((s, r) => s + Math.max(r.net_cents, 0), 0)
+  return `${['Account,Debit,Credit', ...rows.map((r) => `${cell(r.account)},${amount(r.net_cents)},${amount(-r.net_cents)}`), `TOTAL,${amount(total)},${amount(total)}`].join('\n')}\n`
+}
+
+const write = (out: string, name: string, content: unknown) => writeFileSync(join(out, name), typeof content === 'string' ? content : `${JSON.stringify(content, null, 2)}\n`)
+
+export function runRebuild(data: string, out: string): string[] {
+  const setup = loadSetup(data)
+  const { papers, refused } = loadPapers(data)
+  let resolutions: Resolution[] = []
+  if (existsSync(join(data, 'resolutions.json'))) {
+    const parsed = ResolutionsSchema.safeParse(readJson(join(data, 'resolutions.json')))
+    if (!parsed.success) throw new Error('resolutions.json has problems: each entry needs conflict, reason (10 or more characters) and decided_by')
+    resolutions = parsed.data
+  }
+  const r = rebuild(setup, papers, resolutions)
+  const months = coverage(setup, r)
+  mkdirSync(out, { recursive: true })
+  write(out, 'ledger.json', r.entries)
+  write(out, 'not-posted.json', r.unposted.map((u) => ({ ...u, source: r.facts.get(u.fact)?.source })))
+  write(out, 'conflicts.json', r.conflicts)
+  write(out, 'balance-checks.json', r.tieouts)
+  write(out, 'papers-refused.json', [...refused, ...r.rejected])
+  write(out, 'duplicate-papers.json', r.duplicates)
+  write(out, 'coverage.json', months)
+  write(out, 'coverage.md', coverageMarkdown(setup, r, months) + (refused.length ? `\n## Facts files refused\n\n${refused.map((x) => `- ${x.file}: ${x.problems.join('; ')}`).join('\n')}\n` : ''))
+  for (const c of setup.companies) {
+    const lines = ledgerLines(r.entries, c.id)
+    mkdirSync(join(out, 'trial-balances', c.id), { recursive: true })
+    for (const m of monthRange(c.books_from, setup.through)) write(join(out, 'trial-balances', c.id), `${m}.csv`, trialBalanceCsv(trialBalanceAt(lines, c, m)))
+  }
+  return [
+    `${papers.length} papers read, ${refused.length + r.rejected.length} refused, ${r.duplicates.length} copies set aside`,
+    `${r.entries.length} entries posted; ${r.unposted.length} amounts not posted; ${r.conflicts.filter((c) => !c.resolved).length} open conflicts`,
+    `${months.filter((m) => m.state === 'complete').length} of ${months.length} company-months complete`,
+    `Start with ${join(out, 'coverage.md')}`,
+  ]
+}
+
+export function runDetect(data: string, out: string, booksDir: string): string[] {
+  const setup = loadSetup(data)
+  const books: Books = { companies: [], entries: [] }
+  for (const c of setup.companies) {
+    const file = join(booksDir, `${c.id}.csv`)
+    if (!existsSync(file)) continue
+    const { entries, errors } = parseQbJournal(readFileSync(file, 'utf8'), c)
+    if (errors.length) throw new Error(`${file} cannot be used:\n${errors.slice(0, 20).map((e) => `  ${e}`).join('\n')}`)
+    // The books end where the journal ends: a month nobody has kept yet is not a missing item.
+    const last = entries.reduce((m, e) => (e.date.slice(0, 7) > m ? e.date.slice(0, 7) : m), c.books_from)
+    books.companies.push(bookCompany(c, last < setup.through ? last : setup.through))
+    books.entries.push(...entries)
+  }
+  if (!books.companies.length) throw new Error(`${booksDir} has no <company id>.csv journal`)
+  const papers = existsSync(join(data, 'facts')) ? loadPapers(data).papers : []
+  const found = detect(books, { papers, companies: setup.companies })
+  mkdirSync(out, { recursive: true })
+  write(out, 'findings.json', found)
+  write(out, 'findings.md', findingsMarkdown(found, setup))
+  return [`${books.entries.length} entries examined for ${books.companies.length} companies; ${found.length} findings`, `Start with ${join(out, 'findings.md')}`]
+}
+
+const usd = (c: number) => `$${(c / 100).toLocaleString('en-US', { minimumFractionDigits: 2 })}`
+function findingsMarkdown(found: Finding[], setup: Setup): string {
+  const name = new Map(setup.companies.map((c) => [c.id, c.name]))
+  const out = ['# Possible errors in the books', '', 'Each one is a question for a person. Nothing has been changed.', '']
+  for (const f of [...found].sort((a, b) => b.confidence - a.confidence)) {
+    out.push(`## ${name.get(f.company)}, ${f.month}: ${f.detector.replace(/_/g, ' ')}, ${usd(f.amount_cents)}`, '', f.explanation, '', `Entries: ${f.entries.join(', ') || 'none (something is absent)'}. Confidence: ${Math.round(f.confidence * 100)}%.`)
+    if (f.needs) out.push(`Needs: ${f.needs}.`)
+    if (f.proposed) out.push('', `Proposed entry for approval, ${name.get(f.proposed.company)}, ${f.proposed.date}: ${f.proposed.memo}`, '', '| Account | Debit | Credit |', '|---|---|---|', ...f.proposed.lines.map((l) => `| ${l.account} | ${l.debit_cents ? usd(l.debit_cents) : ''} | ${l.credit_cents ? usd(l.credit_cents) : ''} |`))
+    out.push('')
+  }
+  return `${out.join('\n')}\n`
+}
+
+/** Writes an invented data folder, its closed books, and (apart from them) the answers. */
+export async function writeSample(out: string, seed: number): Promise<string[]> {
+  const { generateWorld } = await import('./generator')
+  const w = generateWorld(seed)
+  for (const d of ['data/facts', 'books', 'answers']) mkdirSync(join(out, d), { recursive: true })
+  write(join(out, 'data'), 'companies.json', w.setup)
+  for (const p of w.papers) write(join(out, 'data/facts'), `${p.id}.json`, p)
+  for (const c of w.setup.companies) {
+    const rows = w.closedBooks.entries.filter((e) => e.company === c.id).flatMap((e) => e.lines.map((l, i) => [
+      i ? '' : e.id.split('#')[1], i ? '' : e.type ?? '', i ? '' : e.date, i ? '' : e.num ?? '', e.name ?? '', l.memo ?? e.memo, l.account, amount(l.debit_cents), amount(l.credit_cents)].map(cell).join(',')))
+    write(join(out, 'books'), `${c.id}.csv`, `${['Trans #,Type,Date,Num,Name,Memo,Account,Debit,Credit', ...rows].join('\n')}\n`)
+    mkdirSync(join(out, 'answers', c.id), { recursive: true })
+    for (const [m, b] of w.truth.get(c.id)!) write(join(out, 'answers', c.id), `${m}.csv`, trialBalanceCsv([...b].map(([account, net_cents]) => ({ account, net_cents }))))
+  }
+  write(join(out, 'answers'), 'errors.json', w.planted)
+  write(join(out, 'answers'), 'look-alikes.json', w.lookAlikes)
+  return [`Wrote ${w.setup.companies.length} invented companies to ${out}: data, books and answers`]
+}
+
+export async function main(args: string[]): Promise<string[]> {
+  const need = (n: string) => { const v = option(args, n); if (!v) throw new Error(`--${n} is required`); return v }
+  const out = requireOutsideRepository(need('out'), 'output')
+  if (args[0] === 'sample') return writeSample(out, Number(option(args, 'seed') ?? 1))
+  const data = requireOutsideRepository(need('data'), 'data')
+  if (isInside(out, data) || isInside(data, out)) throw new Error('the output folder and the data folder must be separate')
+  if (args[0] === 'rebuild') return runRebuild(data, out)
+  if (args[0] === 'detect') return runDetect(data, out, requireOutsideRepository(option(args, 'books') ?? join(data, 'books'), 'books'))
+  throw new Error('usage: run.ts rebuild|detect --data <dir> --out <dir>, or run.ts sample --out <dir>')
+}
+
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+  main(process.argv.slice(2)).then((l) => console.log(l.join('\n')), (e: Error) => { console.error(`rebuild: ${e.message}`); process.exitCode = 1 })
+}

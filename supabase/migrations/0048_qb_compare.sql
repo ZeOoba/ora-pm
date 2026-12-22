@@ -9,6 +9,8 @@
 --       copy; the latest one is compared and the earlier ones stay as history.
 --   Q3. An explanation names a document and a reason, and is for a month that has a trial balance.
 --       It is never edited or deleted; it can be withdrawn once.
+--       Every write waits for a month-end close being signed for the company (foreign keys to
+--       gl_entities, and a row lock when an explanation is withdrawn).
 --   Q4. unexplained = the sum over accounts of |ledger - QuickBooks - explained|, in cents. An
 --       explanation is an exact signed amount, so one that is too small, too large or out of date
 --       leaves dollars unexplained.
@@ -35,7 +37,7 @@ CREATE INDEX IF NOT EXISTS qb_trial_balances_month_idx ON qb_trial_balances (ent
 
 CREATE TABLE IF NOT EXISTS qb_trial_balance_lines (
   trial_balance_id UUID NOT NULL,
-  entity_id UUID NOT NULL,
+  entity_id UUID NOT NULL REFERENCES gl_entities(id), -- direct, so an insert waits for a close being signed
   account_id UUID NOT NULL,
   net_cents BIGINT NOT NULL CONSTRAINT qb_trial_balance_lines_nonzero CHECK (net_cents <> 0),
   PRIMARY KEY (trial_balance_id, account_id),
@@ -144,6 +146,8 @@ BEGIN
     NEW.created_at := now();
     RETURN NEW;
   END IF;
+  -- Withdrawing can untie a month. An UPDATE alone would not wait for someone signing the close; this does.
+  PERFORM 1 FROM gl_entities WHERE id = OLD.entity_id FOR SHARE;
   IF OLD.withdrawn_at IS NOT NULL THEN
     RAISE EXCEPTION 'gl: this explanation was already withdrawn' USING ERRCODE = 'restrict_violation';
   END IF;
