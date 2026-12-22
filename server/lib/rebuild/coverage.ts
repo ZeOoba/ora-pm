@@ -53,10 +53,12 @@ export function coverage(setup: Setup, r: RebuildResult): CoverageMonth[] {
     const usable = ps.filter((p) => p.status !== 'unreadable' && !p.note?.includes('[set aside'))
     const readable = usable.filter((p) => p.status === 'readable')
     const gap = everyDay && usable.length ? dayGaps(usable.map((p) => ({ from: p.period_start, to: p.period_end })), from, to) : null
-    const status = !ps.length ? 'missing' : !usable.length ? 'unreadable' : gap || (everyDay ? readable.length < usable.length : !readable.length) ? 'partial' : 'present'
+    // Without its closing balance a statement cannot prove that every line was read.
+    const unproved = everyDay && usable.some((p) => !p.facts.some((f) => 'when' in f && f.when === 'closing'))
+    const status = !ps.length ? 'missing' : !usable.length ? 'unreadable' : gap || unproved || (everyDay ? readable.length < usable.length : !readable.length) ? 'partial' : 'present'
     const detail = status === 'missing' ? 'not in the folder'
       : status === 'unreadable' ? (ps[0].note || 'here, but it cannot be read')
-        : gap ? `nothing covers ${gap}` : status === 'partial' ? (usable.find((p) => p.status === 'partial')?.note || 'part of it cannot be read') : ''
+        : gap ? `nothing covers ${gap}` : unproved ? 'its closing balance was not read' : status === 'partial' ? (usable.find((p) => p.status === 'partial')?.note || 'part of it cannot be read') : ''
     return { kind, subject, status, papers: ps.map((p) => p.id), detail, prevents: status === 'present' ? '' : PREVENTS[kind] }
   }
   for (const c of setup.companies) for (const m of monthRange(c.books_from, setup.through)) {

@@ -232,6 +232,9 @@ export function detect(books: Books, evidence?: Evidence): Finding[] {
         const gap = daysApart(a.e.date, b.e.date)
         const family = all.filter((x) => nameKey(x.e.name!) === nameKey(a.e.name!))
         const often = family.filter((x) => daysApart(x.e.date, b.e.date) <= 21).length >= 3 // a weekly service
+        // A monthly payment made late lands next to the following one; the month before it is then empty.
+        const paidIn = new Set(family.map((x) => monthOf(x.e.date)))
+        const catchUp = paidIn.size >= 4 && [-1, 1].some((k) => { const m = shift(monthOf(a.e.date), k); return !paidIn.has(m) && m >= c.from && m <= c.through })
         const same = a.e.memo.trim().toLowerCase() === b.e.memo.trim().toLowerCase()
         let confidence = 0
         let why = ''
@@ -243,7 +246,7 @@ export function detect(books: Books, evidence?: Evidence): Finding[] {
           const bills = family.filter((x) => x.from === 'payable').length
           const paid = payments.filter((p) => nameKey(p.name!) === nameKey(bill.e.name!) && p.lines.some((l) => kind(p, l) === 'payable' && l.debit_cents === bill.cents)).length
           if (check.e.date >= bill.e.date && paid < bills) { confidence = 0.8; why = 'a bill left unpaid and a separate check booked to expense' }
-        } else if (gap <= 10 && same && !often && a.e.memo.trim()) { confidence = 0.7; why = `the same description ${gap} days apart` }
+        } else if (gap <= 10 && same && !often && !catchUp && a.e.memo.trim()) { confidence = 0.7; why = `the same description ${gap} days apart` }
         if (!confidence) continue
         flagged.add(b)
         copies.add(b.e.id)

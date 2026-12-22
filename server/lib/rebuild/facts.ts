@@ -194,6 +194,12 @@ export function checkPaper(p: Paper, setup: Setup): string[] {
     seen.add(f.id)
     if (!PAPER_FACTS[p.kind].includes(f.type)) out.push(`fact ${f.id}: a ${p.kind} cannot carry a ${f.type}`)
     if (f.source.document !== p.document || f.source.sha256 !== p.sha256) out.push(`fact ${f.id} names a different document or hash than its paper`)
+    // A misread year or month puts a line in the wrong books, so statement lines must fall inside the statement.
+    if ((p.kind === 'bank_statement' || p.kind === 'manager_statement') && 'date' in f) {
+      const opening = 'when' in f && f.when === 'opening'
+      const first = opening ? new Date(Date.parse(`${p.period_start}T00:00:00Z`) - 86_400_000).toISOString().slice(0, 10) : p.period_start
+      if (f.date < first || f.date > p.period_end) out.push(`fact ${f.id} is dated ${f.date}, outside the statement period`)
+    }
     const printed = quotedCents(f.source.quote)
     for (const field of amountFields(f)) {
       const v = Math.abs(amountOf(f, field))
