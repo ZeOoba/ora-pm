@@ -75,6 +75,12 @@ export function lastMonth(now: Date = new Date()): string {
   return m === 1 ? `${y - 1}-12` : `${y}-${String(m - 1).padStart(2, '0')}`
 }
 
+/** Open months before the company's first required close: history from the old books, oldest first. */
+export function historyMonths(row: Pick<CloseRow, 'checks' | 'adopted_from'>): string[] {
+  const items = row.checks.find((k) => k.key === 'previous_locked')?.items as { months?: string[] } | null | undefined
+  return (items?.months ?? []).filter((m) => row.adopted_from !== null && m < row.adopted_from).sort()
+}
+
 /** What still needs a person: failed checks first, then warnings without a reason. */
 export function openChecks(row: Pick<CloseRow, 'checks'>): CloseCheck[] {
   return [...row.checks.filter((k) => k.status === 'failed'), ...row.checks.filter((k) => k.status === 'needs_reason')]

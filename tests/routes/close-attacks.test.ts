@@ -46,7 +46,7 @@ async function run(through: string) {
   const { plan_hash } = await good(`/gl/entities/${E}/ar/run`, { through })
   await good(`/gl/entities/${E}/ar/run`, { through, apply: true, expected_plan_hash: plan_hash })
 }
-const pkg = (month: string): Promise<ClosePackage> => good(`/close/${E}/${month}`)
+const pkg = (month: string): Promise<ClosePackage & { previous_reasons: Record<string, string> }> => good(`/close/${E}/${month}`)
 const check = async (month: string, key: string): Promise<CloseCheck> => (await pkg(month)).checks.find((k) => k.key === key)!
 const sign = async (month: string) => call(`/close/${E}/${month}/sign`, { state_hash: (await pkg(month)).state_hash })
 /** Statement lines imported and each matched to the open item of the same amount and the given date. */

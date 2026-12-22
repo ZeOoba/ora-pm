@@ -13,7 +13,7 @@ import { dataTableColumnHelper } from '../../components/data-table/columns'
 import { Badge } from '../../components/ui/Badge'
 import { Button } from '../../components/ui/Button'
 import { Card } from '../../components/ui/Card'
-import { CHECK_LABEL, CHECK_TONE, STATUS_LABEL, STATUS_TONE, closedText, dollars, fixLink, itemLines, monthLabel, openChecks, type CloseCheck, type ClosePackage, type TrialBalanceRow } from './close-helpers'
+import { CHECK_LABEL, CHECK_TONE, STATUS_LABEL, STATUS_TONE, closedText, dollars, fixLink, historyMonths, itemLines, monthLabel, openChecks, type CloseCheck, type ClosePackage, type TrialBalanceRow } from './close-helpers'
 
 const h = dataTableColumnHelper<TrialBalanceRow>()
 const TB_COLUMNS = [
@@ -24,7 +24,7 @@ const TB_COLUMNS = [
 ]
 const sortKey = { failed: 0, needs_reason: 1, acknowledged: 2, passed: 3, not_applicable: 4 }
 
-function CheckItem({ check, pkg, busy, onReason, onNormal }: { check: CloseCheck; pkg: ClosePackage; busy: boolean; onReason: (reason: string) => void; onNormal: (account_id: string, reason: string) => void }) {
+function CheckItem({ check, pkg, busy, onReason, onNormal, onLockEarlier }: { check: CloseCheck; pkg: ClosePackage; busy: boolean; onReason: (reason: string) => void; onNormal: (account_id: string, reason: string) => void; onLockEarlier: () => void }) {
   const [reason, setReason] = useState('')
   const editable = pkg.status !== 'closed' && pkg.status !== 'locked'
   const open = check.status === 'failed' || check.status === 'needs_reason'
@@ -50,6 +50,9 @@ function CheckItem({ check, pkg, busy, onReason, onNormal }: { check: CloseCheck
           {accounts[i] && reason.trim().length >= 3 && <button type="button" disabled={busy} className="ml-2 font-medium text-navy underline underline-offset-2" onClick={() => onNormal(accounts[i], reason.trim())}>Always normal for this account</button>}
         </li>
       ))}</ul>}
+      {check.key === 'previous_locked' && editable && pkg.can_sign && historyMonths(pkg).length > 0 && (
+        <Button type="button" variant="ghost" disabled={busy} onClick={onLockEarlier}>Lock the months before {monthLabel(pkg.adopted_from!)} without checks</Button>
+      )}
       {check.acknowledged && <p className="text-sm text-foreground">Reason: {check.acknowledged.reason} <span className="text-muted-foreground">({check.acknowledged.by})</span></p>}
       {check.status === 'needs_reason' && editable && (
         <form className="flex flex-wrap items-end gap-2" onSubmit={(e) => { e.preventDefault(); onReason(reason) }}>
@@ -71,6 +74,7 @@ export function CompanyClose({ entityId, month, onBack }: { entityId: string; mo
   const query = useQuery({ queryKey: ['close', 'package', entityId, month], queryFn: () => api.get<{ data: ClosePackage }>(path) })
   const [note, setNote] = useState('')
   const [signing, setSigning] = useState(false)
+  const [lockingEarlier, setLockingEarlier] = useState(false)
   const refresh = () => void qc.invalidateQueries({ queryKey: ['close'] })
   // A refusal usually means the figures moved, so show the current ones with the message.
   const onError = (e: Error) => { setSigning(false); toast.error(e.message); refresh() }
@@ -89,6 +93,12 @@ export function CompanyClose({ entityId, month, onBack }: { entityId: string; mo
   const sign = useMutation({
     mutationFn: (hash: string) => api.post<{ data: { days_to_close: number } }>(`${path}/sign`, { state_hash: hash }),
     onSuccess: () => { setSigning(false); toast.success(`${monthLabel(month)} is closed`); refresh() }, onError,
+  })
+  // Oldest first, so a failure leaves no gap.
+  const lockEarlier = useMutation({
+    mutationFn: async (months: string[]) => { for (const m of months) await api.post('/gl/periods/lock', { entity_id: entityId, period_start: m }) },
+    onSuccess: () => { setLockingEarlier(false); toast.success('Earlier months are locked'); refresh() },
+    onError: (e: Error) => { setLockingEarlier(false); onError(e) },
   })
   const pkg = query.data?.data
   const left = pkg ? openChecks(pkg).length : 0
@@ -120,7 +130,7 @@ export function CompanyClose({ entityId, month, onBack }: { entityId: string; mo
                 <h3 className="text-base font-semibold text-foreground">Checks</h3>
                 <ul>
                   {[...pkg.checks].sort((a, b) => sortKey[a.status] - sortKey[b.status]).map((k) => (
-                    <CheckItem key={k.key + k.fingerprint} check={k} pkg={pkg} busy={acknowledge.isPending || normal.isPending} onNormal={(account_id, reason) => normal.mutate({ account_id, reason })} onReason={(reason) => acknowledge.mutate({ check: k.key, fingerprint: k.fingerprint, reason: reason.trim() })} />
+                    <CheckItem key={k.key + k.fingerprint} check={k} pkg={pkg} busy={acknowledge.isPending || normal.isPending || lockEarlier.isPending} onLockEarlier={() => setLockingEarlier(true)} onNormal={(account_id, reason) => normal.mutate({ account_id, reason })} onReason={(reason) => acknowledge.mutate({ check: k.key, fingerprint: k.fingerprint, reason: reason.trim() })} />
                   ))}
                 </ul>
               </Card>
@@ -147,6 +157,9 @@ export function CompanyClose({ entityId, month, onBack }: { entityId: string; mo
                 <DataTable<TrialBalanceRow> mode="client" columns={TB_COLUMNS} queryKey={['close', 'tb', entityId, month]} rows={pkg.trial_balance.rows} getRowId={(r) => r.account_id} emptyTitle="No balances yet" csvFilename={`trial-balance-${month}`} />
               </Card>
             )}
+            <ConfirmDialog open={lockingEarlier} onOpenChange={setLockingEarlier} title={`Lock the months before ${pkg.adopted_from ? monthLabel(pkg.adopted_from) : 'the first close'}?`}
+              description={`This locks ${historyMonths(pkg).length} earlier ${historyMonths(pkg).length === 1 ? 'month' : 'months'} for good without running the checks. Do this only if those months were already closed in the old books.`}
+              confirmLabel="Lock earlier months" pending={lockEarlier.isPending} onConfirm={() => lockEarlier.mutate(historyMonths(pkg))} />
             <ConfirmDialog open={signing} onOpenChange={setSigning} title={`Close ${monthLabel(month)} for ${pkg.entity.name}?`}
               description="This stores the checks and trial balance with your name and locks the month for good. The first close also locks the opening balance. Later corrections go in the next open month."
               confirmLabel="Sign and lock" pending={sign.isPending} onConfirm={() => { if (pkg.state_hash) sign.mutate(pkg.state_hash) }} />
