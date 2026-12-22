@@ -32,32 +32,32 @@ export function proofs(setup: Setup, r: RebuildResult, months: MonthGaps[]): Map
       const e = lastDay(g.month)
       const year = `${g.month.slice(0, 4)}-01-01`
       const net = new Map<string, number>()
-      const rounded = new Map<string, { n: number; each: number }>()
+      const rounded = new Map<string, { printed: number[]; each: number }>()
       for (const l of lines) if (l.date <= e) {
         const pl = ['income', 'expense'].includes(type.get(l.account)!)
         const a = pl && l.date < year ? re! : l.account
         net.set(a, (net.get(a) ?? 0) + l.net)
-        if (l.rounding) { const x = rounded.get(a) ?? { n: 0, each: 0 }; x.n++; x.each = Math.max(x.each, l.rounding); rounded.set(a, x) }
+        if (l.rounding) { const x = rounded.get(a) ?? { printed: [], each: 0 }; x.printed.push(l.net); x.each = Math.max(x.each, l.rounding); rounded.set(a, x) }
       }
       const gap = new Map(g.corrections.map((x) => [x.account, x]))
       const proved = new Map(g.proved.map((x) => [x.account, x]))
       out.set(`${c.id}/${g.month}`, c.accounts.filter((a) => net.get(a.name) || gap.has(a.name)).map((a): Proof => {
         const x = rounded.get(a.name)
-        const own = x ? roundingAllowance(x.n, x.each) : 0
+        const own = x ? roundingAllowance(x.printed, x.each) : 0
         const row = { account: a.name, net_cents: net.get(a.name) ?? 0, rounding_cents: own }
         const no = (why: string): Proof => ({ ...row, grade: 'not_proved', why: `NOT PROVED: ${why}` })
         const source = (fact: string) => { const s = r.facts.get(fact)!.source; return `${s.document} ${placeOf(s)}` }
         const yes = (fact: string, allowed: number, more = ''): Proof => (allowed || own
-          ? { ...row, grade: 'dollar', why: `to the dollar: ${source(fact)}${more}, within ${usd(Math.max(allowed, own))} of rounding` } : { ...row, grade: 'cent', why: `to the cent: ${source(fact)}${more}` })
+          ? { ...row, rounding_cents: allowed || own, grade: 'dollar', why: `to the dollar: ${source(fact)}${more}, within ${usd(allowed || own)} of rounding` } : { ...row, grade: 'cent', why: `to the cent: ${source(fact)}${more}` })
         const missing = gap.get(a.name)
-        if (missing) return no(missing.amount_cents === null ? `something is missing and the amount is not known (${missing.gaps.join(', ')})` : `${usd(missing.amount_cents)} ${missing.amount_cents > 0 ? 'debit' : 'credit'} is missing (${missing.gaps.join(', ')})`)
+        if (missing) return no(missing.about_cents !== undefined ? `about ${usd(missing.about_cents)} ${missing.about_cents > 0 ? 'debit' : 'credit'} is missing (${missing.gaps.join(', ')})` : missing.amount_cents === null ? `something is missing and the amount is not known (${missing.gaps.join(', ')})` : `${usd(missing.amount_cents)} ${missing.amount_cents > 0 ? 'debit' : 'credit'} is missing (${missing.gaps.join(', ')})`)
         const p = proved.get(a.name)
         if (p) return yes(p.fact, p.rounding_cents)
         const here = stated.filter((t) => t.accounts.includes(a.name) && t.date === e)
         const alone = here.find((t) => t.accounts.length === 1)
         if (alone) return alone.unexplained_cents ? no(`${source(alone.fact)} states ${usd(alone.paper_cents)}`) : yes(alone.fact, alone.rounding_cents)
         const total = totals.find((t) => t.account === a.name && t.to === e && t.from === (year > `${c.books_from}-01` ? year : `${c.books_from}-01`))
-        if (total && Math.abs(total.cents - row.net_cents) <= roundingAllowance(total.n + (x?.n ?? 0), Math.max(total.each, x?.each ?? 0))) return yes(total.fact, total.n ? roundingAllowance(total.n, total.each) : 0, ', total for the year so far')
+        if (total && Math.abs(total.cents - row.net_cents) <= roundingAllowance([...total.printed, ...(x?.printed ?? [])], Math.max(total.each, x?.each ?? 0))) return yes(total.fact, roundingAllowance(total.printed, total.each) + Math.abs(total.cents - row.net_cents), ', total for the year so far')
         const group = here.find((t) => !t.unexplained_cents)
         if (group) return no(`${source(group.fact)} states only its sum with ${group.accounts.filter((n) => n !== a.name).join(', ')}, and the sum agrees`)
         const last = stated.filter((t) => t.accounts.length === 1 && t.accounts[0] === a.name && t.date < e && !t.unexplained_cents).pop()
@@ -73,14 +73,14 @@ export function proofs(setup: Setup, r: RebuildResult, months: MonthGaps[]): Map
 }
 
 /** What control papers state for an account from January 1 (or the start of the books), debit positive. */
-function yearTotals(c: Company, r: RebuildResult): { account: string; from: string; to: string; cents: number; n: number; each: number; fact: string }[] {
+function yearTotals(c: Company, r: RebuildResult): { account: string; from: string; to: string; cents: number; printed: number[]; each: number; fact: string }[] {
   const out: ReturnType<typeof yearTotals> = []
   for (const p of r.papers) if (p.company === c.id && isControl(p) && p.status === 'readable') {
     const each = roundingOf(p)
     const add = (account: string | undefined, from: string, to: string, cents: number, fact: string) => {
       if (!account || !['income', 'expense'].includes(c.accounts.find((a) => a.name === account)?.type ?? '') || lastDay(monthOf(to)) !== to || !(from.endsWith('-01-01') || from === `${c.books_from}-01`)) return
       const x = out.find((t) => t.account === account && t.from === from && t.to === to && t.fact.startsWith(`${p.id}:`))
-      if (x) { x.cents += cents; if (each) x.n++ } else out.push({ account, from, to, cents, n: each ? 1 : 0, each, fact })
+      if (x) { x.cents += cents; if (each) x.printed.push(cents) } else out.push({ account, from, to, cents, printed: each ? [cents] : [], each, fact })
     }
     const whole = propertiesOf(p, c) === null
     for (const f of p.facts) {

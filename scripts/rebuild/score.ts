@@ -111,7 +111,7 @@ export type ExplainedScore = {
 }
 
 /** A rebuild cannot excuse a real difference by claiming more rounding than this on one account. */
-export const MOST_ROUNDING = 2_500
+export const MOST_ROUNDING = 5_000
 
 /** Can the listed amounts, each used once, add up to this difference? */
 function takes(pool: number[], want: number): number[] | null {

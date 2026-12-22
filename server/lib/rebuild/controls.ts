@@ -103,7 +103,7 @@ export function checkControls(setup: Setup, r: RebuildResult): ControlCheck[] {
         for (const x of same) done.add(x.f.id)
         finish({
           facts: stated.map((f) => f.id), against: 'months', type, category: category || null, account: c.categories[category] ?? null, property, from, to,
-          stated_cents: sum(stated), found_cents: sum(same.map((x) => x.f)), rounding_cents: roundingAllowance((each ? Math.max(stated.length, 1) : 0) + rounded.length, Math.max(each, ...rounded.map((x) => x.each))), missing_months: missing,
+          stated_cents: sum(stated), found_cents: sum(same.map((x) => x.f)), rounding_cents: roundingAllowance([...(each ? stated.length ? stated.map((f) => amountOf(f, 'amount_cents')) : [0] : []), ...rounded.map((x) => amountOf(x.f, 'amount_cents'))], Math.max(each, ...rounded.map((x) => x.each))), missing_months: missing,
         }, `${say(type)}${category ? ` ${category}` : ''}${property ? ` (${property})` : ''}`)
       }
       for (const [k, fs] of groups) { const [type, category, property, from, to] = k.split('|'); compare(type, category, property || null, from, to, fs) }
@@ -121,10 +121,10 @@ export function checkControls(setup: Setup, r: RebuildResult): ControlCheck[] {
       for (const f of p.facts) if (f.type === 'control_total') {
         const ls = r.entries.filter((e) => e.company === c.id && e.date >= f.period.from && e.date <= f.period.to).flatMap((e) => e.lines).filter((l) => l.account === f.account)
         const found = ls.reduce((s, l) => s + l.debit_cents - l.credit_cents, 0) * (f.side === 'debit' ? 1 : -1)
-        const rounded = ls.map((l) => Math.max(0, ...l.parts.map((x) => r.rounding.get(x.fact) ?? 0))).filter((n) => n > 0)
+        const rounded = ls.map((l) => ({ cents: l.debit_cents + l.credit_cents, each: Math.max(0, ...l.parts.map((x) => r.rounding.get(x.fact) ?? 0)) })).filter((x) => x.each > 0)
         finish({
           facts: [f.id], against: 'books', type: f.side, category: null, account: f.account, property: f.property ?? null, from: f.period.from, to: f.period.to, stated_cents: f.amount_cents, found_cents: found,
-          rounding_cents: roundingAllowance((each ? 1 : 0) + rounded.length, Math.max(each, ...rounded)), missing_months: monthRange(monthOf(f.period.from < start ? start : f.period.from), monthOf(f.period.to)).filter(short),
+          rounding_cents: roundingAllowance([...(each ? [f.amount_cents] : []), ...rounded.map((x) => x.cents)], Math.max(each, ...rounded.map((x) => x.each))), missing_months: monthRange(monthOf(f.period.from < start ? start : f.period.from), monthOf(f.period.to)).filter(short),
         }, f.account)
       }
     }

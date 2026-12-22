@@ -2,7 +2,7 @@
 import { isControl, type Company, type Setup } from './facts'
 import { covers, liveProperties } from './controls'
 import { addDays, monthRange, type RebuildResult } from './engine'
-import { gaps } from './gaps'
+import { gaps, type MonthGaps } from './gaps'
 import { lastDay } from './ledger'
 import { proofs, type Grade, type Proof } from './proof'
 
@@ -30,7 +30,7 @@ export type CoverageMonth = {
   /** Each balance with what stands behind it. Even in a complete month some accounts are stated by no paper. */
   accounts: Proof[]
   /** What is known about the difference each open gap leaves in this month's balances. Never posted. */
-  corrections: { account: string; amount_cents: number | null; gaps: string[] }[]
+  corrections: MonthGaps['corrections']
   unplaced: { amount_cents: number; gap: string }[]
   needs: PaperNeed[]
   unposted_count: number
@@ -183,7 +183,7 @@ export function coverageMarkdown(setup: Setup, r: RebuildResult, months: Coverag
     if (m.unexplained_later_payments) out.push(`- ${m.unexplained_later_payments} payment(s) in the next 60 days have no bill. If a bill is dated in this month, its cost is missing here.`)
     for (const t of r.tieouts) if (t.company === m.company && t.month === m.month && t.unexplained_cents) out.push(`- ${t.what} (${t.subject}) on ${t.date}: the paper says ${usd(t.paper_cents)}, the books ${usd(t.books_cents)}, ${usd(t.waiting_cents)} is waiting, ${usd(t.unexplained_cents)} is unexplained.`)
     const known = m.corrections.filter((x) => x.amount_cents !== null).map((x) => `${x.account} ${usd(x.amount_cents!)}`)
-    const vague = m.corrections.filter((x) => x.amount_cents === null).map((x) => x.account)
+    const vague = m.corrections.filter((x) => x.amount_cents === null).map((x) => `${x.account}${x.about_cents !== undefined ? ` (about ${usd(x.about_cents)})` : ''}`)
     if (known.length) out.push(`- The books still need: ${known.join(', ')}.`)
     if (vague.length) out.push(`- Not known: ${vague.join(', ')}.`)
     const ids = [...new Set([...m.corrections.flatMap((x) => x.gaps), ...m.unplaced.map((u) => u.gap)])]

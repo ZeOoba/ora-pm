@@ -297,10 +297,10 @@ export function rebuild(setup: Setup, input: Paper[], resolutions: Resolution[] 
       const key = (f: Fact) => `${f.type}|${'category' in f ? f.category : 'when' in f ? f.when : ''}`
       const total = (qs: Paper[]) => { const t = new Map<string, number>(); for (const f of qs.flatMap((q) => q.facts)) if ('amount_cents' in f && f.type !== 'account_balance') t.set(key(f), (t.get(key(f)) ?? 0) + f.amount_cents); return t }
       const [a, b] = [total([w]), total(parts)]
-      const count = (qs: Paper[], k: string) => qs.reduce((n, q) => n + (roundingOf(q) ? q.facts.filter((f) => key(f) === k).length : 0), 0)
+      const printed = (k: string) => [w, ...parts].flatMap((q) => (roundingOf(q) ? q.facts.filter((f) => key(f) === k).map((f) => amountOf(f, 'amount_cents')) : []))
       // Balances and remittances may be printed on one of them only; that is not a difference.
       const off = [...new Set([...a.keys(), ...b.keys()])].filter((k) => !(/balance|remittance/.test(k) && (!a.has(k) || !b.has(k))))
-        .map((k) => ({ k, by: (a.get(k) ?? 0) - (b.get(k) ?? 0) })).filter((x) => Math.abs(x.by) > roundingAllowance(count([w], x.k) + count(parts, x.k), Math.max(roundingOf(w), ...parts.map(roundingOf))))
+        .map((k) => ({ k, by: (a.get(k) ?? 0) - (b.get(k) ?? 0) })).filter((x) => Math.abs(x.by) > roundingAllowance(printed(x.k), Math.max(roundingOf(w), ...parts.map(roundingOf))))
       const states = (qs: Paper[]) => qs.every((q) => q.facts.some((f) => f.type === 'manager_balance' && f.when === 'closing'))
       const aside = (qs: Paper[], kept: string, why: string) => { for (const q of qs) { dropped.add(q.id); res.duplicates.push({ company: c.id, kept, dropped: q.id, why }) } }
       if (!off.length) {
@@ -396,7 +396,7 @@ export function rebuild(setup: Setup, input: Paper[], resolutions: Resolution[] 
       const run = mine.filter((b) => nameKey(b.f.vendor) === v)
       for (let i = 0; i < run.length; i++) for (let j = i + 1, sum = run[i].open; j < run.length; j++) {
         sum += run[j].open
-        if (Math.abs(sum - cents) <= slack + roundingAllowance(run.slice(i, j + 1).filter((b) => fuzz(b.f.id)).length, 50)) return { bills: run.slice(i, j + 1), strong: true }
+        if (Math.abs(sum - cents) <= slack + roundingAllowance(run.slice(i, j + 1).filter((b) => fuzz(b.f.id)).map((b) => b.open), 50)) return { bills: run.slice(i, j + 1), strong: true }
       }
     }
     const any = open.filter(is)
@@ -577,7 +577,7 @@ export function rebuild(setup: Setup, input: Paper[], resolutions: Resolution[] 
   function paidToNobody(c: Company, m: Company['managers'][number], f: FactOf<'manager_payment'>, during: string) {
     const from = f.period?.from ?? `${monthOf(f.date)}-01`
     const open = bills.get(c.id)!.filter((b) => b.open === b.f.amount_cents && b.f.category === f.category && (!f.property || !b.f.property || f.property === b.f.property) && b.f.date >= addDays(from, -45) && b.f.date <= f.date)
-    const fits = (bs: Bill[]) => bs.length > 0 && Math.abs(bs.reduce((s, b) => s + b.open, 0) - f.amount_cents) <= fuzz(f.id) + roundingAllowance(bs.filter((b) => fuzz(b.f.id)).length, 50)
+    const fits = (bs: Bill[]) => bs.length > 0 && Math.abs(bs.reduce((s, b) => s + b.open, 0) - f.amount_cents) <= fuzz(f.id) + roundingAllowance(bs.filter((b) => fuzz(b.f.id)).map((b) => b.open), 50)
     const month = open.filter((b) => b.f.date >= from)
     const single = open.filter((b) => fits([b]))
     const pay = fits(month) ? month : single.length === 1 ? single : fits(open) ? open : null
@@ -903,7 +903,7 @@ export function rebuild(setup: Setup, input: Paper[], resolutions: Resolution[] 
     if (opening) return // the closing balance before it was already checked
     if (date < addDays(start(c), -1) || date > end) return
     const books = net(c.id, account, date)
-    record(c, date, subject, what, f, paper, books, waiting(items, date), [account], false, printedRounding + roundingAllowance(items.filter((i) => i.rounding && i.date <= date).length, Math.max(0, ...items.map((i) => i.rounding ?? 0))))
+    record(c, date, subject, what, f, paper, books, waiting(items, date), [account], false, printedRounding + roundingAllowance(items.filter((i) => i.rounding && i.date <= date).map((i) => i.cents), Math.max(0, ...items.map((i) => i.rounding ?? 0))))
   }
   const record = (c: Company, date: string, subject: string, what: string, f: Fact, paper: number, books: number, w: number, accounts: string[], stated: boolean, allowed: number) => {
     const off = paper - books - w
@@ -918,8 +918,8 @@ export function rebuild(setup: Setup, input: Paper[], resolutions: Resolution[] 
       const pl = ['income', 'expense'].includes(type.get(l.account)!)
       return f.accounts.includes(l.account) || (pl && (date < year ? f.accounts.includes(c.roles.retained_earnings!) : f.with_income === true))
     })
-    const each = lines.map(({ l }) => Math.max(0, ...l.parts.map((p) => fuzz(p.fact)))).filter((n) => n > 0)
-    record(c, f.date, f.accounts.join(' + '), 'stated balance', f, f.side === 'debit' ? f.amount_cents : -f.amount_cents, lines.reduce((s, { l }) => s + l.debit_cents - l.credit_cents, 0), 0, f.with_income ? [...f.accounts, 'the income of the year'] : f.accounts, true, fuzz(f.id) + roundingAllowance(each.length, Math.max(0, ...each)))
+    const each = lines.map(({ l }) => ({ cents: l.debit_cents + l.credit_cents, by: Math.max(0, ...l.parts.map((p) => fuzz(p.fact))) })).filter((x) => x.by > 0)
+    record(c, f.date, f.accounts.join(' + '), 'stated balance', f, f.side === 'debit' ? f.amount_cents : -f.amount_cents, lines.reduce((s, { l }) => s + l.debit_cents - l.credit_cents, 0), 0, f.with_income ? [...f.accounts, 'the income of the year'] : f.accounts, true, fuzz(f.id) + roundingAllowance(each.map((x) => x.cents), Math.max(0, ...each.map((x) => x.by))))
   }
   /** Closing and CPA lines that move an account a statement also states. */
   const others = (c: Company, account: string, category: string | null) => [...all(c, 'closing_line').filter((x) => x.category === category), ...all(c, 'cpa_line').filter((x) => x.account === account)]
@@ -953,11 +953,32 @@ export function rebuild(setup: Setup, input: Paper[], resolutions: Resolution[] 
       const [key, w, date] = k.split('|')
       const m = c.managers.find((x) => x.key === key)!
       const have = new Set(xs.flatMap((x) => propertiesOf(x.p, c)!))
-      if (liveProperties(c, monthOf(date)).every((x) => have.has(x)) && c.properties.length) tie(c, date, m.key, `money held by the manager for ${have.size} properties`, xs[0].f, xs.reduce((s, x) => s + x.f.amount_cents, 0), m.account, managed(m), w === 'opening', roundingAllowance(xs.filter((x) => fuzz(x.f.id)).length, Math.max(...xs.map((x) => fuzz(x.f.id)))))
+      if (liveProperties(c, monthOf(date)).every((x) => have.has(x)) && c.properties.length) tie(c, date, m.key, `money held by the manager for ${have.size} properties`, xs[0].f, xs.reduce((s, x) => s + x.f.amount_cents, 0), m.account, managed(m), w === 'opening', roundingAllowance(xs.filter((x) => fuzz(x.f.id)).map((x) => x.f.amount_cents), Math.max(...xs.map((x) => fuzz(x.f.id)))))
       else for (const x of xs) res.notUsed.push({ company: c.id, fact: x.f.id, amount_cents: x.f.amount_cents, reason: 'another property states no balance on that day, so the total cannot be checked' })
     }
   }
   verifyLedger(res.entries, setup.companies, facts)
+  // ── Rounding, balance by balance ──────────────────────────────────────────────────────────
+  // Rounding builds up over the years, so each balance is compared with the one before it: what is new must be
+  // explained by the lines in between. Otherwise a real error could hide inside years of allowance.
+  for (const b of res.balances) {
+    const ties = res.tieouts.filter((t) => !t.stated && t.company === b.company && t.subject === b.subject && t.accounts[0] === b.account).sort((x, y) => (x.date + x.fact < y.date + y.fact ? -1 : 1))
+    const lines = b.lines.filter((l) => l.rounding)
+    if (!lines.length && !b.printed.some((p) => p.rounding)) continue
+    let last: { date: string; off: number; rounding: number } | null = null
+    for (const t of ties) {
+      const off = t.paper_cents - t.books_cents - t.waiting_cents
+      const printed = b.printed.find((p) => p.fact === t.fact)?.rounding ?? 0
+      const since: string = last?.date ?? '0000-01-01'
+      const local: number = printed + (last?.rounding ?? 0) + roundingAllowance(lines.filter((l) => l.date > since && l.date <= t.date).map((l) => l.cents), Math.max(0, ...lines.map((l) => l.rounding!)))
+      const fits = Math.abs(off - (last?.off ?? 0)) <= local
+      t.rounded_cents = fits ? off : 0
+      t.unexplained_cents = fits ? 0 : off
+      // How far the books can be from the real balance: what the paper shows, give or take its own rounding.
+      t.rounding_cents = fits ? Math.abs(off) + printed : printed
+      if (fits) last = { date: t.date, off, rounding: printed }
+    }
+  }
   res.controls = checkControls(setup, res)
   for (const x of res.controls) if (x.result === 'differs') {
     // Cite the report and every amount it was compared with, so a person can find the one that is wrong.

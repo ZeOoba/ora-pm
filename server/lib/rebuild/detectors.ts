@@ -418,7 +418,7 @@ export function detect(books: Books, evidence?: Evidence): Finding[] {
         if (!m || month < c.from || month > c.through) continue
         const accrual = c.basis === 'accrual'
         const each = roundingOf(p)
-        const alike = (a: number, b: number, n = 1) => Math.abs(a - b) <= roundingAllowance(n, each)
+        const alike = (a: number, b: number, printed: number[] = [b]) => Math.abs(a - b) <= roundingAllowance(printed, each)
         const charges = p.facts.some((f) => f.type === 'manager_charge')
         // Statement totals per account, debit positive.
         const want = new Map<string, number[]>()
@@ -441,7 +441,11 @@ export function detect(books: Books, evidence?: Evidence): Finding[] {
           const here = near.filter((x) => monthOf(x.e.date) === month)
           const mine = here.filter((x) => named(m.name, text(x.e)))
           const sum = (xs: typeof near) => xs.reduce((s, x) => s + x.n, 0)
-          if (alike(sum(here), total, items.length) || (mine.length && alike(sum(mine), total, items.length))) continue
+          // A report with no payees gives one total, so it is compared with what went through the manager's account.
+          const nameless = p.facts.every((f) => f.type !== 'manager_payment' || !f.vendor)
+          const through = here.filter((x) => x.e.lines.some((l) => l.account === m.account))
+          if (nameless && alike(sum(through), total, items)) continue
+          if (alike(sum(here), total, items) || (mine.length && alike(sum(mine), total, items))) continue
           const pool = near.slice()
           let found = 0
           const left = items.filter((n) => {
@@ -452,8 +456,8 @@ export function detect(books: Books, evidence?: Evidence): Finding[] {
             return false
           })
           if (!left.length) continue
-          const rest = mine.length ? sum(mine) : found
-          if (alike(rest, total, items.length)) continue
+          const rest = nameless && through.length ? sum(through) : mine.length ? sum(mine) : found
+          if (alike(rest, total, items)) continue
           diffs.push({ account, paper: total, booked: rest })
           touched.push(...mine.map((x) => x.e.id))
         }

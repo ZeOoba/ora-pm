@@ -200,10 +200,16 @@ export const isControl = (p: Pick<Paper, 'use'>) => p.use === 'control'
 /** How far each amount on this paper can be from the real one. Zero for papers that print cents. */
 export const roundingOf = (p: Pick<Paper, 'amounts' | 'rounding_cents'>) => (p.amounts === 'whole_dollars' ? p.rounding_cents ?? 50 : 0)
 /**
- * What rounding alone can add up to over n amounts. Each can be off by the full amount, but they do not all lean one
- * way, so past nine it grows with the square root: 100 amounts rounded to the dollar allow $15, not $50.
+ * What rounding alone can add up to over these printed amounts. Different amounts do not all lean one way, so many of
+ * them allow less than each could be off: 100 different amounts allow $15, not $50. The same amount printed again,
+ * such as a rent, is off by the same cents every time, so repeats add up in full.
  */
-export const roundingAllowance = (n: number, each: number) => (n > 0 && each > 0 ? Math.floor(Math.min(n, 3 * Math.sqrt(n)) * each) : 0)
+export function roundingAllowance(printed: readonly number[], each: number): number {
+  if (!each) return 0
+  const times = new Map<number, number>()
+  for (const n of printed) times.set(Math.abs(n), (times.get(Math.abs(n)) ?? 0) + 1)
+  return Math.floor(Math.min(printed.length, 3 * Math.sqrt([...times.values()].reduce((s, n) => s + n * n, 0))) * each)
+}
 /** Where on the paper, in words. */
 export const placeOf = (s: { page?: number; section?: string }) => (s.page ? `page ${s.page}` : `at "${s.section ?? ''}"`)
 /** What makes two files the same file. */
