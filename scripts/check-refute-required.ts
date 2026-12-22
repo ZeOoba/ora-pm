@@ -71,6 +71,10 @@ export const FINANCIAL_SOURCE_PATHS: ReadonlySet<string> = new Set([
   'server/lib/lease-approve.ts',
   // Phase 7: refuses lease edits that billing would ignore or that move the term outside the schedule.
   'server/lib/lease-edit-guard.ts',
+  // Lease extension: decides which rent and recurring rows are retired and added.
+  'server/lib/lease-extension.ts',
+  // Months due but not billed, and the day billing's retry window closes (lease-extension.ts relies on it).
+  'server/lib/billing-gaps.ts',
   // Lease abstraction v2 (Phase 3): the money/date fields and cross-checks a human approves into the
   // rent schedule, plus the billing-engine dry run that gates approval.
   'server/lib/lease-abstract.ts',
@@ -137,6 +141,7 @@ export const FINANCIAL_SOURCE_PATHS: ReadonlySet<string> = new Set([
   'server/lib/bank-import.ts',
   'server/lib/bank-match.ts',
   'server/lib/work-orders.ts',
+  'server/lib/void-dates.ts',
   'server/lib/gl-statements.ts',
   'server/lib/gl-statements-export.ts',
   'server/lib/deposits.ts',
@@ -144,11 +149,13 @@ export const FINANCIAL_SOURCE_PATHS: ReadonlySet<string> = new Set([
   'server/lib/tax-1099.ts',
   'server/lib/close.ts',
   'server/lib/compare.ts',
+  'server/lib/compare-findings.ts',
   'server/lib/rebuild.ts',
   'server/lib/rebuild/facts.ts',
   'server/lib/rebuild/ledger.ts',
   'server/lib/rebuild/engine.ts',
   'server/lib/rebuild/coverage.ts',
+  'server/lib/rebuild/gaps.ts',
   'server/lib/rebuild/books.ts',
   'server/lib/rebuild/detectors.ts',
   'server/lib/rebuild/names.ts',

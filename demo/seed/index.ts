@@ -13,13 +13,12 @@ import { workOrders } from './work-orders'
 import { tenantPosting } from './tenant-posting'
 import { deposits } from './deposits'
 import { ownerFunds } from './owner-funds'
-import { loan } from './loan'
 import { recurring } from './recurring'
-import { lock } from './lock'
+import { monthEnds } from './month-ends'
 
 // Work orders charge a tenant and create bills, so they come after bills and before tenant activity is posted.
 export const SEED_MODULES: SeedModule[] = [
-  companies, leasing, vendors, opening, rent, bills, workOrders, tenantPosting, deposits, ownerFunds, loan, recurring, lock,
+  companies, leasing, vendors, opening, rent, bills, workOrders, tenantPosting, deposits, ownerFunds, recurring, monthEnds,
 ]
 
 type App = { request: (path: string, init: RequestInit, env: object) => Response | Promise<Response> }
@@ -48,10 +47,10 @@ export async function seed(app: App, env: { CRON_SECRET: string }, db: SupabaseC
   }
   let state = 20260101
   const ctx: SeedContext = {
-    db, today, companies: [], leases: [], vendors: {},
+    db, today, companies: [], leases: [], vendors: {}, files: [],
     at: async (date, work) => {
       const before = offset
-      offset = date === today ? 0 : RealDate.parse(`${date}T15:00:00Z`) - RealDate.now()
+      offset = date >= today ? 0 : RealDate.parse(`${date}T15:00:00Z`) - RealDate.now()
       try { return await work() } finally { offset = before }
     },
     bill: () => { throw new Error('the bills module has not run yet') },
@@ -68,6 +67,9 @@ export async function seed(app: App, env: { CRON_SECRET: string }, db: SupabaseC
     cron: (path) => send(path, { method: 'POST', headers: { Authorization: `Bearer ${env.CRON_SECRET}` } }),
   }
   globalThis.Date = SampleDate as DateConstructor
+  // Postgres sets timers from the clock, so a jump back in time asks for one months long; Node only warns about it.
+  const realTimeout = globalThis.setTimeout
+  globalThis.setTimeout = ((work: () => void, ms?: number, ...rest: unknown[]) => realTimeout(work, Math.min(ms ?? 0, 2 ** 31 - 1), ...(rest as []))) as typeof setTimeout
   try {
     for (const m of SEED_MODULES) {
       const t = RealDate.now()
@@ -76,6 +78,7 @@ export async function seed(app: App, env: { CRON_SECRET: string }, db: SupabaseC
     }
   } finally {
     globalThis.Date = RealDate
+    globalThis.setTimeout = realTimeout
   }
   return ctx
 }

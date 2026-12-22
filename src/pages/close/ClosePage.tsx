@@ -2,7 +2,7 @@
 // month closed. The database runs the checks and refuses a sign-off that is not ready (migration 0047);
 // this page shows them and links each open one to the page that fixes it.
 import { useState } from 'react'
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import { useMutation, useQuery } from '@tanstack/react-query'
 import { Link, useSearchParams } from 'react-router'
 import { toast } from 'sonner'
 import { api } from '../../lib/api'
@@ -16,7 +16,7 @@ import { Card } from '../../components/ui/Card'
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '../../components/ui/table'
 import { CompanyClose } from './CompanyClose'
 import { RecurringEntries } from './RecurringEntries'
-import { CHECK_LABEL, CHECK_TONE, STATUS_LABEL, STATUS_TONE, TARGET_DAYS, closedText, fixLink, lastMonth, monthLabel, openChecks, type CloseCheck, type CloseRow, type HistoryItem } from './close-helpers'
+import { CHECK_LABEL, CHECK_TONE, STATUS_LABEL, STATUS_TONE, TARGET_DAYS, closedText, fixLink, lastMonth, monthLabel, openChecks, waitsFor, type CloseCheck, type CloseRow, type HistoryItem } from './close-helpers'
 
 const VIEWS = [['companies', 'Companies'], ['recurring', 'Recurring entries'], ['history', 'Closing times']] as const
 
@@ -47,7 +47,7 @@ export function ClosePage() {
           ))}
         </nav>
       </div>
-      {company ? <CompanyClose key={`${company}-${month}`} entityId={company} month={month} onBack={() => go({ company: null })} />
+      {company ? <CompanyClose key={`${company}-${month}`} entityId={company} month={month} onBack={() => go({ company: null })} onOpen={(id) => go({ company: id })} />
         : view === 'recurring' ? <RecurringEntries key={month} month={month} />
           : view === 'history' ? <ClosingTimes month={month} />
             : <Companies month={month} onOpen={(id) => go({ company: id })} />}
@@ -55,19 +55,20 @@ export function ClosePage() {
   )
 }
 
-type Board = { data: { month: string; can_sign: boolean; companies: CloseRow[] } }
+type Board = { data: { month: string; can_sign: boolean; companies: CloseRow[]; unassigned: { id: string; name: string }[] } }
 
 function CheckCell({ check, row }: { check: CloseCheck; row: CloseRow }) {
   if (check.status === 'not_applicable') return <span className="text-muted-foreground" title={check.detail}><span aria-hidden>–</span><span className="sr-only">{CHECK_LABEL.not_applicable}</span></span>
-  const badge = <Badge tone={CHECK_TONE[check.status]}>{CHECK_LABEL[check.status]}</Badge>
+  const waiting = row.status === 'closed' ? null : waitsFor(check, row.checks)
+  const badge = waiting ? <Badge tone="neutral">Wait</Badge> : <Badge tone={CHECK_TONE[check.status]}>{CHECK_LABEL[check.status]}</Badge>
+  const about = waiting ? `Finish "${waiting.label}" first; this may clear by itself. ${check.detail}` : check.detail
   if (row.status === 'closed' || (check.status !== 'failed' && check.status !== 'needs_reason')) return <span title={check.detail}>{badge}</span>
   // A review can be a missing item or just need a reason, so it opens the company, where both are offered.
   const to = check.status === 'failed' ? fixLink(check, row.entity.id, row.month).to : `/books/close?month=${row.month.slice(0, 7)}&company=${row.entity.id}`
-  return <Link to={to} title={check.detail} aria-label={`${row.entity.name}, ${check.label}: ${check.detail}`} className="underline-offset-2 hover:underline">{badge}</Link>
+  return <Link to={to} title={about} aria-label={`${row.entity.name}, ${check.label}: ${about}`} className="underline-offset-2 hover:underline">{badge}</Link>
 }
 
 function Companies({ month, onOpen }: { month: string; onOpen: (id: string) => void }) {
-  const qc = useQueryClient()
   const board = useQuery({ queryKey: ['close', 'board', month], queryFn: () => api.get<Board>(`/close?month=${month}`) })
   const [adopting, setAdopting] = useState(false)
   const rows = board.data?.data.companies ?? []
@@ -76,9 +77,10 @@ function Companies({ month, onOpen }: { month: string; onOpen: (id: string) => v
   const done = active.filter((r) => r.status === 'closed').length
   const onTime = active.filter((r) => r.status === 'closed' && (r.days_to_close ?? 99) <= TARGET_DAYS).length
   const loose = active.filter((r) => !r.adopted_from)
+  const unassigned = board.data?.data.unassigned ?? []
   const adopt = useMutation({
     mutationFn: () => api.post<{ data: { changed: number } }>('/close/adopt', { entity_ids: loose.map((r) => r.entity.id), month }),
-    onSuccess: (r) => { toast.success(`${r.data.changed} companies now lock only through a close`); setAdopting(false); void qc.invalidateQueries({ queryKey: ['close'] }) },
+    onSuccess: (r) => { toast.success(`${r.data.changed} companies now lock only through a close`); setAdopting(false) },
     onError: (e: Error) => { setAdopting(false); toast.error(e.message) },
   })
 
@@ -87,8 +89,15 @@ function Companies({ month, onOpen }: { month: string; onOpen: (id: string) => v
       <div className="space-y-4">
         <p className="text-sm text-foreground">
           <strong>{done} of {active.length}</strong> companies closed for {monthLabel(month)}, {onTime} by day {TARGET_DAYS}.
+          {board.isFetching && <span role="status" className="text-muted-foreground"> Checking again…</span>}
           {rows.length > active.length && ` ${rows.length - active.length} have no books for this month.`}
         </p>
+        {unassigned.length > 0 && (
+          <Card className="flex flex-wrap items-center justify-between gap-3 p-4">
+            <p className="min-w-0 break-words text-sm text-foreground">{unassigned.map((p) => p.name).join(', ')} {unassigned.length === 1 ? 'has' : 'have'} tenant activity this month but {unassigned.length === 1 ? 'belongs' : 'belong'} to no company, so no check here can see it.</p>
+            <Link to="/books/ar-posting" className="text-sm font-medium text-navy underline underline-offset-2">Assign in AR posting</Link>
+          </Card>
+        )}
         {board.data?.data.can_sign && loose.length > 0 && (
           <Card className="flex flex-wrap items-center justify-between gap-3 p-4">
             <p className="text-sm text-foreground">{loose.length} {loose.length === 1 ? 'company' : 'companies'} can still be locked without these checks.</p>
@@ -130,7 +139,7 @@ function Companies({ month, onOpen }: { month: string; onOpen: (id: string) => v
                 {closedText(r) && <p className="text-sm text-muted-foreground">{closedText(r)} after month end</p>}
                 {r.status !== 'closed' && openChecks(r).map((k) => (
                   <div key={k.key} className="flex items-start justify-between gap-3 text-sm">
-                    <span className="min-w-0 break-words text-foreground">{k.label}: <span className="text-muted-foreground">{k.detail}</span></span>
+                    <span className="min-w-0 break-words text-foreground">{k.label}: <span className="text-muted-foreground">{waitsFor(k, r.checks) ? `wait for "${waitsFor(k, r.checks)?.label}" first.` : k.detail}</span></span>
                     <CheckCell check={k} row={r} />
                   </div>
                 ))}

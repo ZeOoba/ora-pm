@@ -68,7 +68,7 @@ export function OwnerFundsPage() {
         <TabsContent value="ownership"><OwnershipTab entities={list} initialEntity={link.entityId} /></TabsContent>
       </Tabs>
       {recording && <RecordTransfer entities={list} onClose={() => setRecording(false)} onDone={done} />}
-      {voiding && <VoidDialog path={`/owner-funds/transfers/${voiding.id}/void`} title={`Void: ${transferLabel(voiding).toLowerCase()}`} from={voiding.transfer_date} onClose={() => setVoiding(null)} onDone={done} />}
+      {voiding && <VoidDialog path={`/owner-funds/transfers/${voiding.id}/void`} title={`Void: ${transferLabel(voiding).toLowerCase()}`} onClose={() => setVoiding(null)} onDone={done} />}
     </div>
   )
 }

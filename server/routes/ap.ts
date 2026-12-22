@@ -6,6 +6,7 @@ import { getDb } from '../db/client'
 import { dbError } from '../lib/api-error'
 import { apConstraintMessage, BillApproveSchema, BillSaveSchema, buildAging, PayableAccountSchema, PaymentSchema, VoidSchema, type AgingRaw } from '../lib/ap'
 import { glRuleMessage, isRealIsoDate, isUuid, ledgerToday } from '../lib/gl'
+import { voidDates } from '../lib/void-dates'
 
 type Env = { SUPABASE_URL: string; SUPABASE_SERVICE_ROLE_KEY: string }
 type Ctx = Context<{ Bindings: Env }>
@@ -106,6 +107,32 @@ async function voidDocument(c: Ctx, fn: 'ap_void_bill' | 'ap_void_payment', key:
 apRouter.post('/bills/:id/void', (c) => voidDocument(c, 'ap_void_bill', 'p_bill_id', 'Failed to void the bill'))
 apRouter.post('/payments/:id/void', (c) => voidDocument(c, 'ap_void_payment', 'p_payment_id', 'Failed to void the payment'))
 
+/** The dates a void may take: from the posting date, or from the void of the bill's last payment. */
+apRouter.get('/bills/:id/void-dates', async (c) => {
+  const id = c.req.param('id')
+  if (!isUuid(id)) return c.json({ error: 'id must be a uuid' }, 422)
+  const db = getDb(c.env)
+  const [bill, paid] = await Promise.all([
+    db.from('bills').select('entity_id, bill_date, posting_date').eq('id', id).maybeSingle(),
+    db.from('bill_payment_applications').select('payment_id').eq('bill_id', id).limit(500),
+  ])
+  if (bill.error ?? paid.error) return dbError(c, (bill.error ?? paid.error)!, 'Failed to load the bill')
+  if (!bill.data) return c.json({ error: 'Bill not found' }, 404)
+  const last = await db.from('bill_payments').select('void_date').in('id', (paid.data ?? []).map((p) => p.payment_id as string)).not('void_date', 'is', null).order('void_date', { ascending: false }).limit(1)
+  if (last.error) return dbError(c, last.error, 'Failed to load the payments')
+  const from = [bill.data.posting_date ?? bill.data.bill_date, last.data[0]?.void_date].filter(Boolean).sort().at(-1) as string
+  return voidDates(c, db, [bill.data.entity_id], from)
+})
+apRouter.get('/payments/:id/void-dates', async (c) => {
+  const id = c.req.param('id')
+  if (!isUuid(id)) return c.json({ error: 'id must be a uuid' }, 422)
+  const db = getDb(c.env)
+  const { data, error } = await db.from('bill_payments').select('entity_id, payer_entity_id, posting_date').eq('id', id).maybeSingle()
+  if (error) return dbError(c, error, 'Failed to load the payment')
+  if (!data) return c.json({ error: 'Payment not found' }, 404)
+  return voidDates(c, db, [data.entity_id, data.payer_entity_id], data.posting_date)
+})
+
 /** How this vendor's last bill at this company was coded, to prefill the next one. */
 apRouter.get('/last-coding', async (c) => {
   const entity = uuidQuery(c, 'entity_id')
@@ -119,6 +146,15 @@ apRouter.get('/last-coding', async (c) => {
   const lines = await db.from('bill_lines').select('account_id, memo, property_id, category, recoverable, tax_box').eq('bill_id', last.data.id).order('line_no').limit(200)
   if (lines.error) return dbError(c, lines.error, 'Failed to load the last bill')
   return c.json({ data: lines.data })
+})
+
+/** Work order costs that this bill may be for: linked, look-alike, or marked as different work (0050). */
+apRouter.get('/bills/:id/work-orders', async (c) => {
+  const id = c.req.param('id')
+  if (!isUuid(id)) return c.json({ error: 'id must be a uuid' }, 422)
+  const { data, error } = await getDb(c.env).rpc('wo_bill_match_list', { p_work_order_id: null, p_bill_id: id })
+  if (error) return dbError(c, error, 'Failed to load work orders')
+  return c.json({ data })
 })
 
 // ── Payments ───────────────────────────────────────────────────────────────────────────────────

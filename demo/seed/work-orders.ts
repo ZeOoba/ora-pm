@@ -17,10 +17,11 @@ async function change(ctx: SeedContext, date: string, id: string, patch: Record<
     await ctx.api('POST', `/api/work-orders/${id}/${action}`, { version: data.work_order.version, ...patch })
   })
 }
-/** The vendor's cost on the work order, and the bill for it, paid three weeks later when that is still last month. */
-async function cost(ctx: SeedContext, date: string, id: string, c: Company, vendor: string, number: string, cents: number, text: string): Promise<void> {
-  await ctx.at(date, () => ctx.api('POST', `/api/work-orders/${id}/costs`, { request_id: crypto.randomUUID(), vendor_id: ctx.vendors[vendor], cost_date: date, amount: dollars(cents), invoice_number: number, description: text }))
-  const bill = await ctx.bill(c, { vendor, number, date, due: addDays(date, 30), cents, account: '5200', text, category: 'maintenance', box: 'nec' })
+/** The vendor's cost on the work order, and the bill for it (linked; not shared when one tenant pays for the work), paid three weeks later when that is still last month. */
+async function cost(ctx: SeedContext, date: string, id: string, c: Company, vendor: string, number: string, cents: number, text: string, recoverable = true): Promise<void> {
+  const { data } = await ctx.at(date, () => ctx.api<{ data: { id: string } }>('POST', `/api/work-orders/${id}/costs`, { request_id: crypto.randomUUID(), vendor_id: ctx.vendors[vendor], cost_date: date, amount: dollars(cents), invoice_number: number, description: text }))
+  const bill = await ctx.bill(c, { vendor, number, date, due: addDays(date, 30), cents, account: '5200', text, category: 'maintenance', box: 'nec', recoverable })
+  await ctx.at(date, () => ctx.api('POST', `/api/work-orders/${id}/costs/${data.id}/bill`, { bill_id: bill }))
   const paidOn = addDays(date, 21)
   if (paidOn <= dateIn(ctx.months[11], 31)) await ctx.payBill(c, vendor, paidOn, bill, cents)
 }
@@ -50,7 +51,7 @@ export const workOrders: SeedModule = {
     const door = await open(ctx, m(10, 13), maple, lease('widgets'), { title: 'Dock door hit by a forklift', description: 'Bottom panel bent; the door sticks half way.', category: 'doors_docks', urgency: 'routine' })
     await change(ctx, m(10, 14), door, { status: 'assigned', assignee: 'Site handyman (sample)', estimate: '700.00' })
     await change(ctx, m(10, 21), door, { status: 'done', payer: 'tenant', payer_reason: 'Damage by the tenant', note: 'Panel replaced.' })
-    await cost(ctx, m(10, 22), door, maple, 'Placeholder Plumbing', 'PP-5402', 640_00, 'Replace dock door panel, suite A')
+    await cost(ctx, m(10, 22), door, maple, 'Placeholder Plumbing', 'PP-5402', 640_00, 'Replace dock door panel, suite A', false)
     await ctx.at(m(11, 3), () => ctx.api('POST', `/api/work-orders/${door}/charge`, { attempt: 1, lease_id: lease('widgets').id, amount: '640.00', due_date: m(11, 18), description: 'Dock door repair' }))
 
     // Past its promised date.

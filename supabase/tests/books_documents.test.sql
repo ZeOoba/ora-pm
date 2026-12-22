@@ -66,6 +66,23 @@ INSERT INTO gl_account_roles VALUES ('d0000000-0000-0000-0000-000000000001', 'ac
 SELECT pg_temp.must_fail('D6 a used role account is fixed',
   $q$DELETE FROM gl_account_roles WHERE entity_id = 'd0000000-0000-0000-0000-000000000001'$q$, '%can no longer change%');
 
+-- D6: the role's account keeps the type it was chosen for, even before anything posts to it, and an account
+-- whose balance one page keeps has no second keeper (their month-end checks could then never both agree).
+INSERT INTO gl_accounts (id, entity_id, qb_name, account_type) VALUES ('d1000000-0000-0000-0000-000000000004', 'd0000000-0000-0000-0000-000000000001', 'Due to', 'liability'),
+  ('d1000000-0000-0000-0000-000000000005', 'd0000000-0000-0000-0000-000000000001', 'Prepaid rent', 'liability'), ('d1000000-0000-0000-0000-000000000006', 'd0000000-0000-0000-0000-000000000001', 'Members', 'equity');
+INSERT INTO gl_account_roles VALUES ('d0000000-0000-0000-0000-000000000001', 'due_to_affiliates', 'd1000000-0000-0000-0000-000000000004', 'x');
+INSERT INTO gl_ar_accounts (entity_id, role, account_id, updated_by) VALUES ('d0000000-0000-0000-0000-000000000001', 'prepaid_rent', 'd1000000-0000-0000-0000-000000000005', 'x');
+SELECT pg_temp.must_fail('D6 a role account changes type', $q$UPDATE gl_accounts SET account_type = 'income' WHERE id = 'd1000000-0000-0000-0000-000000000004'$q$, '%chosen as the due to affiliates account%');
+SELECT pg_temp.must_fail('D6 a tenant role account changes type', $q$UPDATE gl_accounts SET account_type = 'income' WHERE id = 'd1000000-0000-0000-0000-000000000005'$q$, '%chosen as the prepaid rent account%');
+SELECT pg_temp.must_fail('D6 due to on the payables account',
+  $q$UPDATE gl_account_roles SET account_id = 'd1000000-0000-0000-0000-000000000002' WHERE entity_id = 'd0000000-0000-0000-0000-000000000001' AND role = 'due_to_affiliates'$q$, '%already the accounts payable account%');
+SELECT pg_temp.must_fail('D6 due to on the prepaid rent account',
+  $q$UPDATE gl_account_roles SET account_id = 'd1000000-0000-0000-0000-000000000005' WHERE entity_id = 'd0000000-0000-0000-0000-000000000001' AND role = 'due_to_affiliates'$q$, '%already the prepaid rent account%');
+SELECT pg_temp.must_fail('D6 prepaid rent on the due to account',
+  $q$UPDATE gl_ar_accounts SET account_id = 'd1000000-0000-0000-0000-000000000004' WHERE entity_id = 'd0000000-0000-0000-0000-000000000001' AND role = 'prepaid_rent'$q$, '%already the due to affiliates account%');
+-- One equity account may serve contributions and distributions, as in a small QuickBooks file.
+INSERT INTO gl_account_roles VALUES ('d0000000-0000-0000-0000-000000000001', 'member_contributions', 'd1000000-0000-0000-0000-000000000006', 'x'), ('d0000000-0000-0000-0000-000000000001', 'member_distributions', 'd1000000-0000-0000-0000-000000000006', 'x');
+
 SELECT gl_void_document('test_doc', 'd2000000-0000-0000-0000-000000000001', 'post', 'void', '2026-03-01', 'voided', 'tester');
 SELECT pg_temp.must_fail('a document is voided once',
   $q$SELECT gl_void_document('test_doc', 'd2000000-0000-0000-0000-000000000001', 'post', 'void#2', '2026-03-02', 'v', 'tester')$q$, '%');

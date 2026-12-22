@@ -13,7 +13,7 @@ import { DateInput, TextInput } from '../../components/form/inputs'
 import { ReasonButton } from './ReasonDialog'
 import { centsText, dollars, errorText, typedCents } from './banking-helpers'
 
-type Item = { kind: string; ref_id: string; item_date: string; description: string; amount_cents: number }
+type Item = { kind: string; ref_id: string; item_date: string; description: string; amount_cents: number; payee?: string | null }
 type Summary = {
   previous_date: string; opening_balance_cents: number; money_in_cents: number; money_out_cents: number; computed_closing_cents: number; unmatched_count: number; book_balance_cents: number
   outstanding_checks_cents: number; deposits_in_transit_cents: number; recorded_later_cents: number; starting_difference_cents: number
@@ -111,7 +111,7 @@ export function ReconcilePanel({ accountId, date, onDate, onChanged }: { account
                 <li key={i.ref_id}>
                   <label className="flex items-center gap-3 py-2 text-sm">
                     {selectable && <input type="checkbox" className="size-4 shrink-0 accent-navy" checked={picked.has(i.ref_id)} onChange={() => { const n = new Set(picked); if (!n.delete(i.ref_id)) n.add(i.ref_id); setPicked(n) }} />}
-                    <span className="min-w-0 flex-1 break-words text-foreground">{i.description} <span className="text-muted-foreground">{formatDate(i.item_date)}</span></span><span className="font-mono text-foreground">{dollars(i.amount_cents)}</span>
+                    <span className="min-w-0 flex-1 break-words text-foreground">{i.payee && !i.description.includes(i.payee) ? `${i.payee}, ` : ''}{i.description} <span className="text-muted-foreground">{formatDate(i.item_date)}</span></span><span className="font-mono text-foreground">{dollars(i.amount_cents)}</span>
                   </label>
                 </li>
               ))}

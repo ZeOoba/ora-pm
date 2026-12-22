@@ -1,7 +1,7 @@
 // Recurring month-end entries (depreciation, prepaid insurance): what is due, posting it after a look,
 // and setting up or stopping one. The database posts each at most once a month and never past its total.
 import { useState } from 'react'
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import { useMutation, useQuery } from '@tanstack/react-query'
 import { toast } from 'sonner'
 import { api } from '../../lib/api'
 import { ConfirmDialog } from '../../components/ConfirmDialog'
@@ -9,6 +9,7 @@ import { QueryState } from '../../components/QueryState'
 import { Badge } from '../../components/ui/Badge'
 import { Button } from '../../components/ui/Button'
 import { Card } from '../../components/ui/Card'
+import { useVoidDate } from '../../lib/void-dates'
 import type { GlAccount, GlEntity } from '../books/ChartOfAccounts'
 import { dollars, monthLabel, type RecurringDue, type RecurringRun } from './close-helpers'
 
@@ -17,14 +18,14 @@ type Entry = { id: string; template_id: string; amount_cents: number; void_date:
 const input = 'w-full rounded-md border border-border bg-card px-3 py-2 text-sm'
 
 export function RecurringEntries({ month }: { month: string }) {
-  const qc = useQueryClient()
   const list = useQuery({ queryKey: ['close', 'recurring', month], queryFn: () => api.get<{ data: { due: RecurringDue[]; templates: Template[]; entries: Entry[] } }>(`/close/recurring?month=${month}`) })
   const entities = useQuery({ queryKey: ['gl', 'entities'], queryFn: () => api.get<{ data: GlEntity[] }>('/gl/entities') })
   const [run, setRun] = useState<RecurringRun | null>(null)
   const [ending, setEnding] = useState<{ kind: 'stop' | 'void'; id: string; name: string } | null>(null)
   const [why, setWhy] = useState('')
   const [adding, setAdding] = useState(false)
-  const refresh = () => { setRun(null); void qc.invalidateQueries({ queryKey: ['close'] }) }
+  const refresh = () => setRun(null) // the shared query client loads the list again (lib/query-client.ts)
+  const when = useVoidDate(ending?.kind === 'void' ? `/close/recurring/entries/${ending.id}/void` : null)
   const onError = (e: Error) => { toast.error(e.message); refresh() }
   const preview = useMutation({ mutationFn: () => api.post<{ data: RecurringRun }>('/close/recurring/run', { month }), onSuccess: (r) => setRun(r.data), onError })
   const post = useMutation({
@@ -96,7 +97,7 @@ export function RecurringEntries({ month }: { month: string }) {
         title={ending?.kind === 'stop' ? `Stop ${ending.name}?` : `Void ${ending?.name ?? ''} for ${monthLabel(month)}?`}
         description={(
           <span className="block space-y-2">
-            <span className="block">{ending?.kind === 'stop' ? 'It will not post again. Entries already posted stay.' : 'If the month is locked, the reversal is dated in the next open month. It will be due again unless you stop it.'}</span>
+            <span className="block">{ending?.kind === 'stop' ? 'It will not post again. Entries already posted stay.' : `${when.error?.message ?? when.text ?? ''} It will be due again unless you stop it.`}</span>
             <label className="block text-foreground" htmlFor="recurring-why">Reason</label>
             <input id="recurring-why" value={why} onChange={(e) => setWhy(e.target.value)} className={input} />
           </span>

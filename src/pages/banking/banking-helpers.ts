@@ -7,7 +7,7 @@ export type BankLine = { id: string; posted_date: string; amount_cents: number; 
 export type Suggestion = { transaction_ids: string[]; item_ids: string[]; kind: 'match' | 'deposit'; confidence: number; certain: boolean; reason: string; rivals: number }
 export type RuleSuggestion = { rule_id: string; name: string; memo?: string; lines?: { account_id: string; net_cents: number; memo: string | null }[]; problem?: string }
 export type WorkLine = BankLine & { suggestion: Suggestion | null; hint: string | null; rule: RuleSuggestion | null }
-export type WorkList = { lines: WorkLine[]; open_items: OpenItem[]; certain_count: number }
+export type WorkList = { lines: WorkLine[]; open_items: OpenItem[]; certain_count: number; /** Months (YYYY-MM) with any bank line, matched or not. */ months: string[] }
 export type LedgerAccount = { id: string; qb_name: string; number: string | null; account_type: string; is_active: boolean }
 export type RuleLine =
   | { method: 'fixed'; account_id: string; cents: number }
@@ -31,6 +31,11 @@ export function typedCents(text: string): number | null {
 export const errorText = (e: unknown) => {
   const body = (e as { body?: { error?: unknown } } | null)?.body
   return typeof body?.error === 'string' ? body.error : e instanceof Error ? e.message : 'Something went wrong'
+}
+/** The lines to settle one by one. Settling one of two equal lines makes the other certain; a line someone was already
+ *  shown (`seen`) stays in this list then, or it would seem to vanish. `together`: some certain match is only in the card above. */
+export function toSettle(lines: WorkLine[], seen: ReadonlySet<string>): { waiting: WorkLine[]; together: boolean } {
+  return { waiting: lines.filter((l) => !l.suggestion?.certain || seen.has(l.id)), together: lines.some((l) => l.suggestion?.certain && !seen.has(l.id)) }
 }
 export const itemLabel = (i: OpenItem) => (i.party ? `${i.party}${i.check_number ? `, check ${i.check_number}` : ''}` : i.description)
 export const accountLabel = (a: LedgerAccount) => `${a.number ? `${a.number} ` : ''}${a.qb_name}`

@@ -75,9 +75,31 @@ export function lastMonth(now: Date = new Date()): string {
   return m === 1 ? `${y - 1}-12` : `${y}-${String(m - 1).padStart(2, '0')}`
 }
 
+/** Open months before the company's first required close: history from the old books, oldest first. */
+export function historyMonths(row: Pick<CloseRow, 'checks' | 'adopted_from'>): string[] {
+  const items = row.checks.find((k) => k.key === 'previous_locked')?.items as { months?: string[] } | null | undefined
+  return (items?.months ?? []).filter((m) => row.adopted_from !== null && m < row.adopted_from).sort()
+}
+
+/** The next company ready to sign after this one, in board order, starting over at the top. */
+export function nextReady(rows: CloseRow[], current: string): CloseRow | null {
+  const at = rows.findIndex((r) => r.entity.id === current)
+  return [...rows.slice(at + 1), ...rows.slice(0, Math.max(at, 0))].find((r) => r.status === 'ready') ?? null
+}
+
 /** What still needs a person: failed checks first, then warnings without a reason. */
 export function openChecks(row: Pick<CloseRow, 'checks'>): CloseCheck[] {
   return [...row.checks.filter((k) => k.status === 'failed'), ...row.checks.filter((k) => k.status === 'needs_reason')]
+}
+
+/** Warnings that often clear by themselves once another check is finished: no reason is asked until then. */
+const WAITS_ON: Record<string, string[]> = { undeposited_funds: ['bank'], usual_accounts: ['bank', 'recurring_entries', 'tenant_activity'] }
+
+/** The failed check to finish before this warning means anything, or null. */
+export function waitsFor(check: Pick<CloseCheck, 'key' | 'status'>, checks: CloseCheck[]): CloseCheck | null {
+  if (check.status !== 'needs_reason') return null
+  const first = WAITS_ON[check.key] ?? []
+  return checks.find((k) => k.status === 'failed' && first.includes(k.key)) ?? null
 }
 
 /** "closed Nov 2, day 2" style summary; null while open. */

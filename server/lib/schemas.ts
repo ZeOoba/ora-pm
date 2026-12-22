@@ -214,6 +214,14 @@ export const CamCalculateSchema = z.object({
   total_leased_sf: positiveAmount.optional(),
 })
 
+// POST /cam/changed-since-billed/settle (0050). current_total: the total the person saw, as an exact string.
+export const CamSettleSchema = z.object({
+  reconciliation_ids: z.array(z.string().uuid()).min(1).max(500),
+  current_total: z.string().regex(/^-?\d{1,12}(\.\d{1,2})?$/, 'Must be an amount like 1250.00'),
+  reason: z.string().trim().min(1, 'Say how this was settled').max(500),
+  link: z.object({ kind: z.enum(['payment', 'charge']), id: z.string().uuid() }).strict().nullish(),
+}).strict()
+
 // POST /cam/:id/approve. reviewed_other_charge_ids: the 'other' and utility charges the page listed and
 // the person confirmed are not for this year's recoverable expenses. Must be exactly what the server finds now.
 export const CamApproveSchema = z.object({
@@ -340,6 +348,23 @@ export const LeaseAmendmentInsertSchema = z.object({
   description: z.string().min(1),
   document_path: z.string().nullish(),
   changes: z.record(z.string(), z.unknown()).default({}),
+}).strict()
+
+// Lease extension (POST /leases/:id/extension and /extension/preview). Date order, overlaps and coverage are
+// checked against the stored lease by server/lib/lease-extension.ts.
+export const LeaseExtensionSchema = z.object({
+  expected_end_date: isoDate,
+  new_end_date: isoDate,
+  rent_steps: z.array(z.object({
+    effective_start: isoDate,
+    base_rent_monthly: monthlyLeaseAmount(positiveAmount),
+  }).strict()).min(1, 'Enter the rent for the extension').max(60),
+  cam_estimate_monthly: monthlyLeaseAmount(nonNegativeAmount).nullish(),
+  cam_start: isoDate.nullish(),
+  option_notice_date: isoDate.nullish(),
+  option_notice_description: z.string().max(300).nullish(),
+  /** The review_id the preview returned; required to save. */
+  review_id: z.string().regex(/^[0-9a-f]{64}$/).nullish(),
 }).strict()
 
 // Lease notice insert (POST /leases/:id/notices) — lease_id comes from the

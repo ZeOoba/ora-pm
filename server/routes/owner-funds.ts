@@ -11,6 +11,7 @@ import {
   type CapitalLedgerRow, type CapitalRow, type Position,
 } from '../lib/owner-funds'
 import { fetchAllPages, POSTGREST_MAX_ROWS } from '../lib/postgrest-paging'
+import { voidDates } from '../lib/void-dates'
 
 type Env = { SUPABASE_URL: string; SUPABASE_SERVICE_ROLE_KEY: string }
 type Ctx = Context<{ Bindings: Env }>
@@ -171,6 +172,15 @@ ownerFundsRouter.post('/transfers', async (c) => {
   return c.json({ data: { id: data as string } }, 201)
 })
 
+ownerFundsRouter.get('/transfers/:id/void-dates', async (c) => {
+  const id = c.req.param('id')
+  if (!isUuid(id)) return c.json({ error: 'id must be a uuid' }, 422)
+  const db = getDb(c.env)
+  const { data, error } = await db.from('owner_transfers').select('from_entity_id, to_entity_id, transfer_date').eq('id', id).maybeSingle()
+  if (error) return dbError(c, error, 'Failed to load the transfer')
+  if (!data) return c.json({ error: 'Not found' }, 404)
+  return voidDates(c, db, [data.from_entity_id, data.to_entity_id], data.transfer_date)
+})
 ownerFundsRouter.post('/transfers/:id/void', async (c) => {
   const id = c.req.param('id')
   if (!isUuid(id)) return c.json({ error: 'id must be a uuid' }, 422)

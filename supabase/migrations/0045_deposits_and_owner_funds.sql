@@ -167,7 +167,7 @@ AS $$
     -- Billed, accrual: the tenant-activity lines on the deposits account.
     SELECT c.lease_id, e.entry_date, 'billed_' || p.kind, sum(l.credit_cents - l.debit_cents)::bigint, c.id, e.id
       FROM gl_ar_postings p JOIN charges c ON c.id = p.source_id JOIN gl_journal_entries e ON e.id = p.entry_id
-      JOIN gl_journal_lines l ON l.entry_id = e.id AND l.account_id = (SELECT id FROM acct)
+      JOIN gl_journal_lines l ON l.entry_id = e.id AND l.entity_id = p_entity_id AND l.account_id = (SELECT id FROM acct)
      WHERE p.entity_id = p_entity_id AND p.kind IN ('charge', 'charge_void', 'charge_void_pre')
        AND (p_lease_id IS NULL OR c.lease_id = p_lease_id)
      GROUP BY c.lease_id, e.entry_date, p.kind, c.id, e.id
@@ -175,7 +175,7 @@ AS $$
     -- Billed, cash: what each cash event moved into or out of the deposits account.
     SELECT x.lease_id, e.entry_date, 'billed_cash_' || x.kind, sum(l.credit_cents - l.debit_cents)::bigint, x.source_id, e.id
       FROM gl_ar_cash_events x JOIN gl_ar_cash_entries n ON n.event_id = x.id JOIN gl_journal_entries e ON e.id = n.entry_id
-      JOIN gl_journal_lines l ON l.entry_id = e.id AND l.account_id = (SELECT id FROM acct)
+      JOIN gl_journal_lines l ON l.entry_id = e.id AND l.entity_id = p_entity_id AND l.account_id = (SELECT id FROM acct)
      WHERE x.entity_id = p_entity_id AND (p_lease_id IS NULL OR x.lease_id = p_lease_id)
      GROUP BY x.lease_id, e.entry_date, x.kind, x.source_id, e.id
     UNION ALL
@@ -1765,7 +1765,9 @@ BEGIN
    WHERE d.entity_id = p_entity_id AND d.kind = 'applied_rent' AND d.voided_on IS NULL AND d.event_date <= p_month_end AND NOT gl_ar_held('payment', d.payment_id);
   -- Cash LLC: a deposit reaches the account when its payment posts, so an unposted payment on such a lease counts.
   SELECT v_n + count(*) INTO v_n FROM payments p JOIN gl_entities g ON g.id = p_entity_id AND g.accounting_basis = 'cash'
-   WHERE p.payment_date BETWEEN v_start AND p_month_end AND gl_lease_entity(p.lease_id) = p_entity_id AND gl_payment_counts(p.method, p.stripe_status)
+   WHERE p.payment_date BETWEEN v_start AND p_month_end
+     AND p.lease_id IN (SELECT l.id FROM leases l JOIN units u ON u.id = l.unit_id JOIN properties pr ON pr.id = u.property_id WHERE pr.gl_entity_id = p_entity_id)
+     AND gl_payment_counts(p.method, p.stripe_status)
      AND NOT gl_ar_held('payment', p.id) AND coalesce(p.idempotency_key, '') NOT LIKE 'deposit-apply:%'
      AND EXISTS (SELECT 1 FROM charges c WHERE c.lease_id = p.lease_id AND c.type = 'security_deposit' AND c.voided_at IS NULL);
   IF v_n > 0 THEN

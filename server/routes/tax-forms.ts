@@ -4,7 +4,7 @@ import { getDb } from '../db/client'
 import { dbError } from '../lib/api-error'
 import { glRuleMessage, isUuid } from '../lib/gl'
 import { fetchAllPages, POSTGREST_MAX_ROWS } from '../lib/postgrest-paging'
-import { build1099, csv1099, TaxBoxSetSchema, TaxYearSchema, type LateVoid, type Tax1099, type TaxEntity, type TaxPaymentRow, type TaxVendor } from '../lib/tax-1099'
+import { AffiliateBasisSchema, AffiliateChoiceSchema, build1099, DEFAULT_AFFILIATE_BASIS, csv1099, TaxBoxSetSchema, TaxYearSchema, type AffiliateBasis, type LateVoid, type Tax1099, type TaxEntity, type TaxPaymentRow, type TaxVendor } from '../lib/tax-1099'
 
 type Env = { SUPABASE_URL: string; SUPABASE_SERVICE_ROLE_KEY: string }
 type Ctx = Context<{ Bindings: Env }>
@@ -12,8 +12,16 @@ type PgErr = { message: string; code?: string }
 
 export const taxFormsRouter = new Hono<{ Bindings: Env }>()
 
+/** The year's saved choice (0050), unless the request names one to look at. */
+async function basisFor(c: Ctx, year: number, asked: AffiliateBasis | undefined): Promise<{ data: AffiliateBasis; error: null } | { data: null; error: PgErr }> {
+  if (asked) return { data: asked, error: null }
+  const { data, error } = await getDb(c.env).from('tax_1099_choices').select('affiliate_basis').eq('year', year).maybeSingle()
+  if (error) return { data: null, error }
+  return { data: (data?.affiliate_basis as AffiliateBasis | undefined) ?? DEFAULT_AFFILIATE_BASIS, error: null }
+}
+
 /** Always reads every company, so a vendor's total across companies is right even when one company is shown. */
-async function load(c: Ctx, year: number, entityId: string | undefined): Promise<{ data: Tax1099; error: null } | { data: null; error: PgErr }> {
+async function load(c: Ctx, year: number, entityId: string | undefined, affiliateBasis: AffiliateBasis): Promise<{ data: Tax1099; error: null } | { data: null; error: PgErr }> {
   const db = getDb(c.env)
   const payments = await db.rpc('ap_1099_payments', { p_year: year })
   if (payments.error) return { data: null, error: payments.error }
@@ -31,14 +39,17 @@ async function load(c: Ctx, year: number, entityId: string | undefined): Promise
     return q.order('id').limit(POSTGREST_MAX_ROWS)
   }, (e) => e.id)
   if (entities.error) return { data: null, error: entities.error }
-  return { data: build1099(year, payments.data as TaxPaymentRow[], vendors.data, entities.data, { entityId, lateVoids: lateVoids.data as LateVoid[] }), error: null }
+  return { data: build1099(year, payments.data as TaxPaymentRow[], vendors.data, entities.data, { entityId, affiliateBasis, lateVoids: lateVoids.data as LateVoid[] }), error: null }
 }
 
 async function report(c: Ctx, csv: boolean) {
   const year = TaxYearSchema.safeParse(c.req.query('year'))
   const entity = c.req.query('entity_id') || undefined
-  if (!year.success || (entity && !isUuid(entity))) return c.json({ error: 'Choose a year' }, 422)
-  const got = await load(c, year.data, entity)
+  const basis = AffiliateBasisSchema.optional().safeParse(c.req.query('affiliates') || undefined)
+  if (!year.success || !basis.success || (entity && !isUuid(entity))) return c.json({ error: 'Choose a year' }, 422)
+  const chosen = await basisFor(c, year.data, basis.data)
+  if (chosen.error) return dbError(c, chosen.error, 'Failed to load 1099 data')
+  const got = await load(c, year.data, entity, chosen.data)
   if (got.error) return dbError(c, got.error, 'Failed to load 1099 data')
   const t = got.data
   if (!csv) return c.json({ data: t })
@@ -52,10 +63,23 @@ taxFormsRouter.get('/1099/lines', async (c) => {
   const year = TaxYearSchema.safeParse(c.req.query('year'))
   const entity = c.req.query('entity_id') ?? ''
   const vendor = c.req.query('vendor_id') ?? ''
-  if (!year.success || !isUuid(entity) || !isUuid(vendor)) return c.json({ error: 'Choose a year, company and vendor' }, 422)
-  const { data, error } = await getDb(c.env).rpc('ap_1099_lines', { p_year: year.data, p_entity_id: entity, p_vendor_id: vendor })
+  const basis = AffiliateBasisSchema.optional().safeParse(c.req.query('affiliates') || undefined)
+  if (!year.success || !basis.success || !isUuid(entity) || !isUuid(vendor)) return c.json({ error: 'Choose a year, company and vendor' }, 422)
+  const chosen = await basisFor(c, year.data, basis.data)
+  if (chosen.error) return dbError(c, chosen.error, 'Failed to load bill lines')
+  const { data, error } = await getDb(c.env).rpc('ap_1099_lines_by', { p_year: year.data, p_entity_id: entity, p_vendor_id: vendor, p_by_payer: chosen.data === 'paid' })
   if (error) return dbError(c, error, 'Failed to load bill lines')
   return c.json({ data })
+})
+
+taxFormsRouter.put('/1099/affiliates', async (c) => {
+  const parsed = AffiliateChoiceSchema.safeParse(await c.req.json().catch(() => undefined))
+  if (!parsed.success) return c.json({ error: parsed.error.flatten().fieldErrors }, 422)
+  const by = c.get('adminEmail')
+  if (!by) return c.json({ error: 'This needs an identified admin' }, 403)
+  const { error } = await getDb(c.env).from('tax_1099_choices').upsert({ year: parsed.data.year, affiliate_basis: parsed.data.basis, set_by: by, set_at: new Date().toISOString() })
+  if (error) return dbError(c, error, 'Failed to save the choice')
+  return c.json({ data: { ok: true } })
 })
 
 taxFormsRouter.post('/1099/box', async (c) => {

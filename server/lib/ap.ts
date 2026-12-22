@@ -69,6 +69,8 @@ export const PaymentSchema = z.object({
   method: z.enum(PAYMENT_METHODS),
   reference: text(80).nullish(),
   account_id: uuid.nullish(),
+  /** The company whose bank account it left, when that is not the company that owes the bill (0050). */
+  payer_entity_id: uuid.nullish(),
   memo: text(500).nullish(),
   request_id: uuid.optional(),
   /** Bills less credits: what left the bank. Negative = the vendor sent money back. */
@@ -77,6 +79,8 @@ export const PaymentSchema = z.object({
 }).strict()
   .refine((p) => (p.amount === 0) === (p.method === 'credit'), { message: 'Choose how it was paid ("credit applied" only when no money moved)', path: ['method'] })
   .refine((p) => (p.amount === 0) === !p.account_id, { message: 'Choose the account it was paid from', path: ['account_id'] })
+  .refine((p) => !p.payer_entity_id || p.payer_entity_id !== p.entity_id, { message: 'Leave this out when the company paid its own bill', path: ['payer_entity_id'] })
+  .refine((p) => !p.payer_entity_id || p.amount > 0, { message: 'Record a refund or credit in the company that owes the bill', path: ['payer_entity_id'] })
   .refine((p) => p.method !== 'check' || !!p.reference, { message: 'Enter the check number', path: ['reference'] })
   .refine((p) => new Set(p.applications.map((a) => a.bill_id)).size === p.applications.length, { message: 'A bill is listed twice', path: ['applications'] })
 
@@ -117,6 +121,7 @@ const CONSTRAINT_WORDS: Record<string, string> = {
   bill_lines_property_pair: 'A line with a property needs an expense type, and shared costs need a property',
   bill_lines_account_fk: 'That account belongs to another company',
   bill_payments_account_fk: 'That account belongs to another company',
+  bill_payments_payer_fk: 'Choose an account of the company that paid',
   bill_payments_check_once: 'That check number is already recorded for this account',
   bill_payments_check_number: 'Enter the check number',
   bill_payments_request_id_key: 'This payment was already recorded',

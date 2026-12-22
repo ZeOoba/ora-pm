@@ -28,7 +28,7 @@
 --   P8. Every change that can move the month-end check waits for someone signing the close (gl_entities row).
 --
 -- ORDERING: requires 0042 (and gl_first_open_date from 0028). Re-runnable. Functions pin search_path.
--- 0043_bill_expenses_non_gl.sql makes bills visible to shared-cost recovery; it needs the app's tables.
+-- 0052_bill_expenses_non_gl.sql makes bills visible to shared-cost recovery; it needs the app's tables.
 
 -- Which 1099 box this vendor's bills usually belong in; copied to new bill lines, changeable per line.
 ALTER TABLE vendors ADD COLUMN IF NOT EXISTS default_tax_box TEXT;

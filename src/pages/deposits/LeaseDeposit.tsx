@@ -19,7 +19,7 @@ export function LeaseDeposit({ leaseId, onClose, onChanged }: { leaseId: string;
   const d = q.data?.data
   const events = new Map((d?.events ?? []).map((e) => [e.id, e]))
   if (voiding) {
-    return <VoidDialog path={`/deposits/events/${voiding.id}/void`} title={`Void: ${whatLabel(voiding.kind).toLowerCase()}`} from={voiding.event_date}
+    return <VoidDialog path={`/deposits/events/${voiding.id}/void`} title={`Void: ${whatLabel(voiding.kind).toLowerCase()}`}
       onClose={() => setVoiding(null)} onDone={() => { setVoiding(null); onChanged() }} />
   }
   return (

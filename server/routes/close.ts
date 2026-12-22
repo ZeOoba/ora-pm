@@ -7,10 +7,11 @@ import { getDb } from '../db/client'
 import { dbError } from '../lib/api-error'
 import { canLockPeriods, glRuleMessage, isUuid } from '../lib/gl'
 import { fetchAllPages, POSTGREST_MAX_ROWS } from '../lib/postgrest-paging'
+import { voidDates } from '../lib/void-dates'
 import {
   AcknowledgeSchema, AdoptSchema, ContraSchema, MonthSchema, NoteSchema, ReasonSchema, RecurringRunSchema, RecurringTemplateSchema, SettingsSchema, SignSchema,
   monthsBack, previousMonth, recurringPlanHash,
-  type CloseCheck, type ClosePackage, type CloseRow, type HistoryItem, type RecurringDue,
+  type CloseCheck, type ClosePackage, type CloseRow, type HistoryItem, type RecurringDue, type UnassignedProperty,
 } from '../lib/close'
 
 type Env = { SUPABASE_URL: string; SUPABASE_SERVICE_ROLE_KEY: string; GL_PERIOD_LOCK_EMAILS?: string }
@@ -35,6 +36,8 @@ function target(c: Ctx): Parsed<{ id: string; month: string }> {
   return { ok: true, data: { id, month: month.data } }
 }
 
+/** Companies per database call on the board, so no single statement runs long; the calls run side by side. */
+const BOARD_GROUP = 5
 const NO_ADMIN = 'This requires an identified admin'
 
 /** A rule the database states is the caller's to act on; a conflict (someone else got there first) is 409. */
@@ -51,9 +54,15 @@ function writeError(c: Ctx, err: { message: string; code?: string }, publicMsg: 
 closeRouter.get('/', async (c) => {
   const month = MonthSchema.safeParse(c.req.query('month') ?? previousMonth())
   if (!month.success) return c.json({ error: 'month must be YYYY-MM' }, 422)
-  const { data, error } = await getDb(c.env).rpc('gl_close_board', { p_month: month.data })
+  const db = getDb(c.env)
+  const entities = await db.from('gl_entities').select('id').order('name').order('id').limit(POSTGREST_MAX_ROWS)
+  if (entities.error) return dbError(c, entities.error, 'Failed to load the close')
+  const ids = entities.data.map((e) => e.id as string)
+  const groups = Array.from({ length: Math.ceil(ids.length / BOARD_GROUP) }, (_, i) => ids.slice(i * BOARD_GROUP, (i + 1) * BOARD_GROUP))
+  const [unassigned, ...boards] = await Promise.all([db.rpc('gl_close_unassigned', { p_month: month.data }), ...groups.map((g) => db.rpc('gl_close_board', { p_month: month.data, p_entity_ids: g }))])
+  const error = unassigned.error ?? boards.find((b) => b.error)?.error
   if (error) return writeError(c, error, 'Failed to load the close')
-  return c.json({ data: { month: month.data, can_sign: canLockPeriods(c.get('adminEmail'), c.env.GL_PERIOD_LOCK_EMAILS), companies: data as CloseRow[] } })
+  return c.json({ data: { month: month.data, can_sign: canLockPeriods(c.get('adminEmail'), c.env.GL_PERIOD_LOCK_EMAILS), companies: boards.flatMap((b) => b.data as CloseRow[]), unassigned: unassigned.data as UnassignedProperty[] } })
 })
 
 /** Days to close per company and month: /api/close/history?through=2026-11&months=12. */
@@ -147,6 +156,15 @@ closeRouter.post('/recurring/run', async (c) => {
   return c.json({ data: { ...result, applied: true, posted: data as number } }, 201)
 })
 
+closeRouter.get('/recurring/entries/:id/void-dates', async (c) => {
+  const id = c.req.param('id')
+  if (!isUuid(id)) return c.json({ error: 'id must be a uuid' }, 422)
+  const db = getDb(c.env)
+  const { data, error } = await db.from('gl_recurring_entries').select('entity_id, entry_date').eq('id', id).maybeSingle()
+  if (error) return dbError(c, error, 'Failed to load the recurring entry')
+  if (!data) return c.json({ error: 'Not found' }, 404)
+  return voidDates(c, db, [data.entity_id], data.entry_date)
+})
 closeRouter.post('/recurring/entries/:id/void', async (c) => {
   const id = c.req.param('id')
   const by = c.get('adminEmail')

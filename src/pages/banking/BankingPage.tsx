@@ -73,7 +73,7 @@ export function BankingPage() {
                   </TabsList>
                   <TabsContent value="match" className="space-y-4">
                     <ImportStatement accountId={account.id} onImported={refresh} />
-                    <MatchList accountId={account.id} accounts={usable.filter((a) => a.id !== account.account_id)} onChanged={refresh} />
+                    <MatchList accountId={account.id} month={month} accounts={usable.filter((a) => a.id !== account.account_id)} onChanged={refresh} />
                   </TabsContent>
                   <TabsContent value="reconcile"><ReconcilePanel accountId={account.id} date={date} onDate={setDate} onChanged={refresh} /></TabsContent>
                   <TabsContent value="lines"><LinesPanel accountId={account.id} month={month} onMonth={setMonth} onChanged={refresh} /></TabsContent>

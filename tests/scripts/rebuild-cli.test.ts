@@ -4,7 +4,7 @@ import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, 
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { main as run } from '../../scripts/rebuild/run'
-import { main as score, readTrialBalance, scoreFindings, scoreTrialBalances } from '../../scripts/rebuild/score'
+import { main as score, readTrialBalance, scoreExplained, scoreFindings, scoreTrialBalances } from '../../scripts/rebuild/score'
 import { requireOutsideRepository } from '../../scripts/rebuild/private-paths'
 
 const ROOT = resolve(__dirname, '../..')
@@ -48,6 +48,11 @@ describe('from papers to a score', () => {
     const tb = score(['tb', '--rebuilt', join(s, 'rebuilt/trial-balances'), '--hidden', join(s, 'answers')])
     expect(tb[0]).toMatch(/^company-months tied to the cent: (\d+) of \1 \(100\.0%\)$/)
 
+    const withGaps = score(['tb', '--rebuilt', join(s, 'rebuilt/trial-balances'), '--hidden', join(s, 'answers'), '--gaps', join(s, 'rebuilt/gaps.json')]).join('\n')
+    expect(withGaps).toMatch(/not tied and not explained: 0 of 0/)
+    expect(() => score(['tb', '--rebuilt', join(s, 'answers'), '--hidden', join(s, 'answers')])).toThrow(/folder of their own/)
+    expect(() => score(['tb', '--rebuilt', join(s, 'rebuilt/trial-balances'), '--hidden', s])).toThrow(/folder of their own/)
+
     await run(['detect', '--data', join(s, 'data'), '--books', join(s, 'books'), '--out', join(s, 'found')])
     const found = score(['findings', '--found', join(s, 'found/findings.json'), '--hidden', join(s, 'answers')]).join('\n')
     expect(Number(/errors found: \d+ of \d+ \(([\d.]+)%/.exec(found)![1])).toBeGreaterThan(90)
@@ -76,6 +81,11 @@ describe('from papers to a score', () => {
     cpSync(b, join(s, 'data/facts/broken.json')); writeFileSync(join(s, 'data/facts/broken.json'), '{')
     expect((await run(['rebuild', '--data', join(s, 'data'), '--out', join(s, 'out')]))[0]).toMatch(/3 refused/)
     const refused = readFileSync(join(s, 'out/papers-refused.json'), 'utf8')
+    // The month each refused file belongs to is not called complete.
+    const p = JSON.parse(readFileSync(a, 'utf8')) as { company: string; period_start: string }
+    const cov = JSON.parse(readFileSync(join(s, 'out/coverage.json'), 'utf8')) as { company: string; month: string; state: string }[]
+    expect(cov.find((m) => m.company === p.company && m.month === p.period_start.slice(0, 7))!.state).toBe('incomplete')
+    expect(readFileSync(join(s, 'out/coverage.md'), 'utf8')).toContain('## What to find or decide')
     for (const why of ['hash does not match', 'points outside the papers folder', 'not valid JSON']) expect(refused).toContain(why)
   }, 60_000)
 })
@@ -93,6 +103,37 @@ describe('scorer', () => {
     expect(readTrialBalance('Account,Debit,Credit\n4010 · Rent,,5.00\nBank,5.00,\nTOTAL,5.00,5.00').get('rent')).toBe(-500)
     expect(() => readTrialBalance('Account,Debit,Credit\nBank,5.00,')).toThrow(/does not balance/)
   })
+  it('keeps tied, explained and unexplained apart, and believes no wrong amount', () => {
+    const m = (o: Record<string, number>) => new Map(Object.entries(o))
+    const hidden = new Map([['a/2024-01', m({ bank: 90, repairs: 10, re: -100 })]])
+    const books = new Map([['a/2024-01', m({ bank: 100, re: -100 })]])
+    const say = (corrections: [string, number | null, string[]][], unplaced: number[] = []) => {
+      const s = scoreExplained(books, hidden, [{ company: 'a', month: '2024-01', corrections: corrections.map(([account, amount_cents, gaps]) => ({ account, amount_cents, gaps })), unplaced: unplaced.map((amount_cents) => ({ amount_cents, gap: 'g' })) }])
+      return s.toTheCent ? 'cent' : s.named ? 'named' : s.unexplained ? 'no' : 'tied'
+    }
+    expect(say([['Bank', -10, ['g']], ['Repairs', 10, ['g']]])).toBe('cent')
+    expect(say([['Bank', -10, ['g']], ['Repairs', null, ['g']]])).toBe('named')
+    expect(say([['Bank', -10, ['g']]], [10])).toBe('named') // the amount is cited, its account is not known
+    expect(say([['Bank', -10, ['g']]])).toBe('no')
+    expect(say([['Bank', -9, ['g']], ['Repairs', 10, ['g']]])).toBe('no') // a wrong amount
+    expect(say([['Bank', -10, []], ['Repairs', 10, ['g']]])).toBe('no') // an amount with no paper
+    expect(scoreExplained(hidden, hidden, []).tied).toBe(1)
+  })
+  it('never rounds up to 100%, names no company only the answers have, and refuses a month it would skip', () => {
+    const at = join(dir, 'leak')
+    const tb = (n: number) => `Account,Debit,Credit\nBank,${n}.00,\nRent,,${n}.00\n`
+    const put = (d: string, c: string, f: string, text: string) => { mkdirSync(join(at, d, c), { recursive: true }); writeFileSync(join(at, d, c, f), text) }
+    for (let y = 1000; y < 3001; y++) { put('r', 'a', `${y}-01.csv`, tb(1)); put('h', 'a', `${y}-01.csv`, tb(y === 2000 ? 2 : 1)) }
+    put('h', 'secret-name', '2024-01.csv', tb(5))
+    const args = ['tb', '--rebuilt', join(at, 'r'), '--hidden', join(at, 'h')]
+    const text = score(args).join('\n')
+    expect(text).toContain('2000 of 2001 months tied, 99.9% of balances right')
+    expect(text).not.toMatch(/secret|100\.0%/)
+    put('h', 'a', '2024-2.csv', tb(1))
+    expect(() => score(args)).toThrow(/not named <YYYY-MM>\.csv/)
+    writeFileSync(join(at, 'f.json'), '[]')
+    expect(() => score(['findings', '--found', join(at, 'f.json'), '--hidden', join(at, 'h'), '--min-confidence', 'high'])).toThrow()
+  }, 30_000)
   it('gives one hit per error, and counts the rest as false alarms', () => {
     const f = (id: string, detector: string, entries: string[], month = '2024-01') => ({ id, detector, company: 'a', month, entries, amount_cents: 5, confidence: 0.9 })
     const h = { detector: 'd', company: 'a', month: '2024-01', entries: ['1'], amount_cents: 5, also: ['trace'] }

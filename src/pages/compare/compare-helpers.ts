@@ -39,6 +39,23 @@ export function monthsOfYear(year: string, last: string): string[] {
 /** The rows a bookkeeper has to look at: any difference, or an explanation with nothing left to explain. */
 export const needsAttention = (r: CompareRow) => r.difference_cents !== 0 || r.explained_cents !== 0
 
+/** One mistake is off in two accounts, so a total of the dollars would count it twice; the month shows each account's own amount. */
 export function statusText(cents: number | null): string {
-  return cents === null ? 'Not imported' : cents === 0 ? 'Tied' : new Intl.NumberFormat('en-US', { style: 'currency', currency: 'USD' }).format(cents / 100)
+  return cents === null ? 'Not imported' : cents === 0 ? 'Tied' : 'Not tied'
+}
+
+const dollars = (cents: number) => new Intl.NumberFormat('en-US', { style: 'currency', currency: 'USD' }).format(cents / 100)
+
+/** Which accounts are off and by how much, largest first: "2 accounts are off: Repairs by $20.00, Rent by -$5.00." */
+export function offText(rows: Pick<CompareRow, 'qb_name' | 'unexplained_cents'>[], show = 3): string {
+  const off = rows.filter((r) => r.unexplained_cents !== 0).sort((a, b) => Math.abs(b.unexplained_cents) - Math.abs(a.unexplained_cents))
+  const more = off.length - show
+  return `${off.length} account${off.length === 1 ? ' is' : 's are'} off: ${off.slice(0, show).map((r) => `${r.qb_name} by ${dollars(r.unexplained_cents)}`).join(', ')}${more > 0 ? `, and ${more} more below` : ''}.`
+}
+
+/** The account's entries for the month, in Financials. */
+export function entriesLink(entityId: string, accountId: string, month: string): string {
+  const [y, m] = month.split('-').map(Number)
+  const last = new Date(Date.UTC(y, m, 0)).toISOString().slice(0, 10)
+  return `/books/financials?${new URLSearchParams({ report: 'account', companies: entityId, account: accountId, range: 'custom', from: `${month}-01`, to: last })}`
 }

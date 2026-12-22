@@ -202,8 +202,13 @@ BEGIN
     jsonb_build_object('account_id', pg_temp.acct(3, 3), 'amount_cents', 30000), jsonb_build_object('account_id', pg_temp.acct(3, 3), 'amount_cents', 5000) || shared)), 'clerk');
   PERFORM ap_approve_bill(b, 2, TRUE, 'boss');
   -- linking afterwards is checked too
-  PERFORM wo_link_bill(c, NULL, 'a');
+  -- 0050: not by taking it off a shared bill while the tenant is charged; that hid the charge from the bill's own limit
+  PERFORM pg_temp.must_fail('taking a charged cost off its shared bill', format($q$SELECT wo_link_bill(%L, NULL, 'a')$q$, c), '%Void the tenant''s charge first%');
+  PERFORM ap_void_bill(b, NULL, 'entered again', 'boss');
   other := pg_temp.bill(3, 'E-10', '2026-05-04', 30000, '{}', shared);
+  -- 0050: ticking the box is no longer enough; the person must link the cost or say how the work differs
+  PERFORM pg_temp.must_fail('approving a look-alike of charged work', format($q$SELECT ap_approve_bill(%L, 1, TRUE, 'boss')$q$, other), '%say why it is different work%');
+  PERFORM wo_mark_different(w, other, 'Second fixture, other dock', 'a');
   PERFORM ap_approve_bill(other, 1, TRUE, 'boss');
   PERFORM pg_temp.must_fail('linking a charged cost to an approved shared bill', format($q$SELECT wo_link_bill(%L, %L, 'a')$q$, c, other), '%charged for%');
   -- a deleted draft lets go of its costs
