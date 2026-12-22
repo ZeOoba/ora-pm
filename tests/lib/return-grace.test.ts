@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { returnedInGrace, type GracePayment, type StatusChange } from '../../server/lib/return-grace'
+import { returnedInGrace, type GraceCharge, type GracePayment, type StatusChange } from '../../server/lib/return-grace'
 
 const CUTOFF = '2026-06-01' // a return dated after this is inside the window
 let n = 0
@@ -8,7 +8,10 @@ const pay = (payment_date: string, amount: number | string, over: Partial<GraceP
 const bounced = (payment_date: string, returned_on: string, amount: number | string, over: Partial<GracePayment> = {}) =>
   pay(payment_date, amount, { stripe_status: 'returned', returned_on, ...over })
 type WithHistory = GracePayment & { history?: StatusChange[] }
-const cents = (rows: WithHistory[], cutoff = CUTOFF) => returnedInGrace(rows, cutoff, rows.flatMap((r) => r.history ?? [])).get('A') ?? 0
+const rent = (due_date: string, amount: number | string, lease_id = 'A'): GraceCharge => ({ lease_id, due_date, amount })
+/** Unless a test says what was charged, there is always more old rent than money, so every payment paid some of it. */
+const PLENTY = [rent('2020-01-01', 1_000_000)]
+const cents = (rows: WithHistory[], cutoff = CUTOFF, charges = PLENTY) => returnedInGrace(rows, charges, cutoff, rows.flatMap((r) => r.history ?? [])).get('A') ?? 0
 /** An online payment whose history is the given statuses, each on a Central day; its current status is the last. */
 const ach = (payment_date: string, amount: number, ...changes: [string, string][]): WithHistory => {
   const p = pay(payment_date, amount, { method: 'ach_stripe', stripe_status: changes[changes.length - 1][0] })
@@ -80,6 +83,37 @@ describe('returnedInGrace', () => {
       expect(at(rows, '2026-05-19', '2026-05-27', '2026-05-28')).toEqual([700, 700, 0])
     })
   })
+  describe('one window for each cent of rent, whatever is handed in for it', () => {
+    const plus = (d: number) => new Date(Date.UTC(2026, 0, 1 + d)).toISOString().slice(0, 10)
+    const owed = [rent(plus(0), 1000)]
+    /** Protected on each day from 0 to 400, as the job would have seen it that day. */
+    const days = (rows: GracePayment[], charges = owed) => Array.from({ length: 400 }, (_, today) => cents(rows.filter((p) => p.payment_date <= plus(today))
+      .map((p) => (p.returned_on && p.returned_on > plus(today) ? { ...p, stripe_status: null, returned_on: null } : p)), plus(today - 30), charges.filter((c) => c.due_date <= plus(today))) / 100)
+    const from = (list: number[]) => list.flatMap((v, i) => (v ? [i] : []))
+    const window = Array.from({ length: 30 }, (_, i) => 40 + i)
+
+    it('ever larger checks', () => {
+      expect(from(days([0, 1, 2, 3, 4, 5].map((k) => bounced(plus(35 + 29 * k), plus(40 + 29 * k), 1000 * (k + 1)))))).toEqual(window.filter((d) => ![64, 65, 66, 67, 68].includes(d)))
+    })
+    it('two spare checks always on their way', () => {
+      const rows = Array.from({ length: 12 }, (_, k) => [bounced(plus(35 + 25 * k), plus(40 + 25 * k), 1000), bounced(plus(36 + 25 * k), plus(60 + 25 * k), 1000), bounced(plus(37 + 25 * k), plus(61 + 25 * k), 1000)]).flat()
+      expect(from(days(rows)).filter((d) => d < 40 || d >= 70)).toEqual([])
+    })
+    it('a replacement handed in before the return date', () => {
+      const rows = [bounced(plus(35), plus(40), 1000), bounced(plus(39), plus(60), 1000)]
+      expect(from(days(rows))).toEqual(window.filter((d) => d >= 60)) // from day 40 to 59 the second check had paid it
+    })
+    it('a returned overpayment uses up no window of rent billed later', () => {
+      const charges = [...owed, rent(plus(50), 500)]
+      const rows = [bounced(plus(35), plus(40), 1500), pay(plus(41), 1000), bounced(plus(52), plus(100), 500)]
+      expect(from(days(rows, charges))).toEqual([40, ...Array.from({ length: 30 }, (_, i) => 100 + i)])
+    })
+    it('rent paid early: a return before its due date uses up nothing, one after it does', () => {
+      const may = [rent(plus(30), 1000)]
+      expect(from(days([bounced(plus(27), plus(29), 1000), bounced(plus(32), plus(70), 1000)], may))).toEqual(Array.from({ length: 30 }, (_, i) => 70 + i))
+      expect(from(days([bounced(plus(27), plus(45), 1000), bounced(plus(46), plus(90), 1000)], may))).toEqual([])
+    })
+  })
   it('two checks received and returned the same day do not pay for each other', () => {
     expect(cents([bounced('2026-06-10', '2026-06-10', 100), bounced('2026-06-10', '2026-06-10', 200)])).toBe(30000)
     expect(cents([bounced('2026-06-10', '2026-06-10', 100), pay('2026-06-10', 100)])).toBe(0)
@@ -88,7 +122,7 @@ describe('returnedInGrace', () => {
     expect(cents([bounced('2026-04-01', '2026-04-10', 500), bounced('2026-04-05', '2026-06-10', 700), pay('2026-06-12', 500)])).toBe(70000)
   })
   it('keeps leases apart', () => {
-    const m = returnedInGrace([bounced('2026-05-01', '2026-06-10', 10), pay('2026-06-12', 10, { lease_id: 'B' })], CUTOFF)
+    const m = returnedInGrace([bounced('2026-05-01', '2026-06-10', 10), pay('2026-06-12', 10, { lease_id: 'B' })], [...PLENTY, rent('2020-01-01', 10, 'B')], CUTOFF)
     expect([...m]).toEqual([['A', 1000]])
   })
   it('an online payment: from the first change after it last cleared, and only if it cleared', () => {
@@ -159,7 +193,7 @@ describe('returnedInGrace', () => {
   it('random histories: never a fee that aging each dollar of rent on its own would not charge', () => {
     // Independent model, by dollar of rent instead of by payment: each payment covers the dollars that bounced earliest,
     // then the oldest others; a return frees the dollars its payment covered, and a dollar keeps the date of the FIRST
-    // return that freed it. The code knows no rent, so it may protect more than this (never less).
+    // return that freed it.
     let seed = 11
     const rnd = (k: number) => (seed = (seed * 48271) % 2147483647) % k
     const date = (d: number) => new Date(Date.UTC(2026, 0, 1 + d)).toISOString().slice(0, 10)
@@ -177,9 +211,10 @@ describe('returnedInGrace', () => {
       type Check = (typeof checks)[number]
       const payer = rent.map((): Check | null => null), opened = rent.map(() => -1)
       const spare = new Map<Check, number>() // money no rent was left for: a credit, which covers what opens later
+      let now = 0
       const settle = () => {
         for (const [c, n] of spare) for (let k = n; k > 0; k--) {
-          const unpaid = rent.flatMap((_, i) => (payer[i] ? [] : [i]))
+          const unpaid = rent.flatMap((due, i) => (payer[i] || due > now ? [] : [i]))
           if (!unpaid.length) return
           const bounced = unpaid.filter((i) => opened[i] >= 0).sort((a, b) => opened[a] - opened[b])
           payer[bounced[0] ?? unpaid[0]] = c
@@ -193,6 +228,8 @@ describe('returnedInGrace', () => {
         settle()
       }
       for (let d = 0; d <= TODAY; d++) {
+        now = d
+        settle()
         for (const c of checks) if (c.back === d && c.on < d) giveBack(c, d)
         for (const c of checks) if (c.back === d && c.on === d) receive(c)
         for (const c of checks) if (c.back === d && c.on === d) giveBack(c, d)
@@ -200,14 +237,57 @@ describe('returnedInGrace', () => {
       }
       const paid = checks.reduce((sum, c) => sum + (c.back === null ? c.amount : 0), 0)
       const due = rent.filter((d, i) => !payer[i] && d <= cutoff && opened[i] <= cutoff).length
+      const inWindow = rent.filter((d, i) => !payer[i] && d <= cutoff && opened[i] > cutoff).length
       const kept = cents(checks.map((c) => {
         if (!c.online) return c.back === null ? pay(date(c.on), c.amount) : bounced(date(c.on), date(c.back), c.amount)
         return ach(date(c.on), c.amount, ['succeeded', date(c.on)], ...(c.won ? [['disputed', date(c.won[0])], ['succeeded', date(c.won[1])]] as [string, string][] : []),
           ...(c.back === null ? [] : [['returned', date(c.back)]] as [string, string][]))
-      }), date(cutoff)) / 100
+      }), date(cutoff), rent.map((d) => ({ lease_id: 'A', due_date: date(d), amount: 1 }))) / 100
+      expect(kept).toBe(inWindow)
       const overdue = rent.length - paid - rent.filter((d) => d > cutoff).length - kept // the job's own sum
       if (overdue > 0) { fees++; expect(due).toBeGreaterThan(0) }
     }
     expect(fees).toBeGreaterThan(1000)
+  })
+  // The next two know nothing of who paid what. They hold for any way to apply the money.
+  it('random histories: over all days, no cent of rent is protected for more than 30 days', () => {
+    let seed = 5
+    const rnd = (k: number) => (seed = (seed * 48271) % 2147483647) % k
+    const date = (d: number) => new Date(Date.UTC(2026, 0, 1 + d)).toISOString().slice(0, 10)
+    const GRACE = 6, LAST = 60
+    let used = 0
+    for (let t = 0; t < 400; t++) {
+      const charges = Array.from({ length: 1 + rnd(3) }, () => ({ d: rnd(30), a: 1 + rnd(4) }))
+      const checks = Array.from({ length: 4 + rnd(8) }, () => { const on = rnd(50); return { id: `c${++n}`, on, a: 1 + rnd(6), back: rnd(5) ? on + rnd(12) : 99 } })
+      let sum = 0
+      for (let today = 0; today <= LAST; today++) {
+        sum += cents(checks.filter((c) => c.on <= today).map((c) => pay(date(c.on), c.a, { id: c.id, ...(c.back <= today ? { stripe_status: 'returned', returned_on: date(c.back) } : {}) })),
+          date(today - GRACE), charges.filter((c) => c.d <= today).map((c) => rent(date(c.d), c.a))) / 100
+      }
+      expect(sum).toBeLessThanOrEqual(GRACE * charges.reduce((s, c) => s + c.a, 0))
+      if (sum) used++
+    }
+    expect(used).toBeGreaterThan(200)
+  })
+  it('random histories with one return: no fee unless rent would be overdue had that payment stood', () => {
+    let seed = 3
+    const rnd = (k: number) => (seed = (seed * 48271) % 2147483647) % k
+    const date = (d: number) => new Date(Date.UTC(2026, 0, 1 + d)).toISOString().slice(0, 10)
+    let fees = 0
+    for (let t = 0; t < 5000; t++) {
+      const charges = Array.from({ length: 1 + rnd(4) }, () => ({ d: rnd(40), a: 1 + rnd(5) }))
+      const good = Array.from({ length: rnd(4) }, () => ({ on: rnd(40), a: 1 + rnd(5) }))
+      const on = rnd(40), back = Math.max(31, on + rnd(40 - on)), a = 1 + rnd(8) // today is 40, the window 10 days
+      const kept = cents([bounced(date(on), date(back), a), ...good.map((g) => pay(date(g.on), g.a))], date(30), charges.map((c) => rent(date(c.d), c.a))) / 100
+      const total = (list: { a: number }[]) => list.reduce((s, x) => s + x.a, 0)
+      const old = total(charges.filter((c) => c.d <= 30))
+      if (old - total(good) - kept <= 0) continue // the job's own sum
+      fees++
+      // Had it stood: all money to the oldest rent, except what came after the return, which pays the returned part first.
+      const before = total(good.filter((g) => g.on < back)), after = total(good.filter((g) => g.on >= back))
+      const putBack = Math.min(a, Math.max(0, total(charges.filter((c) => c.d <= back)) - before))
+      expect(old - before - putBack - Math.max(0, after - putBack)).toBeGreaterThan(0)
+    }
+    expect(fees).toBeGreaterThan(500)
   })
 })

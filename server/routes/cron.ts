@@ -14,7 +14,7 @@ import { checkRateLimit } from '../lib/rate-limit'
 import { fetchChunked, fetchAllPages, POSTGREST_MAX_ROWS } from '../lib/postgrest-paging'
 import { MAX_PAYMENT_CENTS } from '../lib/schemas'
 import { COUNTS_FILTER, paymentCounts } from '../lib/gl-ar-posting'
-import { ACH_OUT_STATUSES, isAchOut, returnedInGrace, type GracePayment, type StatusChange } from '../lib/return-grace'
+import { ACH_OUT_STATUSES, isAchOut, returnedInGrace, type GraceCharge, type GracePayment, type StatusChange } from '../lib/return-grace'
 import { resolveBillingPeriod } from '../lib/billing-period'
 import { ledgerToday } from '../lib/gl'
 
@@ -1381,10 +1381,10 @@ cronRouter.post('/delinquency-check', async (c) => {
   }
 
   // A check, wire or other payment the bank returned (0052) makes its rent overdue again from the original
-  // due date. The tenant gets the grace window again from the return date: what the return put back is
+  // due date. The tenant gets the grace window again, once, from the return date: what the return put back is
   // "recent" until then (return-grace.ts). The same for an online payment that had cleared and was then returned
   // or disputed. First which leases may have one, usually none; then all their payments, because one received
-  // since then may have paid it again; then, for online payments out of the balance, their status history (0032),
+  // since then may have paid it again, and all their charges, because each has one window; then, for online payments out of the balance, their status history (0032),
   // which says whether they had cleared and when the money left. status_changed_at is the LAST change, so the
   // money cannot have left after it. The last condition finds an online payment that began to count today: its
   // money may have come back (a dispute won) after the balances were read, so that lease's balance is read again.
@@ -1407,6 +1407,7 @@ cronRouter.post('/delinquency-check', async (c) => {
   }
   const returnedLeaseIds = [...returnedLeases]
   const returnedLeasePayments: GracePayment[] = []
+  const returnedLeaseCharges: GraceCharge[] = []
   const achChanges: StatusChange[] = []
   const balanceNow = new Map<string, number>()
   for (let i = 0; i < returnedLeaseIds.length; i += BULK_QUERY_CHUNK_SIZE) {
@@ -1418,20 +1419,34 @@ cronRouter.post('/delinquency-check', async (c) => {
     }, (p) => p.id)
     if (error) return dbError(c, error, 'Failed to read returned payments; no late fees posted')
     returnedLeasePayments.push(...data)
+    const { data: billed, error: billedErr } = await fetchAllPages<GraceCharge & { id: string }>((after) => {
+      let q = db.from('charges').select('id, lease_id, due_date, amount').in('lease_id', chunk).is('voided_at', null)
+      if (after !== null) q = q.gt('id', after)
+      return q.order('id').limit(POSTGREST_MAX_ROWS)
+    }, (r) => r.id)
+    if (billedErr) return dbError(c, billedErr, 'Failed to read returned payments; no late fees posted')
+    returnedLeaseCharges.push(...billed)
     // A handful of rows per payment; a chunk at the row cap fails the run.
     const { data: changes, error: changesErr } = await fetchChunked(data.filter(isAchOut).map((p) => p.id), BULK_QUERY_CHUNK_SIZE, (ids) =>
       db.from('payment_status_history').select('id, payment_id, stripe_status, changed_at').in('payment_id', ids), { maxRows: POSTGREST_MAX_ROWS })
     if (changesErr) return dbError(c, changesErr, 'Failed to read returned payments; no late fees posted')
     achChanges.push(...(changes as StatusChange[]))
-    // A payment recorded, or a dispute won, after the balances were read is known from the two reads above, so it ends the protection, but it
-    // is not in that balance: the tenant who has just paid would look overdue. Use the lower of the balance
-    // before and the balance after this read.
+    // A payment recorded, or a dispute won, after the balances were read is known from the reads above, so it ends
+    // the protection, but it is not in that balance: the tenant who has just paid would look overdue. Use the
+    // lower of the balance before and the balance after these reads.
     const { data: fresh, error: freshErr } = await db.from('ar_ledger').select('lease_id, balance').in('lease_id', chunk)
     if (freshErr) return dbError(c, freshErr, 'Failed to read returned payments; no late fees posted')
     for (const r of (fresh ?? []) as { lease_id: string; balance: number }[]) balanceNow.set(r.lease_id, Number(r.balance))
   }
+  // A balance forward is a charge on its date, or a credit received that day.
+  for (const ar of arRows as ARRow[]) {
+    const bf = Number(ar.balance_forward ?? 0), on = ar.balance_forward_as_of
+    if (bf === 0 || !on || !returnedLeases.has(ar.lease_id)) continue
+    if (bf > 0) returnedLeaseCharges.push({ lease_id: ar.lease_id, due_date: on, amount: bf })
+    else returnedLeasePayments.push({ id: `balance forward ${ar.lease_id}`, lease_id: ar.lease_id, payment_date: on, amount: -bf, method: 'other', stripe_status: null })
+  }
   try {
-    for (const [leaseId, cents] of returnedInGrace(returnedLeasePayments, cutoffStr, achChanges)) {
+    for (const [leaseId, cents] of returnedInGrace(returnedLeasePayments, returnedLeaseCharges, cutoffStr, achChanges)) {
       recentByLease.set(leaseId, (recentByLease.get(leaseId) ?? 0) + cents / 100)
     }
   } catch (e) {

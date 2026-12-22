@@ -298,6 +298,55 @@ describe('a late fee after a returned payment: the grace window restarts on the 
       await sb.pg.exec(`DELETE FROM charges WHERE type = 'late_fee'`)
       expect(await lateFeeJob()).toMatchObject(NONE)
     })
+    it('ever larger checks for the same rent do not restart it', async () => {
+      await giveBack(await setUp(), day(40))
+      await giveBack(await pay(L(1, 1), day(38), 2000, { check_number: '1043' }), day(20))
+      await giveBack(await pay(L(1, 1), day(18), 3000, { check_number: '1044' }), day(3))
+      expect(await owes(L(1, 1))).toBe(1000)
+      expect(await lateFeeJob()).toMatchObject(FEE)
+    })
+    it('spare checks handed in before the last one bounced do not restart it', async () => {
+      await giveBack(await setUp(), day(40))
+      const a = await pay(L(1, 1), day(39), 1000, { check_number: '1043' }), b = await pay(L(1, 1), day(38), 1000, { check_number: '1044' })
+      await giveBack(a, day(34)); await giveBack(b, day(3))
+      expect(await owes(L(1, 1))).toBe(1000)
+      expect(await lateFeeJob()).toMatchObject(FEE)
+    })
+    it('a replacement handed in before the first check\'s return date keeps the first date too', async () => {
+      const p = await setUp()
+      const q = await pay(L(1, 1), day(41), 1000, { check_number: '1043' })
+      await giveBack(p, day(40)); await giveBack(q, day(3))
+      expect(await lateFeeJob()).toMatchObject(FEE)
+    })
+    it('a check that also overpaid: rent billed later, when its own check bounces, still has its own window', async () => {
+      const p = await setUp(2000)
+      await charge(L(1, 1), day(40), 'rent', 1000) // billed after the first check came back
+      await giveBack(p, day(45))
+      await pay(L(1, 1), day(44), 1000, { check_number: '1043' })
+      await giveBack(await pay(L(1, 1), day(39), 1000, { check_number: '1044' }), day(3))
+      expect(await lateFeeJob()).toMatchObject(NONE)
+    })
+    describe('with a balance forward from QuickBooks', () => {
+      /** The rent of 1,000 is billed in the app (or only in QuickBooks), and QuickBooks says 1,000 is owed 60 days ago. */
+      async function forward(billed: number) {
+        await company(1, 'accrual')
+        if (billed) await charge(L(1, 1), day(90), 'rent', billed)
+        await feedIsLive()
+        // As the owner: this company is already tied out, and only the job's arithmetic matters here.
+        await sb.pg.exec(`SET session_replication_role = replica; INSERT INTO balance_forwards (lease_id, as_of, qb_balance, app_balance, amount, created_by) VALUES ('${L(1, 1)}', '${day(60)}', 1000, ${billed}, ${1000 - billed}, 't'); SET session_replication_role = DEFAULT;`)
+        expect(await owes(L(1, 1))).toBe(1000)
+      }
+      it.each([['a charge', 0], ['a credit', 5000]])('%s: the bounced payment has its window once', async (_, billed) => {
+        await forward(billed)
+        await giveBack(await pay(L(1, 1), day(50), 1000), day(20))
+        expect(await lateFeeJob()).toMatchObject(NONE)
+        await sb.reset()
+        await forward(billed)
+        await giveBack(await pay(L(1, 1), day(50), 1000), day(40))
+        await giveBack(await pay(L(1, 1), day(38), 2000, { check_number: '1043' }), day(3))
+        expect(await lateFeeJob()).toMatchObject(FEE)
+      })
+    })
     it('next month\'s check bounces after this month\'s was paid for good: its own window', async () => {
       const p = await setUp()
       await charge(L(1, 1), day(45), 'rent', 1000)
@@ -448,7 +497,7 @@ describe('a late fee after a returned payment: the grace window restarts on the 
     })
 
     it.each([
-      ['/ar_ledger?', 'paid again'], ['returned_on.gt.', 'paid again'], ['/payment_status_history?', 'paid again'],
+      ['/ar_ledger?', 'paid again'], ['returned_on.gt.', 'paid again'], ['voided_at=is.null&order=id.asc', 'paid again'], ['/payment_status_history?', 'paid again'],
       ['/ar_ledger?', 'dispute won'], ['returned_on.gt.', 'dispute won'], ['order=id.asc&limit', 'dispute won'], ['/payment_status_history?', 'dispute won'],
       ['/ar_ledger?', 'returned'],
     ])('while the job runs (after %s): %s, no fee', async (after, what) => {
@@ -506,7 +555,7 @@ describe('a late fee after a returned payment: the grace window restarts on the 
     })
   })
 
-  it.each([['/payments?', 'returned_on.gt.'], ['/payments?', 'order=id.asc'], ['/ar_ledger?', 'lease_id=in.']])('a failed read of returned payments (%s, %s) stops the run before any fee', async (path, part) => {
+  it.each([['/payments?', 'returned_on.gt.'], ['/payments?', 'order=id.asc'], ['/charges?', 'order=id.asc'], ['/ar_ledger?', 'lease_id=in.']])('a failed read of returned payments (%s, %s) stops the run before any fee', async (path, part) => {
     await giveBack(await setUp(), day(2))
     await charge(L(1, 3), day(75), 'rent', 1000) // overdue: would draw a fee
     const real = globalThis.fetch
