@@ -20,7 +20,12 @@ export function adaptToSandbox(): void {
   const click = HTMLAnchorElement.prototype.click
   HTMLAnchorElement.prototype.click = function (this: HTMLAnchorElement) {
     const blob = this.download ? blobs.get(this.href) : undefined
-    if (!blob || !host?.use) return click.call(this)
+    if (!blob) return click.call(this)
+    if (!host?.use) {
+      click.call(this)
+      if (window.top !== window) toast('If no file appears, saving files is not allowed in this view.')
+      return
+    }
     const filename = SAVEABLE.test(this.download) ? this.download : `${this.download}.txt`
     void (async () => {
       const downloads = (await host.use!('downloads')) as Downloads | null

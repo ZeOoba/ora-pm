@@ -30,6 +30,9 @@ function trialSwaps(): Plugin {
       const file = id.split('?')[0]
       // Addresses inside a sandboxed frame are not the page's to change, so the router keeps them in memory.
       if (file === path.join(root, 'src/router.tsx')) return swap(code, id, 'createBrowserRouter', 'createMemoryRouter', 2)
+      // A page that is only its heading so far says so. Once the page is written this no longer matches it.
+      const unbuilt = file.startsWith(path.join(root, 'src/pages/')) && /export function (\w+)\(\) \{\s*return <PageHeader title="([^"]+)" \/>\s*\}\s*$/.exec(code)
+      if (unbuilt) return `import { NotBuiltYet } from ${JSON.stringify(here('src/NotBuiltYet.tsx'))}\nexport function ${unbuilt[1]}() { return <NotBuiltYet title="${unbuilt[2]}" /> }\n`
       // PGlite finds its files relative to its own script; here they are handed to it (demo/src/engine.ts).
       if (file.includes('/@electric-sql/pglite/')) return code.replaceAll('import.meta.url', '"https://trial-files.invalid/pglite.js"')
       // Fonts are inlined into the page: keep Latin, and woff2 only.

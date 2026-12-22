@@ -1,4 +1,5 @@
-// npm run demo:build → demo/dist: index.html (page contents, no <html> or <head>) and the scripts beside it.
+// npm run demo:build → demo/dist: trial.html (a complete document) and the scripts beside it.
+// The published folder's index.html is a separate cover page, which trial.html links back to.
 import { readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -79,8 +80,8 @@ async function main() {
   if (/<\/style/i.test(css)) throw new Error('the stylesheet would end its own <style> tag')
   const page = readFileSync(join(demo, 'page.html'), 'utf8')
     .replace('/*APP_CSS*/', () => css)
-    .replace('/*TRIAL_FILES*/[]', () => JSON.stringify(files.map(([name, script]) => ({ name, script: `./${script}` }))))
-  writeFileSync(join(out, 'index.html'), page)
+    .replace('/*TRIAL_FILES*/[]', () => JSON.stringify(files.map(([name, script]) => ({ name, script }))))
+  writeFileSync(join(out, 'trial.html'), page)
 
   for (const f of readdirSync(out)) {
     const { size } = statSync(join(out, f))

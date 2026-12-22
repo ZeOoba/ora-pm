@@ -1,25 +1,13 @@
 // The database engine, its files and the sample data ship as script files of base64 text, because a sandboxed page
-// may not be allowed to fetch() anything. Each script calls window.__trialData(name, base64).
+// may not be allowed to fetch() anything. page.html starts them all at once; each calls window.__trialData(name, base64).
 export type TrialFile = { name: string; script: string }
 
 declare global {
   interface Window {
-    __trialData?: (name: string, base64: string) => void
     __trialFiles?: TrialFile[]
+    __trialReceived?: Record<string, string>
+    __trialLoads?: Promise<void>[]
   }
-}
-
-const received = new Map<string, string>()
-window.__trialData = (name, base64) => { received.set(name, base64) }
-
-function loadScript(src: string): Promise<void> {
-  return new Promise((resolve, reject) => {
-    const s = document.createElement('script')
-    s.src = src
-    s.onload = () => { s.remove(); resolve() }
-    s.onerror = () => reject(new Error(`could not load ${src}`))
-    document.head.appendChild(s)
-  })
 }
 
 function fromBase64(text: string): Uint8Array<ArrayBuffer> {
@@ -34,16 +22,14 @@ async function gunzip(bytes: Uint8Array<ArrayBuffer>): Promise<ArrayBuffer> {
 }
 
 export async function loadFiles(files: TrialFile[], progress: (done: number, total: number) => void): Promise<(name: string, unzip?: boolean) => Promise<ArrayBuffer>> {
-  for (const [i, f] of files.entries()) {
-    progress(i, files.length)
-    await loadScript(f.script)
-    if (!received.has(f.name)) throw new Error(`${f.script} loaded but was empty`)
-  }
-  progress(files.length, files.length)
+  const received = window.__trialReceived ?? {}
+  let done = 0
+  progress(0, files.length)
+  await Promise.all((window.__trialLoads ?? []).map((load) => load.then(() => progress(++done, files.length))))
   return async (name, unzip = true) => {
-    const text = received.get(name)
+    const text = received[name]
     if (text === undefined) throw new Error(`missing ${name}`)
-    received.delete(name) // several MB of text: keep only the bytes
+    delete received[name] // several MB of text: keep only the bytes
     const bytes = fromBase64(text)
     return unzip ? gunzip(bytes) : bytes.buffer
   }

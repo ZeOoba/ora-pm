@@ -17,7 +17,7 @@ export type Company = {
 }
 export type Lease = {
   id: string; key: string; company: Company; tenantId: string; tenantName: string; unitId: string; suite: string; sf: number
-  rent: number; cam: number; deposit: number; start: string; end: string; status: 'active' | 'pending'; rentType: 'nnn' | 'gross' | 'modified_gross'
+  rent: number; cam: number; deposit: number; start: string; end: string; rentType: 'nnn' | 'gross' | 'modified_gross'
 }
 
 export type SeedContext = {
@@ -26,6 +26,8 @@ export type SeedContext = {
   api: <T = unknown>(method: 'GET' | 'POST' | 'PUT' | 'DELETE', path: string, body?: unknown) => Promise<T>
   /** POST /api/cron/... with the scheduler's secret. */
   cron: <T = unknown>(path: string) => Promise<T>
+  /** Runs `work` as if it were 9 am Central on `date`: the API, `now()` in the database and gl_today() all agree. */
+  at: <T>(date: string, work: () => Promise<T>) => Promise<T>
   /** The twelve months of activity, oldest first, as YYYY-MM. The last is the month before this one. */
   months: string[]
   /** Today in US Central, the ledger's day. */
@@ -35,7 +37,18 @@ export type SeedContext = {
   // Filled by earlier modules for later ones.
   companies: Company[]
   leases: Lease[]
+  /** Vendor ids by name. */
   vendors: Record<string, string>
+  /** Records and approves a bill on its date; see bills.ts. */
+  bill: (c: Company, b: Bill) => Promise<string>
+  /** Records what was paid at the bank, against bills of one vendor. */
+  payBill: (c: Company, vendor: string, date: string, billId: string, cents: number) => Promise<void>
+}
+
+export type Bill = {
+  vendor: string; number: string; date: string; due: string; cents: number; account: string; text: string
+  category: 'taxes' | 'insurance' | 'maintenance' | 'utilities' | 'management' | 'capital' | 'other'
+  recoverable?: boolean; box?: 'nec' | 'none' | null; draft?: boolean
 }
 
 export type SeedModule = { name: string; run: (ctx: SeedContext) => Promise<void> }

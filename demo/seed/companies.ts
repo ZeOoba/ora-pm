@@ -28,6 +28,7 @@ export const ACCOUNTS: [number: string, name: string, type: 'asset' | 'liability
   ['5200', 'Repairs and Maintenance', 'expense'],
   ['5300', 'Utilities', 'expense'],
   ['5400', 'Management Fees', 'expense'],
+  ['5450', 'Professional Fees', 'expense'],
   ['5500', 'Landscaping and Snow', 'expense'],
   ['5900', 'Bank Fees', 'expense'],
   ['6000', 'Mortgage Interest', 'expense'],
@@ -61,7 +62,7 @@ const PLANS: Plan[] = [
 
 export const companies: SeedModule = {
   name: 'companies',
-  async run(ctx) {
+  run: (ctx) => ctx.at(`${ctx.months[0]}-01`, async () => {
     for (const p of PLANS) {
       const { data: entity } = await ctx.api<{ data: { id: string } }>('POST', '/api/gl/entities', { name: p.name, accounting_basis: p.basis })
       const { data: rows } = await ctx.api<{ data: { id: string; number: string }[] }>('POST', `/api/gl/entities/${entity.id}/accounts`, {
@@ -77,5 +78,5 @@ export const companies: SeedModule = {
         accounts: Object.fromEntries(rows.map((r) => [r.number, r.id])),
       })
     }
-  },
+  }),
 }

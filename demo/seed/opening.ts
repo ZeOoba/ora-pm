@@ -26,17 +26,12 @@ function trialBalance(c: Company, deposits: number, asOf: string): string {
 
 export const opening: SeedModule = {
   name: 'opening balances',
-  async run(ctx) {
+  run: (ctx) => ctx.at(`${ctx.months[0]}-01`, async () => {
     const start = `${ctx.months[0]}-01`
     for (const c of ctx.companies) {
       // Deposits of leases already running at the start. Later ones are billed and collected during the year.
       const running = ctx.leases.filter((l) => l.company === c && l.start < start)
       const deposits = running.reduce((s, l) => s + l.deposit, 0)
-      // The app must show the same deposits as the ledger, or the tie-out refuses.
-      for (const l of running) {
-        await ctx.api('POST', '/api/charges', { lease_id: l.id, charge_date: l.start, due_date: l.start, period_start: l.start, period_end: l.start, type: 'security_deposit', amount: l.deposit / 100, description: 'Security deposit' })
-        await ctx.api('POST', '/api/payments', { lease_id: l.id, payment_date: l.start, amount: l.deposit / 100, method: 'check', check_number: '1001', notes: 'Security deposit' })
-      }
       const body = { csv: trialBalance(c, deposits, addDays(start, -1)), start_date: start }
       const { data: plan } = await ctx.api<{ data: { plan_hash: string } }>('POST', `/api/gl/entities/${c.id}/opening-balance`, body)
       await ctx.api('POST', `/api/gl/entities/${c.id}/opening-balance`, { ...body, apply: true, expected_plan_hash: plan.plan_hash })
@@ -47,7 +42,11 @@ export const opening: SeedModule = {
         entity_id: c.id, role, account_id: c.accounts[n], updated_by: 'sample.admin@example.com',
       })))
       if (error) throw new Error(`account roles: ${error.message}`)
+      // The deposits held at the start, tenant by tenant. The tie-out refuses unless they add up to the ledger's figure.
+      const list = { entity_id: c.id, rows: running.map((l) => ({ lease_id: l.id, amount: dollars(l.deposit) })) }
+      const preview = await ctx.api<{ data: { plan_hash: string } }>('POST', '/api/deposits/opening', list)
+      await ctx.api('POST', '/api/deposits/opening', { ...list, apply: true, expected_plan_hash: preview.data.plan_hash })
       await ctx.api('POST', `/api/gl/entities/${c.id}/ar/tieout`)
     }
-  },
+  }),
 }
