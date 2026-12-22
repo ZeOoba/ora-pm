@@ -196,6 +196,12 @@ export function statementBody(stmt: string): string {
   return stmt.replace(/^(\s*--[^\n]*\n)+/, '').trim()
 }
 
+// pg-mem stops here. The full-books migrations (0042 on) are plpgsql, triggers and lateral queries that it cannot
+// parse, so skipping its way through them would test nothing. They are covered by REAL Postgres instead: every file
+// is applied twice by tests/db/real-postgres-migrations.test.ts, attacked by supabase/tests/books_*.test.sql, and used
+// by the route tests that run on tests/fixtures/pglite-supabase.ts. Write new schema tests there, not here.
+export const PG_MEM_LAST = '0041_critical_dates_lease_deadlines.sql'
+
 export function freshMigratedDb() {
   const db = newDb()
   const pub = db.public
@@ -233,7 +239,7 @@ export function freshMigratedDb() {
     implementation: (s: string | null) => (s === null ? null : Array.from(s).length),
   })
   pub.none('CREATE SCHEMA auth; CREATE TABLE auth.users (id UUID PRIMARY KEY);')
-  for (const file of migrationFiles()) {
+  for (const file of migrationFiles().filter((f) => f <= PG_MEM_LAST)) {
     let sql = readFileSync(join(MIGRATIONS_DIR, file), 'utf8').replace(/\r\n/g, '\n')
     for (const r of PG_MEM_NAME_CONSTRAINTS.filter((x) => x.file === file)) {
       if (sql.split(r.from).length !== 2) throw new Error(`PG_MEM_NAME_CONSTRAINTS: expected exactly one match in ${file} for ${JSON.stringify(r.from)}`)

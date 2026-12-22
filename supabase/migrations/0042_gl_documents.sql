@@ -17,7 +17,11 @@
 --       the same transaction; journal reversal by hand is refused, so subledger and ledger agree.
 --   D5. gl_document_postings is insert-only.
 --   D6. Account roles (gl_account_roles) are type-checked, and fixed once a document of the entity
---       has posted to that account.
+--       has posted to that account. A change waits for anyone posting to, or signing the close of,
+--       that company (it holds the gl_entities row). The account keeps the type it was chosen for,
+--       and an account whose balance one page keeps (payables, deposits, due to/from, receivables,
+--       undeposited funds, prepaid rent) has no second role: each page's month-end check compares the
+--       whole account.
 --   D7. ledger_start_date is fixed once ANY entry other than an opening balance and its reversal
 --       exists (0027 checked manual entries only).
 --
@@ -47,7 +51,9 @@ CREATE TABLE IF NOT EXISTS vendors (
   notes TEXT,
   created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
-CREATE UNIQUE INDEX IF NOT EXISTS vendors_name_key ON vendors (lower(btrim(name)));
+-- One vendor entered twice hides duplicate bills and splits a 1099 total, so spaces, case and punctuation do
+-- not make a new name (a name with none of a-z or 0-9 is compared as typed).
+CREATE UNIQUE INDEX IF NOT EXISTS vendors_name_key ON vendors ((coalesce(nullif(regexp_replace(lower(name), '[^a-z0-9]', '', 'g'), ''), lower(btrim(name)))));
 
 -- ── D6: account roles ──────────────────────────────────────────────────────────────────────────
 CREATE TABLE IF NOT EXISTS gl_account_roles (
@@ -92,6 +98,16 @@ DECLARE
   v_type TEXT;
   v_want TEXT;
 BEGIN
+  -- FOR UPDATE, not SHARE: a document being posted holds this row SHARE, and it must finish before the
+  -- check below can say whether anything has posted. An older snapshot would miss it (0027's rule).
+  IF pg_catalog.current_setting('transaction_isolation') <> 'read committed' THEN
+    RAISE EXCEPTION 'gl: change an account role only at READ COMMITTED isolation' USING ERRCODE = 'restrict_violation';
+  END IF;
+  IF TG_OP = 'DELETE' THEN
+    PERFORM 1 FROM gl_entities WHERE id = OLD.entity_id FOR UPDATE;
+  ELSE
+    PERFORM 1 FROM gl_entities WHERE id = NEW.entity_id FOR UPDATE;
+  END IF;
   IF TG_OP = 'UPDATE' AND (NEW.entity_id <> OLD.entity_id OR NEW.role <> OLD.role) THEN
     RAISE EXCEPTION 'gl: an account role''s entity and role cannot change' USING ERRCODE = 'restrict_violation';
   END IF;
@@ -120,6 +136,46 @@ END;
 $$;
 DROP TRIGGER IF EXISTS gl_account_roles_guard ON gl_account_roles;
 CREATE TRIGGER gl_account_roles_guard BEFORE INSERT OR UPDATE OR DELETE ON gl_account_roles FOR EACH ROW EXECUTE FUNCTION gl_guard_account_role();
+
+-- D6 across both role tables (0028's tenant-side one too) and the account itself. The entity row orders
+-- two people choosing accounts at once.
+CREATE OR REPLACE FUNCTION gl_guard_role_use() RETURNS trigger
+LANGUAGE plpgsql
+SET search_path = public, pg_temp
+AS $$
+DECLARE
+  v_kept CONSTANT TEXT[] := ARRAY['accounts_payable', 'deposits_held', 'due_from_affiliates', 'due_to_affiliates', 'ar', 'undeposited_funds', 'prepaid_rent', 'security_deposit'];
+  v_other TEXT;
+BEGIN
+  IF TG_TABLE_NAME = 'gl_accounts' THEN
+    IF NEW.account_type = OLD.account_type THEN RETURN NEW; END IF;
+    PERFORM 1 FROM gl_entities WHERE id = OLD.entity_id FOR UPDATE;
+    SELECT x.role INTO v_other FROM (SELECT role FROM gl_account_roles WHERE account_id = OLD.id UNION ALL SELECT role FROM gl_ar_accounts WHERE account_id = OLD.id) x ORDER BY 1 LIMIT 1;
+    IF v_other IS NOT NULL THEN
+      RAISE EXCEPTION 'gl: % is chosen as the % account; choose another account for that before changing its type', OLD.qb_name, replace(v_other, '_', ' ') USING ERRCODE = 'restrict_violation';
+    END IF;
+    RETURN NEW;
+  END IF;
+  PERFORM 1 FROM gl_entities WHERE id = NEW.entity_id FOR UPDATE;
+  SELECT x.role INTO v_other FROM (
+    SELECT role FROM gl_account_roles WHERE entity_id = NEW.entity_id AND account_id = NEW.account_id
+    UNION ALL SELECT role FROM gl_ar_accounts WHERE entity_id = NEW.entity_id AND account_id = NEW.account_id) x
+   WHERE x.role <> NEW.role AND (x.role = ANY (v_kept) OR NEW.role = ANY (v_kept))
+     -- 0045 S1: deposits held and the tenant-side deposit role are the same account.
+     AND NOT (x.role IN ('deposits_held', 'security_deposit') AND NEW.role IN ('deposits_held', 'security_deposit'))
+   ORDER BY 1 LIMIT 1;
+  IF v_other IS NOT NULL THEN
+    RAISE EXCEPTION 'gl: that is already the % account; the % account needs one of its own', replace(v_other, '_', ' '), replace(NEW.role, '_', ' ') USING ERRCODE = 'check_violation';
+  END IF;
+  RETURN NEW;
+END;
+$$;
+DROP TRIGGER IF EXISTS gl_accounts_role_use_guard ON gl_accounts;
+CREATE TRIGGER gl_accounts_role_use_guard BEFORE UPDATE ON gl_accounts FOR EACH ROW EXECUTE FUNCTION gl_guard_role_use();
+DROP TRIGGER IF EXISTS gl_account_roles_use_guard ON gl_account_roles;
+CREATE TRIGGER gl_account_roles_use_guard BEFORE INSERT OR UPDATE ON gl_account_roles FOR EACH ROW EXECUTE FUNCTION gl_guard_role_use();
+DROP TRIGGER IF EXISTS gl_ar_accounts_role_use_guard ON gl_ar_accounts;
+CREATE TRIGGER gl_ar_accounts_role_use_guard BEFORE INSERT OR UPDATE ON gl_ar_accounts FOR EACH ROW EXECUTE FUNCTION gl_guard_role_use();
 
 CREATE OR REPLACE FUNCTION gl_role_account(p_entity_id UUID, p_role TEXT) RETURNS UUID
 LANGUAGE plpgsql STABLE

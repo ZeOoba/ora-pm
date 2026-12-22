@@ -1,4 +1,5 @@
-// npm run demo:build → demo/dist: index.html (page contents, no <html> or <head>) and the scripts beside it.
+// npm run demo:build → demo/dist: trial.html (a complete document) and the scripts beside it.
+// The published folder's index.html is a separate cover page, which trial.html links back to.
 import { readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -9,7 +10,7 @@ import { btree_gist } from '@electric-sql/pglite/contrib/btree_gist'
 import { createClient } from '@supabase/supabase-js'
 import { createApp } from '../server/index'
 import { applyMigrations, createLocalSupabase } from './adapter/supabase'
-import { SAMPLE_ADMIN } from './seed/context'
+import { SAMPLE_ADMIN, type SampleFile } from './seed/context'
 import { seed } from './seed'
 import config from './vite.config'
 
@@ -18,18 +19,19 @@ const root = dirname(demo)
 const out = join(demo, 'dist')
 const MAX_FILE = 32 * 1024 * 1024
 
-async function sampleDatabase(): Promise<Buffer> {
+async function sampleDatabase(): Promise<{ database: Buffer; samples: SampleFile[] }> {
   const migrations = join(root, 'supabase/migrations')
   const pg = new PGlite({ extensions: { btree_gist } })
   await applyMigrations(pg, readdirSync(migrations).filter((f) => f.endsWith('.sql')).sort().map((name) => ({ name, sql: readFileSync(join(migrations, name), 'utf8') })))
   const local = createLocalSupabase(pg)
   const realFetch = globalThis.fetch
   globalThis.fetch = local.fetch
+  let samples: SampleFile[]
   try {
-    await seed(createApp(), {
+    ({ files: samples } = await seed(createApp(), {
       SUPABASE_URL: local.url, SUPABASE_SERVICE_ROLE_KEY: 'trial', ADMIN_EMAILS: SAMPLE_ADMIN.email, GL_PERIOD_LOCK_EMAILS: SAMPLE_ADMIN.email,
       CRON_SECRET: 'build', STRIPE_SECRET_KEY: '', STRIPE_WEBHOOK_SECRET: '',
-    } as { CRON_SECRET: string }, createClient(local.url, 'trial', { auth: { persistSession: false } }), console.log)
+    } as { CRON_SECRET: string }, createClient(local.url, 'trial', { auth: { persistSession: false } }), console.log))
   } finally {
     globalThis.fetch = realFetch
   }
@@ -39,7 +41,7 @@ async function sampleDatabase(): Promise<Buffer> {
     'SELECT pg_walfile_name(l) AS file, (pg_walfile_name_offset(l)).file_offset AS used FROM pg_current_wal_insert_lsn() l')
   await pg.close()
   clearSpentWal(dump, rows[0].file, rows[0].used)
-  return dump
+  return { database: dump, samples }
 }
 
 // The dump carries two 16 MB log segments, mostly records of the seeding that Postgres has already checkpointed
@@ -62,7 +64,7 @@ function clearSpentWal(tar: Buffer, current: string, used: number) {
 }
 
 async function main() {
-  const database = await sampleDatabase()
+  const { database, samples } = await sampleDatabase()
   await build({ ...config, configFile: false })
 
   const pglite = join(root, 'node_modules/@electric-sql/pglite/dist')
@@ -79,8 +81,9 @@ async function main() {
   if (/<\/style/i.test(css)) throw new Error('the stylesheet would end its own <style> tag')
   const page = readFileSync(join(demo, 'page.html'), 'utf8')
     .replace('/*APP_CSS*/', () => css)
-    .replace('/*TRIAL_FILES*/[]', () => JSON.stringify(files.map(([name, script]) => ({ name, script: `./${script}` }))))
-  writeFileSync(join(out, 'index.html'), page)
+    .replace('/*TRIAL_SAMPLES*/[]', () => JSON.stringify(samples).replace(/</g, '\\u003c'))
+    .replace('/*TRIAL_FILES*/[]', () => JSON.stringify(files.map(([name, script]) => ({ name, script }))))
+  writeFileSync(join(out, 'trial.html'), page)
 
   for (const f of readdirSync(out)) {
     const { size } = statSync(join(out, f))

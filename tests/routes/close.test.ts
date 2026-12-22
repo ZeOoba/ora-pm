@@ -137,10 +137,11 @@ describe('closing a month from start to finish', () => {
   it('adoption, settings and input checks', async () => {
     const co = await company('accrual', 1)
     await openBooks(co, 'accrual')
+    expect(await refused(422, '/api/gl/periods/lock', { body: { entity_id: co.id, period_start: '2026-05-01' } })).toMatch(/Month-end close/)
     expect(await refused(403, '/api/close/adopt', { body: { entity_ids: [co.id], month: '2026-06' }, admin: BOOKKEEPER })).toMatch(/approver/)
     expect(await ok('/api/close/adopt', { body: { entity_ids: [co.id], month: '2026-06' } })).toEqual({ changed: 1 })
     expect(await ok('/api/close/adopt', { body: { entity_ids: [co.id], month: '2026-07' } })).toEqual({ changed: 0 })
-    await ok('/api/gl/periods/lock', { body: { entity_id: co.id, period_start: '2026-05-01' } }) // before adoption: as today
+    await ok('/api/gl/periods/lock', { body: { entity_id: co.id, period_start: '2026-05-01' } }) // before its close starts
     await refused(422, '/api/gl/periods/lock', { body: { entity_id: co.id, period_start: '2026-06-01' } })
     await ok(`/api/close/${co.id}/settings`, { method: 'PUT', body: { undeposited_days: 3 } })
     expect(await ok<ClosePackage>(`/api/close/${co.id}/2026-06`)).toMatchObject({ adopted_from: '2026-06-01', undeposited_days: 3 })
@@ -193,6 +194,7 @@ describe('tenant checks agree with the posting planners on random histories', ()
          WHERE id = (SELECT id FROM payments WHERE ${mine} AND stripe_status IN ('processing', 'succeeded') ORDER BY md5(id::text || '${round}') LIMIT 1);`)
       if (round === 3) {
         await postAr(co.id, '2026-05-31')
+        await ok('/api/close/adopt', { body: { entity_ids: [co.id], month: '2026-06' } })
         await ok('/api/gl/periods/lock', { body: { entity_id: co.id, period_start: '2026-05-01' } })
         locked = '2026-05-31'
       } else if (r(3)) await postAr(co.id, [...MONTH_ENDS, '2026-10-31'][r(5)])

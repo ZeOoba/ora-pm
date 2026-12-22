@@ -70,7 +70,7 @@ async function loadMonth(db: Db, entityId: string, month: string, chart: ChartAc
     const cmp = compareRows(cents.data as CompareCents[], chart)
     return { data: { trial_balance: trialBalance, ...cmp, tied: trialBalance !== null && cmp.unexplained_cents === 0, explanations: expl.data.map((x) => ({ ...x, amount_cents: Number(x.amount_cents) })) } }
   } catch (e) {
-    return { error: { message: (e as Error).message } }
+    return { error: e instanceof Error ? e : new Error('comparison failed') } // callers log it through dbError and show a plain message
   }
 }
 

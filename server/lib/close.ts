@@ -42,6 +42,8 @@ export type CloseTrialBalance = {
 }
 /** What the statements page prints: check results, trial balance and notes for one company and month. */
 export type ClosePackage = CloseRow & { trial_balance: CloseTrialBalance | null }
+/** A property with tenant activity in the month that belongs to no company. */
+export type UnassignedProperty = { id: string; name: string }
 export type HistoryItem = { entity_id: string; month: string; how: 'closed' | 'locked'; closed_on: string; days_to_close: number }
 export type RecurringDue = {
   template_id: string; entity_id: string; entity_name: string; name: string; entry_date: string; amount_cents: number

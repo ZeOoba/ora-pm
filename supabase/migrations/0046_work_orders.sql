@@ -20,8 +20,11 @@
 --       included), revived or deleted.
 --   W7. A tenant's actions reach only a request of that tenant that is shared with it, and can only add a
 --       note while it is open, or cancel a request the tenant opened before work is assigned or paid for.
+--   W8. A cost goes on a live bill of the same vendor and company that is large enough for it. What one
+--       tenant is charged for and what the same bill shares with all tenants never pass the bill
+--       (wo_bill_conflict; checked when charging, when linking and, in 0043, when approving the bill).
 --
--- ORDERING: requires 0016, 0023 (gl_today) and 0042 (vendors). Re-runnable. SECURITY INVOKER functions
+-- ORDERING: requires 0016, 0023 (gl_today), 0042 (vendors) and 0043 (bills). Re-runnable. SECURITY INVOKER functions
 -- with search_path = public, pg_temp. Messages for the user start with 'gl: '.
 
 CREATE TABLE IF NOT EXISTS work_order_settings (
@@ -170,8 +173,8 @@ CREATE TABLE IF NOT EXISTS work_order_costs (
   amount_cents BIGINT NOT NULL CONSTRAINT work_order_costs_amount CHECK (amount_cents BETWEEN 1 AND 1000000000),
   invoice_number TEXT CONSTRAINT work_order_costs_invoice CHECK (length(invoice_number) <= 100),
   description TEXT NOT NULL CONSTRAINT work_order_costs_description CHECK (btrim(description) <> '' AND length(description) <= 500),
-  -- The bill that pays this cost. No foreign key here: bills arrive in their own migration.
-  bill_id UUID,
+  -- The bill that pays this cost (0043). Deleting a draft bill lets go of its costs.
+  bill_id UUID REFERENCES bills(id) ON DELETE SET NULL,
   created_by TEXT NOT NULL CONSTRAINT work_order_costs_by CHECK (btrim(created_by) <> ''),
   created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
   last_actor TEXT NOT NULL,
@@ -442,7 +445,62 @@ CREATE TRIGGER work_order_events_immutable BEFORE UPDATE OR DELETE ON work_order
 DROP TRIGGER IF EXISTS work_order_photos_immutable ON work_order_photos;
 CREATE TRIGGER work_order_photos_immutable BEFORE UPDATE OR DELETE ON work_order_photos FOR EACH ROW EXECUTE FUNCTION wo_reject_change();
 
+-- Why a bill (0043) and the tenant charges for its work orders recover the same money twice, or NULL. A line
+-- shared with tenants goes to all of them; a chargeback bills one. Together they may not pass the bill.
+-- p_work_order_id, p_charge_cents: a charge about to be recorded.
+CREATE OR REPLACE FUNCTION wo_bill_conflict(p_bill_id UUID, p_work_order_id UUID, p_charge_cents BIGINT) RETURNS TEXT
+LANGUAGE sql STABLE
+SET search_path = public, pg_temp
+AS $$
+  SELECT CASE WHEN x.shared > 0 AND x.charged > 0 AND x.shared + x.charged > b.total_cents THEN
+           format('one tenant is charged for %s of the work on bill %s, and %s of that bill is shared with tenants: together more than the bill. Mark that part of the bill as not shared, or do not charge the one tenant',
+             wo_dollars(x.charged), b.bill_number, wo_dollars(x.shared)) END
+    FROM bills b, LATERAL (
+      SELECT (SELECT coalesce(sum(l.amount_cents), 0) FROM bill_lines l WHERE l.bill_id = b.id AND l.recoverable)::bigint AS shared,
+             (SELECT coalesce(sum(LEAST(k.cost, k.charge)), 0) FROM (
+                SELECT sum(c.amount_cents) AS cost, CASE WHEN c.work_order_id = p_work_order_id THEN p_charge_cents ELSE
+                         coalesce((SELECT sum(w.amount_cents) FROM work_order_charges w JOIN charges h ON h.id = w.charge_id WHERE w.work_order_id = c.work_order_id AND h.voided_at IS NULL), 0) END AS charge
+                  FROM work_order_costs c WHERE c.bill_id = b.id AND c.voided_at IS NULL GROUP BY c.work_order_id) k)::bigint AS charged) x
+   WHERE b.id = p_bill_id
+$$;
+
+-- Called by ap_bill_warnings (0043): a draft that shares a cost which looks like work a tenant was charged for.
+CREATE OR REPLACE FUNCTION wo_bill_warnings(p_bill_id UUID) RETURNS TABLE (code TEXT, message TEXT, needs_ack BOOLEAN)
+LANGUAGE sql STABLE
+SET search_path = public, pg_temp
+AS $$
+  SELECT DISTINCT 'tenant_charged'::text, format('A tenant at %s was already charged %s for the work order "%s", whose cost looks like this bill. If it is the same work, do not share it with tenants, or it is paid for twice.', p.name, wo_dollars(w.amount_cents), o.title), TRUE
+    FROM bills b JOIN bill_lines l ON l.bill_id = b.id AND l.recoverable JOIN properties p ON p.id = l.property_id
+    JOIN work_orders o ON o.property_id = l.property_id
+    JOIN work_order_costs c ON c.work_order_id = o.id AND c.voided_at IS NULL AND c.bill_id IS DISTINCT FROM b.id
+    JOIN work_order_charges w ON w.work_order_id = o.id JOIN charges h ON h.id = w.charge_id AND h.voided_at IS NULL
+   WHERE b.id = p_bill_id AND b.kind = 'bill' AND (c.vendor_id IS NULL OR c.vendor_id = b.vendor_id)
+     AND (regexp_replace(lower(coalesce(c.invoice_number, '')), '[^a-z0-9]', '', 'g') = b.number_key
+          OR (c.amount_cents IN (b.total_cents, l.amount_cents) AND abs(c.cost_date - b.bill_date) <= 60))
+$$;
+
 -- ── W5: costs ──────────────────────────────────────────────────────────────────────────────────
+-- The bill a cost is put on: live, from the same vendor and company, and large enough for its costs.
+CREATE OR REPLACE FUNCTION wo_check_cost_bill(p_work_order_id UUID, p_cost_id UUID, p_vendor_id UUID, p_amount_cents BIGINT, p_bill_id UUID) RETURNS void
+LANGUAGE plpgsql
+SET search_path = public, pg_temp
+AS $$
+DECLARE
+  b bills%ROWTYPE;
+BEGIN
+  SELECT * INTO b FROM bills WHERE id = p_bill_id FOR UPDATE;
+  IF NOT FOUND OR b.status = 'void' OR b.kind <> 'bill' THEN
+    RAISE EXCEPTION 'gl: choose a bill that is entered and not void' USING ERRCODE = 'check_violation';
+  ELSIF p_vendor_id IS NOT NULL AND p_vendor_id <> b.vendor_id THEN
+    RAISE EXCEPTION 'gl: that bill is from another vendor' USING ERRCODE = 'check_violation';
+  ELSIF b.entity_id IS DISTINCT FROM (SELECT p.gl_entity_id FROM work_orders w JOIN properties p ON p.id = w.property_id WHERE w.id = p_work_order_id) THEN
+    RAISE EXCEPTION 'gl: that bill belongs to another company' USING ERRCODE = 'check_violation';
+  ELSIF p_amount_cents + (SELECT coalesce(sum(amount_cents), 0) FROM work_order_costs WHERE bill_id = b.id AND voided_at IS NULL AND id <> p_cost_id) > b.total_cents THEN
+    RAISE EXCEPTION 'gl: the costs on bill % would come to more than the bill', b.bill_number USING ERRCODE = 'check_violation';
+  END IF;
+END;
+$$;
+
 CREATE OR REPLACE FUNCTION wo_guard_cost() RETURNS trigger
 LANGUAGE plpgsql
 SET search_path = public, pg_temp
@@ -451,6 +509,9 @@ DECLARE
   v_wo work_orders%ROWTYPE;
   v_limit BIGINT;
 BEGIN
+  IF TG_OP = 'INSERT' AND NEW.bill_id IS NOT NULL THEN
+    RAISE EXCEPTION 'gl: add the cost first, then put it on its bill' USING ERRCODE = 'check_violation';
+  END IF;
   IF TG_OP = 'INSERT' THEN
     -- W3: finished orders leave the open list, so a cost that needs approval must reopen one first.
     SELECT * INTO v_wo FROM work_orders WHERE id = NEW.work_order_id FOR UPDATE;
@@ -474,7 +535,10 @@ BEGIN
      ROW(OLD.id, OLD.request_id, OLD.work_order_id, OLD.vendor_id, OLD.cost_date, OLD.amount_cents, OLD.invoice_number, OLD.description, OLD.created_by, OLD.created_at) THEN
     RAISE EXCEPTION 'gl: a recorded cost cannot change; void it and add the right one' USING ERRCODE = 'restrict_violation';
   END IF;
-  IF NEW.voided_at IS NOT NULL AND (OLD.bill_id IS NOT NULL OR NEW.bill_id IS NOT NULL) THEN
+  IF NEW.bill_id IS NOT NULL AND NEW.bill_id IS DISTINCT FROM OLD.bill_id THEN
+    PERFORM wo_check_cost_bill(NEW.work_order_id, NEW.id, NEW.vendor_id, NEW.amount_cents, NEW.bill_id);
+  END IF;
+  IF NEW.voided_at IS NOT NULL AND EXISTS (SELECT 1 FROM bills WHERE id IN (OLD.bill_id, NEW.bill_id) AND status <> 'void') THEN
     RAISE EXCEPTION 'gl: this cost is on a bill; take it off the bill first' USING ERRCODE = 'restrict_violation';
   END IF;
   RETURN NEW;
@@ -496,6 +560,11 @@ BEGIN
       'reason', NEW.void_reason, 'bill_id', NEW.bill_id));
   -- The guard on work_orders recomputes cost_cents.
   UPDATE work_orders SET version = version + 1, last_actor_kind = 'admin', last_actor = NEW.last_actor WHERE id = NEW.work_order_id;
+  -- Checked once the link is in place. A draft bill is checked again when it is approved.
+  IF TG_OP = 'UPDATE' AND NEW.bill_id IS DISTINCT FROM OLD.bill_id AND EXISTS (SELECT 1 FROM bills WHERE id = NEW.bill_id AND status = 'approved')
+     AND wo_bill_conflict(NEW.bill_id, NULL, 0) IS NOT NULL THEN
+    RAISE EXCEPTION 'gl: %', wo_bill_conflict(NEW.bill_id, NULL, 0) USING ERRCODE = 'check_violation';
+  END IF;
   RETURN NULL;
 END;
 $$;
@@ -510,6 +579,7 @@ AS $$
 DECLARE
   v_wo work_orders%ROWTYPE;
   v_c charges%ROWTYPE;
+  v_conflict TEXT;
 BEGIN
   SELECT * INTO v_wo FROM work_orders WHERE id = NEW.work_order_id FOR UPDATE;
   IF NOT FOUND THEN
@@ -535,6 +605,13 @@ BEGIN
   IF v_c.type IS DISTINCT FROM 'other' OR v_c.lease_id IS DISTINCT FROM NEW.lease_id OR v_c.amount * 100 IS DISTINCT FROM NEW.amount_cents::numeric
      OR v_c.voided_at IS NOT NULL OR v_c.idempotency_key IS DISTINCT FROM 'work_order:' || NEW.work_order_id::text || ':' || NEW.attempt::text THEN
     RAISE EXCEPTION 'gl: the tenant charge does not match this work order' USING ERRCODE = 'check_violation';
+  END IF;
+  -- FOR UPDATE: approval holds the same rows, so a bill cannot be approved as shared while this is recorded.
+  PERFORM 1 FROM bills WHERE id IN (SELECT bill_id FROM work_order_costs WHERE work_order_id = NEW.work_order_id AND voided_at IS NULL) ORDER BY id FOR UPDATE;
+  SELECT min(wo_bill_conflict(b.id, NEW.work_order_id, NEW.amount_cents)) INTO v_conflict FROM bills b
+   WHERE b.status = 'approved' AND b.id IN (SELECT bill_id FROM work_order_costs WHERE work_order_id = NEW.work_order_id AND voided_at IS NULL);
+  IF v_conflict IS NOT NULL THEN
+    RAISE EXCEPTION 'gl: %', v_conflict USING ERRCODE = 'check_violation';
   END IF;
   NEW.cost_cents := v_wo.cost_cents;
   RETURN NEW;
@@ -887,7 +964,8 @@ BEGIN
   IF NOT FOUND THEN
     RAISE EXCEPTION 'gl: cost not found' USING ERRCODE = 'no_data_found';
   END IF;
-  IF p_bill_id IS NOT NULL AND v_bill IS NOT NULL AND v_bill <> p_bill_id THEN
+  -- A voided bill no longer pays for anything, so its costs can move to the one that replaced it.
+  IF p_bill_id IS NOT NULL AND v_bill IS NOT NULL AND v_bill <> p_bill_id AND EXISTS (SELECT 1 FROM bills WHERE id = v_bill AND status <> 'void') THEN
     RAISE EXCEPTION 'gl: this cost is already on another bill' USING ERRCODE = 'unique_violation';
   END IF;
   IF v_bill IS DISTINCT FROM p_bill_id THEN
@@ -1005,6 +1083,7 @@ BEGIN
     'wo_update(uuid, integer, jsonb, text, boolean, text)', 'wo_add_note(uuid, text, boolean, jsonb, text)',
     'wo_tenant_action(uuid, uuid, text, text, jsonb, text)',
     'wo_add_cost(uuid, uuid, uuid, date, bigint, text, text, text)', 'wo_void_cost(uuid, uuid, text, text)', 'wo_link_bill(uuid, uuid, text)',
+    'wo_bill_conflict(uuid, uuid, bigint)', 'wo_bill_warnings(uuid)', 'wo_check_cost_bill(uuid, uuid, uuid, bigint, uuid)',
     'wo_charge_tenant(uuid, integer, uuid, bigint, date, text, text, text)', 'wo_void_charge(uuid, uuid, text, text)'] LOOP
     EXECUTE 'REVOKE EXECUTE ON FUNCTION ' || f || ' FROM PUBLIC, anon, authenticated';
     EXECUTE 'GRANT EXECUTE ON FUNCTION ' || f || ' TO service_role';

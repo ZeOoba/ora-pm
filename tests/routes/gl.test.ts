@@ -106,6 +106,16 @@ describe('POST /api/gl/journal/:id/reverse', () => {
 })
 
 describe('POST /api/gl/periods/lock', () => {
+  const closeStarts = (month: string | null) => mockFrom.mockImplementation((t: string) => pgTable(t === 'gl_close_settings' && month ? [{ entity_id: E, adopted_from: month }] : []))
+  beforeEach(() => closeStarts('2026-10-01'))
+  it('a company that has not chosen where its close starts is sent to the close page', async () => {
+    admin.email = LOCKER
+    closeStarts(null)
+    const res = await post('/api/gl/periods/lock', { entity_id: E, period_start: '2026-09-01' })
+    expect(res.status).toBe(422)
+    expect(((await res.json()) as { error: string }).error).toContain('Month-end close')
+    expect(mockRpc).not.toHaveBeenCalled()
+  })
   it('only the GL_PERIOD_LOCK_EMAILS approver can lock', async () => {
     expect((await post('/api/gl/periods/lock', { entity_id: E, period_start: '2026-09-01' })).status).toBe(403)
     expect(mockRpc).not.toHaveBeenCalled()

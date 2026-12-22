@@ -47,7 +47,7 @@ export function ClosePage() {
           ))}
         </nav>
       </div>
-      {company ? <CompanyClose key={`${company}-${month}`} entityId={company} month={month} onBack={() => go({ company: null })} />
+      {company ? <CompanyClose key={`${company}-${month}`} entityId={company} month={month} onBack={() => go({ company: null })} onOpen={(id) => go({ company: id })} />
         : view === 'recurring' ? <RecurringEntries key={month} month={month} />
           : view === 'history' ? <ClosingTimes month={month} />
             : <Companies month={month} onOpen={(id) => go({ company: id })} />}
@@ -55,7 +55,7 @@ export function ClosePage() {
   )
 }
 
-type Board = { data: { month: string; can_sign: boolean; companies: CloseRow[] } }
+type Board = { data: { month: string; can_sign: boolean; companies: CloseRow[]; unassigned: { id: string; name: string }[] } }
 
 function CheckCell({ check, row }: { check: CloseCheck; row: CloseRow }) {
   if (check.status === 'not_applicable') return <span className="text-muted-foreground" title={check.detail}><span aria-hidden>–</span><span className="sr-only">{CHECK_LABEL.not_applicable}</span></span>
@@ -76,6 +76,7 @@ function Companies({ month, onOpen }: { month: string; onOpen: (id: string) => v
   const done = active.filter((r) => r.status === 'closed').length
   const onTime = active.filter((r) => r.status === 'closed' && (r.days_to_close ?? 99) <= TARGET_DAYS).length
   const loose = active.filter((r) => !r.adopted_from)
+  const unassigned = board.data?.data.unassigned ?? []
   const adopt = useMutation({
     mutationFn: () => api.post<{ data: { changed: number } }>('/close/adopt', { entity_ids: loose.map((r) => r.entity.id), month }),
     onSuccess: (r) => { toast.success(`${r.data.changed} companies now lock only through a close`); setAdopting(false); void qc.invalidateQueries({ queryKey: ['close'] }) },
@@ -89,6 +90,12 @@ function Companies({ month, onOpen }: { month: string; onOpen: (id: string) => v
           <strong>{done} of {active.length}</strong> companies closed for {monthLabel(month)}, {onTime} by day {TARGET_DAYS}.
           {rows.length > active.length && ` ${rows.length - active.length} have no books for this month.`}
         </p>
+        {unassigned.length > 0 && (
+          <Card className="flex flex-wrap items-center justify-between gap-3 p-4">
+            <p className="min-w-0 break-words text-sm text-foreground">{unassigned.map((p) => p.name).join(', ')} {unassigned.length === 1 ? 'has' : 'have'} tenant activity this month but {unassigned.length === 1 ? 'belongs' : 'belong'} to no company, so no check here can see it.</p>
+            <Link to="/books/ar-posting" className="text-sm font-medium text-navy underline underline-offset-2">Assign in AR posting</Link>
+          </Card>
+        )}
         {board.data?.data.can_sign && loose.length > 0 && (
           <Card className="flex flex-wrap items-center justify-between gap-3 p-4">
             <p className="text-sm text-foreground">{loose.length} {loose.length === 1 ? 'company' : 'companies'} can still be locked without these checks.</p>

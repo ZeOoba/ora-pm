@@ -45,10 +45,14 @@
 --       and tied-out cash LLCs must match the account's opening balance to the cent; a cash LLC not yet
 --       tied out may not exceed it, and the tie-out then checks it exactly. While a list is live, the
 --       opening balance cannot be reversed.
---   S5  Refunds, applications and transfers are limited to collected money, on their date and today.
+--   S5  Refunds, applications and transfers are limited to collected money, on their date and every later one;
+--       a void cannot break that either. While a voided deposit charge (or, on a cash LLC, a returned payment)
+--       of the lease is not in the ledger yet, nothing is available: post tenant activity first.
 --   S6  No double count between the two doors (above).
 --   S7  A record is immutable. It is corrected by a void, which reverses its entry in the same
---       transaction. An application to rent can be voided until its payment is in the ledger.
+--       transaction. An application to rent can be voided until its payment is in the ledger, dated in the
+--       same month: the void deletes the payment, so a month with the application but not its void would
+--       show deposits and undeposited funds too low for good.
 --   S8  A lease with deposit records cannot move to another LLC (gl_lease_ar_held).
 -- Income: only 'applied' records can reach an income account, never receipt, refund or transfer.
 -- Interest owed to the tenant: Dr an expense account / Cr deposits, on the day it is credited to the
@@ -163,7 +167,7 @@ AS $$
     -- Billed, accrual: the tenant-activity lines on the deposits account.
     SELECT c.lease_id, e.entry_date, 'billed_' || p.kind, sum(l.credit_cents - l.debit_cents)::bigint, c.id, e.id
       FROM gl_ar_postings p JOIN charges c ON c.id = p.source_id JOIN gl_journal_entries e ON e.id = p.entry_id
-      JOIN gl_journal_lines l ON l.entry_id = e.id AND l.account_id = (SELECT id FROM acct)
+      JOIN gl_journal_lines l ON l.entry_id = e.id AND l.entity_id = p_entity_id AND l.account_id = (SELECT id FROM acct)
      WHERE p.entity_id = p_entity_id AND p.kind IN ('charge', 'charge_void', 'charge_void_pre')
        AND (p_lease_id IS NULL OR c.lease_id = p_lease_id)
      GROUP BY c.lease_id, e.entry_date, p.kind, c.id, e.id
@@ -171,7 +175,7 @@ AS $$
     -- Billed, cash: what each cash event moved into or out of the deposits account.
     SELECT x.lease_id, e.entry_date, 'billed_cash_' || x.kind, sum(l.credit_cents - l.debit_cents)::bigint, x.source_id, e.id
       FROM gl_ar_cash_events x JOIN gl_ar_cash_entries n ON n.event_id = x.id JOIN gl_journal_entries e ON e.id = n.entry_id
-      JOIN gl_journal_lines l ON l.entry_id = e.id AND l.account_id = (SELECT id FROM acct)
+      JOIN gl_journal_lines l ON l.entry_id = e.id AND l.entity_id = p_entity_id AND l.account_id = (SELECT id FROM acct)
      WHERE x.entity_id = p_entity_id AND (p_lease_id IS NULL OR x.lease_id = p_lease_id)
      GROUP BY x.lease_id, e.entry_date, x.kind, x.source_id, e.id
     UNION ALL
@@ -223,6 +227,36 @@ AS $$
     FROM dep
 $$;
 
+-- Voided deposit charges the ledger still holds and, on a cash LLC, returned payments it still counts on leases
+-- with a billed deposit: the register will drop when they post. on_date: when the void or return happened.
+CREATE OR REPLACE FUNCTION deposit_unposted_reversals(p_entity_id UUID, p_lease_id UUID)
+RETURNS TABLE (lease_id UUID, source_id UUID, on_date DATE)
+LANGUAGE sql STABLE
+SET search_path = public, pg_temp
+AS $$
+  SELECT c.lease_id, c.id, GREATEST(gl_central_date(c.voided_at), c.charge_date)
+    FROM charges c JOIN gl_entities g ON g.id = p_entity_id
+    LEFT JOIN gl_ar_tieout_items i ON i.kind = 'charge' AND i.source_id = c.id
+   WHERE c.type = 'security_deposit' AND c.voided_at IS NOT NULL AND c.amount > 0
+     AND (p_lease_id IS NULL OR c.lease_id = p_lease_id) AND gl_lease_entity(c.lease_id) = p_entity_id
+     AND (coalesce(i.counted, false)
+          OR EXISTS (SELECT 1 FROM gl_ar_postings x WHERE x.kind = 'charge' AND x.source_id = c.id)
+          OR EXISTS (SELECT 1 FROM gl_ar_cash_events x WHERE x.kind = 'charge' AND x.source_id = c.id)
+          -- accrual, before the tie-out: still inside the opening balance
+          OR (g.accounting_basis = 'accrual' AND i.source_id IS NULL AND c.charge_date < g.ledger_start_date AND gl_central_date(c.voided_at) >= g.ledger_start_date))
+     AND NOT EXISTS (SELECT 1 FROM gl_ar_postings x WHERE x.kind IN ('charge_void', 'charge_void_pre') AND x.source_id = c.id)
+     AND NOT EXISTS (SELECT 1 FROM gl_ar_cash_events x WHERE x.kind = 'charge_void' AND x.source_id = c.id)
+  UNION ALL
+  SELECT p.lease_id, p.id, GREATEST(coalesce(gl_central_date(p.status_changed_at), p.payment_date), p.payment_date)
+    FROM payments p JOIN gl_entities g ON g.id = p_entity_id AND g.accounting_basis = 'cash'
+   WHERE p.method = 'ach_stripe' AND p.stripe_status IN ('failed', 'returned')
+     AND (p_lease_id IS NULL OR p.lease_id = p_lease_id) AND gl_lease_entity(p.lease_id) = p_entity_id
+     AND EXISTS (SELECT 1 FROM charges c WHERE c.lease_id = p.lease_id AND c.type = 'security_deposit' AND c.amount > 0)
+     AND (EXISTS (SELECT 1 FROM gl_ar_cash_events x WHERE x.kind = 'payment' AND x.source_id = p.id)
+          OR EXISTS (SELECT 1 FROM gl_ar_tieout_items i WHERE i.kind = 'payment' AND i.source_id = p.id AND i.counted))
+     AND NOT EXISTS (SELECT 1 FROM gl_ar_cash_events x WHERE x.kind = 'payment_return' AND x.source_id = p.id)
+$$;
+
 -- What the tenant owes in the app as of a date (NULL = everything recorded).
 CREATE OR REPLACE FUNCTION deposit_tenant_owes(p_lease_id UUID, p_as_of DATE) RETURNS BIGINT
 LANGUAGE sql STABLE
@@ -239,7 +273,8 @@ RETURNS TABLE (lease_id UUID, held_cents BIGINT, uncollected_cents BIGINT, avail
 LANGUAGE sql STABLE
 SET search_path = public, pg_temp
 AS $$
-  SELECT b.lease_id, b.held, u.in_books, GREATEST(0, b.held - u.in_books)
+  SELECT b.lease_id, b.held, u.in_books,
+         CASE WHEN EXISTS (SELECT 1 FROM deposit_unposted_reversals(p_entity_id, b.lease_id)) THEN 0 ELSE GREATEST(0, b.held - u.in_books) END
     FROM (SELECT m.lease_id, sum(m.cents)::bigint AS held FROM deposit_movements(p_entity_id, NULL) m WHERE m.moved_on <= p_as_of GROUP BY m.lease_id) b
     CROSS JOIN LATERAL deposit_unpaid(b.lease_id, p_as_of, NULL) u
 $$;
@@ -345,9 +380,35 @@ BEGIN
     SELECT m.moved_on, (sum(sum(m.cents)) OVER (ORDER BY m.moved_on))::bigint AS bal FROM deposit_movements(p_entity_id, p_lease_id) m GROUP BY m.moved_on) x
    WHERE x.bal < 0 ORDER BY x.moved_on LIMIT 1;
   IF FOUND THEN
-    RAISE EXCEPTION 'gl: this would leave the deposit of % at % on %. A deposit cannot go below zero. If tenant activity is not posted yet, post it first; if the deposit was already refunded or applied, void that record first',
+    RAISE EXCEPTION 'gl: this would leave the deposit of % at % on %. A deposit cannot go below zero. If tenant activity is not posted yet, post it first; if the deposit was already refunded or applied, void that record first; if the opening list put it on another lease, record it as moved from that lease',
       deposit_lease_label(p_lease_id), deposit_usd(v_bal), v_on USING ERRCODE = 'check_violation';
   END IF;
+END;
+$$;
+
+-- S5: from p_from on, the lease holds at least the part that is billed but not collected. p_cents is what the
+-- record being checked takes out (NULL when a void takes back money that came in). A negative balance is left to S3, which names it better.
+CREATE OR REPLACE FUNCTION deposit_assert_collected(p_entity_id UUID, p_lease_id UUID, p_from DATE, p_cents BIGINT, p_except_payment UUID) RETURNS void
+LANGUAGE plpgsql
+SET search_path = public, pg_temp
+AS $$
+DECLARE
+  v_d DATE;
+  v_held BIGINT;
+  v_books BIGINT;
+BEGIN
+  FOR v_d IN SELECT p_from UNION SELECT GREATEST(p_from, gl_today())
+             UNION SELECT m.moved_on FROM deposit_movements(p_entity_id, p_lease_id) m WHERE m.moved_on > p_from ORDER BY 1 LOOP
+    SELECT u.in_books INTO v_books FROM deposit_unpaid(p_lease_id, v_d, p_except_payment) u;
+    CONTINUE WHEN v_books = 0;
+    SELECT coalesce(sum(m.cents), 0) INTO v_held FROM deposit_movements(p_entity_id, p_lease_id) m WHERE m.moved_on <= v_d;
+    IF v_held >= 0 AND v_held < v_books THEN
+      IF p_cents IS NULL THEN
+        RAISE EXCEPTION 'gl: after this void, % more of the deposit of % would be refunded or applied by % than was collected. Void the refund or application first', deposit_usd(v_books - v_held), deposit_lease_label(p_lease_id), v_d USING ERRCODE = 'check_violation';
+      END IF;
+      RAISE EXCEPTION 'gl: only % of the deposit of % had been collected by %; the rest is billed and unpaid', deposit_usd(GREATEST(0, v_held + p_cents - v_books)), deposit_lease_label(p_lease_id), v_d USING ERRCODE = 'check_violation';
+    END IF;
+  END LOOP;
 END;
 $$;
 
@@ -362,8 +423,7 @@ DECLARE
   v_type TEXT;
   v_want TEXT[];
   v_unpaid RECORD;
-  v_held BIGINT;
-  v_d DATE;
+  v_neg UUID;
   v_list BIGINT;
   v_paid BIGINT;
   v_open BIGINT;
@@ -403,6 +463,18 @@ BEGIN
       RAISE EXCEPTION 'gl: the opening deposit list is %, plus % already matched in the tenant tie-out, but the opening balance holds % (difference %)',
         deposit_usd(v_list), deposit_usd(v_paid), deposit_usd(v_open), deposit_usd(v_open - v_list - v_paid) USING ERRCODE = 'check_violation';
     END IF;
+    -- S6, cash: the next rent check would pay the billed copy and never reach income.
+    IF v.voided_on IS NULL AND g.accounting_basis = 'cash' THEN
+      SELECT * INTO v_unpaid FROM deposit_unpaid(v.lease_id, v.event_date, NULL);
+      IF v_unpaid.total > 0 AND EXISTS (SELECT 1 FROM charges c WHERE c.lease_id = v.lease_id AND c.type = 'security_deposit' AND c.voided_at IS NULL AND c.amount > 0 AND c.charge_date <= v.event_date) THEN
+        RAISE EXCEPTION 'gl: % is on the opening list, but the app also shows % of a deposit billed before the books start and unpaid. If it is the same deposit, void that charge; if it is a second one, void it and bill it again dated after the start', deposit_lease_label(v.lease_id), deposit_usd(v_unpaid.total) USING ERRCODE = 'check_violation';
+      END IF;
+    END IF;
+    -- S3 for the leases left off the list too (a billed one voided since the start).
+    IF v_list > 0 THEN
+      SELECT m.lease_id INTO v_neg FROM deposit_movements(v.entity_id, NULL) m GROUP BY m.lease_id HAVING sum(m.cents) < 0 ORDER BY m.lease_id LIMIT 1;
+      IF FOUND THEN PERFORM deposit_assert_lease(v.entity_id, v_neg); END IF;
+    END IF;
     PERFORM deposit_assert_lease(v.entity_id, v.lease_id);
     RETURN;
   END IF;
@@ -417,8 +489,9 @@ BEGIN
     SELECT account_type INTO v_type FROM gl_accounts WHERE id = v.account_id;
     v_want := CASE v.kind WHEN 'interest' THEN ARRAY['expense'] WHEN 'applied_damages' THEN ARRAY['income', 'expense'] ELSE ARRAY['asset', 'liability'] END;
     IF NOT v_type = ANY (v_want) OR v.account_id = v_dep
+       OR EXISTS (SELECT 1 FROM gl_account_roles WHERE entity_id = v.entity_id AND account_id = v.account_id AND role IN ('accounts_payable', 'due_from_affiliates', 'due_to_affiliates'))
        OR EXISTS (SELECT 1 FROM gl_ar_accounts WHERE entity_id = v.entity_id AND account_id = v.account_id AND role IN ('ar', 'prepaid_rent')) THEN
-      RAISE EXCEPTION 'gl: choose % account for this (not tenant receivables, prepaid rent or the deposits account itself)',
+      RAISE EXCEPTION 'gl: choose % account for this (not tenant receivables, prepaid rent, payables, due to or from affiliates, or the deposits account itself)',
         CASE v.kind WHEN 'interest' THEN 'an expense' WHEN 'applied_damages' THEN 'an income or repair expense' ELSE 'the bank or other balance sheet' END USING ERRCODE = 'check_violation';
     END IF;
   END IF;
@@ -435,14 +508,13 @@ BEGIN
       END IF;
     ELSIF v.kind NOT IN ('interest') THEN
       -- S5
-      FOREACH v_d IN ARRAY ARRAY[v.event_date, gl_today()] LOOP
-        SELECT * INTO v_unpaid FROM deposit_unpaid(v.lease_id, v_d, v.payment_id);
-        SELECT coalesce(sum(m.cents), 0) INTO v_held FROM deposit_movements(v.entity_id, v.lease_id) m WHERE m.moved_on <= v_d;
-        IF v_held >= 0 AND v_held < v_unpaid.in_books THEN
-          RAISE EXCEPTION 'gl: only % of the deposit of % had been collected by %; the rest is billed and unpaid', deposit_usd(GREATEST(0, v_held + v.cents - v_unpaid.in_books)), deposit_lease_label(v.lease_id), v_d USING ERRCODE = 'check_violation';
-        END IF;
-      END LOOP;
+      IF EXISTS (SELECT 1 FROM deposit_unposted_reversals(v.entity_id, v.lease_id)) THEN
+        RAISE EXCEPTION 'gl: % has a voided deposit charge or a returned payment that is not in the ledger yet. Post tenant activity first (Books, Post tenant activity)', deposit_lease_label(v.lease_id) USING ERRCODE = 'check_violation';
+      END IF;
+      PERFORM deposit_assert_collected(v.entity_id, v.lease_id, v.event_date, v.cents, v.payment_id);
     END IF;
+  ELSIF v.voided_on IS NOT NULL AND v.kind IN ('received', 'interest', 'transferred_lease') THEN
+    PERFORM deposit_assert_collected(v.entity_id, CASE v.kind WHEN 'transferred_lease' THEN v.to_lease_id ELSE v.lease_id END, v.voided_on, NULL, NULL);
   END IF;
 
   IF v.kind = 'applied_rent' THEN
@@ -538,8 +610,10 @@ BEGIN
   END IF;
   SELECT coalesce((SELECT c.lease_id FROM gl_ar_postings p JOIN charges c ON c.id = p.source_id WHERE p.entry_id = v_root AND p.kind LIKE 'charge%'),
                   (SELECT x.lease_id FROM gl_ar_cash_entries n JOIN gl_ar_cash_events x ON x.id = n.event_id WHERE n.entry_id = v_root)) INTO v_lease;
-  IF v_lease IS NULL OR NOT EXISTS (SELECT 1 FROM deposit_events WHERE lease_id = v_lease OR to_lease_id = v_lease) THEN
-    RETURN NULL;  -- not tenant activity, or nothing recorded here (billed deposits alone never go below zero)
+  IF v_lease IS NULL OR NOT EXISTS (SELECT 1 FROM deposit_events WHERE lease_id = v_lease OR to_lease_id = v_lease
+       -- Billed deposits alone go below zero one way: billed before the start, then left off the opening list.
+       OR (NEW.debit_cents > 0 AND entity_id = NEW.entity_id AND kind = 'opening' AND voided_on IS NULL)) THEN
+    RETURN NULL;  -- not tenant activity, or nothing recorded here
   END IF;
   IF NEW.credit_cents > 0 THEN
     SELECT d.cents, d.event_date INTO v_ev FROM deposit_events d
@@ -654,7 +728,8 @@ BEGIN
   SELECT * INTO v_old FROM deposit_events WHERE id = p_id;
   IF FOUND THEN
     IF v_old.lease_id = p_lease_id AND v_old.kind = p_kind AND v_old.event_date = p_event_date AND v_old.cents = p_cents
-       AND v_old.account_id IS NOT DISTINCT FROM p_account_id AND v_old.to_lease_id IS NOT DISTINCT FROM p_to_lease_id THEN
+       AND v_old.account_id IS NOT DISTINCT FROM p_account_id AND v_old.to_lease_id IS NOT DISTINCT FROM p_to_lease_id
+       AND v_old.voided_on IS NULL THEN
       RETURN p_id;
     END IF;
     RAISE EXCEPTION 'gl: that request was already used for a different deposit record' USING ERRCODE = 'unique_violation';
@@ -722,6 +797,10 @@ BEGIN
     PERFORM 1 FROM payments WHERE id = v.payment_id FOR UPDATE;
     IF gl_ar_held('payment', v.payment_id) THEN
       RAISE EXCEPTION 'gl: this application is already posted in tenant activity and cannot be voided. To restore the deposit, bill the tenant a security deposit charge for the same amount' USING ERRCODE = 'restrict_violation';
+    END IF;
+    IF pg_catalog.date_trunc('month', p_void_date::timestamp) <> pg_catalog.date_trunc('month', v.event_date::timestamp)
+       AND gl_first_open_date(v.entity_id, v.event_date) = v.event_date THEN
+      RAISE EXCEPTION 'gl: date this void in the month of the application (%), because its payment is removed as if it never happened', pg_catalog.to_char(v.event_date::timestamp, 'YYYY-MM') USING ERRCODE = 'check_violation';
     END IF;
   END IF;
   SET CONSTRAINTS deposit_events_check, gl_journal_lines_deposit_check DEFERRED;
@@ -1252,7 +1331,8 @@ BEGIN
     END IF;
     IF (SELECT account_type FROM gl_accounts WHERE id = v_acct) <> 'asset'
        OR EXISTS (SELECT 1 FROM gl_account_roles WHERE entity_id = v_entity AND account_id = v_acct)
-       OR EXISTS (SELECT 1 FROM gl_ar_accounts WHERE entity_id = v_entity AND account_id = v_acct AND role = 'ar') THEN
+       OR EXISTS (SELECT 1 FROM gl_ar_accounts WHERE entity_id = v_entity AND account_id = v_acct AND (role = 'ar' OR (role = 'undeposited_funds' AND v_side = 'from')))
+       OR EXISTS (SELECT 1 FROM gl_accounts WHERE id = v_acct AND qb_account_type = 'AR') THEN
       RAISE EXCEPTION 'gl: choose the bank account of % the money moved through', (SELECT name FROM gl_entities WHERE id = v_entity) USING ERRCODE = 'check_violation';
     END IF;
     IF v_set IS NOT NULL AND v_set IS DISTINCT FROM owner_current_set(v_entity, t.transfer_date) THEN
@@ -1474,7 +1554,15 @@ BEGIN
   SELECT * INTO t FROM owner_transfers WHERE id = p_id;
   IF FOUND THEN
     IF t.kind = p_kind AND t.treatment IS NOT DISTINCT FROM p_treatment AND t.from_entity_id IS NOT DISTINCT FROM p_from_entity_id
-       AND t.to_entity_id IS NOT DISTINCT FROM p_to_entity_id AND t.transfer_date = p_date AND t.cents = p_cents THEN
+       AND t.to_entity_id IS NOT DISTINCT FROM p_to_entity_id AND t.transfer_date = p_date AND t.cents = p_cents
+       AND t.from_account_id IS NOT DISTINCT FROM p_from_account_id AND t.to_account_id IS NOT DISTINCT FROM p_to_account_id
+       AND t.voided_on IS NULL AND t.split_reason IS NOT DISTINCT FROM NULLIF(btrim(p_split_reason), '')
+       AND (NOT v_custom OR NOT EXISTS (
+         (SELECT s.member_id, s.cents FROM owner_transfer_splits s WHERE s.transfer_id = p_id
+          EXCEPT ALL SELECT (r.value OPERATOR(pg_catalog.->>) 'member_id'::text)::uuid, (r.value OPERATOR(pg_catalog.->>) 'cents'::text)::bigint FROM jsonb_array_elements(p_splits) r)
+         UNION ALL
+         (SELECT (r.value OPERATOR(pg_catalog.->>) 'member_id'::text)::uuid, (r.value OPERATOR(pg_catalog.->>) 'cents'::text)::bigint FROM jsonb_array_elements(p_splits) r WHERE (r.value OPERATOR(pg_catalog.->>) 'cents'::text)::bigint <> 0
+          EXCEPT ALL SELECT s.member_id, s.cents FROM owner_transfer_splits s WHERE s.transfer_id = p_id))) THEN
       RETURN p_id;
     END IF;
     RAISE EXCEPTION 'gl: that request was already used for a different transfer' USING ERRCODE = 'unique_violation';
@@ -1672,16 +1760,25 @@ BEGIN
   SELECT count(*) INTO v_n FROM charges c
    WHERE c.type = 'security_deposit' AND c.voided_at IS NULL AND c.amount > 0 AND c.charge_date <= p_month_end AND (v_start IS NULL OR c.charge_date >= v_start)
      AND gl_lease_entity(c.lease_id) = p_entity_id AND NOT gl_ar_held('charge', c.id);
+  SELECT v_n + count(*) INTO v_n FROM deposit_unposted_reversals(p_entity_id, NULL) x WHERE x.on_date <= p_month_end;
   SELECT v_n + count(*) INTO v_n FROM deposit_events d
    WHERE d.entity_id = p_entity_id AND d.kind = 'applied_rent' AND d.voided_on IS NULL AND d.event_date <= p_month_end AND NOT gl_ar_held('payment', d.payment_id);
   -- Cash LLC: a deposit reaches the account when its payment posts, so an unposted payment on such a lease counts.
   SELECT v_n + count(*) INTO v_n FROM payments p JOIN gl_entities g ON g.id = p_entity_id AND g.accounting_basis = 'cash'
-   WHERE p.payment_date BETWEEN v_start AND p_month_end AND gl_lease_entity(p.lease_id) = p_entity_id AND gl_payment_counts(p.method, p.stripe_status)
+   WHERE p.payment_date BETWEEN v_start AND p_month_end
+     AND p.lease_id IN (SELECT l.id FROM leases l JOIN units u ON u.id = l.unit_id JOIN properties pr ON pr.id = u.property_id WHERE pr.gl_entity_id = p_entity_id)
+     AND gl_payment_counts(p.method, p.stripe_status)
      AND NOT gl_ar_held('payment', p.id) AND coalesce(p.idempotency_key, '') NOT LIKE 'deposit-apply:%'
      AND EXISTS (SELECT 1 FROM charges c WHERE c.lease_id = p.lease_id AND c.type = 'security_deposit' AND c.voided_at IS NULL);
   IF v_n > 0 THEN
     RETURN QUERY SELECT false, 0::bigint, format('Post tenant activity through %s: %s item(s) that affect deposits are not in the ledger yet.', p_month_end, v_n); RETURN;
   END IF;
+  -- The total can tie while one lease is short: a deposit listed under the wrong lease.
+  SELECT b.lease_id, b.held_cents INTO v FROM deposit_balances(p_entity_id, p_month_end) b WHERE b.held_cents < 0 ORDER BY b.held_cents, b.lease_id LIMIT 1;
+  IF FOUND THEN
+    RETURN QUERY SELECT false, 0::bigint, format('The deposit of %s is below zero (%s). It was probably listed under another lease: record it as moved from that lease.', deposit_lease_label(v.lease_id), deposit_usd(v.held_cents)); RETURN;
+  END IF;
+  SELECT * INTO v FROM deposit_tieout(p_entity_id, p_month_end);
   RETURN QUERY SELECT true, 0::bigint, format('Deposits held per lease equal the deposits account: %s.', deposit_usd(v.ledger_cents));
 END;
 $$;

@@ -64,3 +64,12 @@ describe('nav-config', () => {
     expect(breadcrumbFor('/nope')).toEqual([])
   })
 })
+
+describe('breadcrumbs for two-part addresses', () => {
+  it('names the Books page and the record beneath it', () => {
+    expect(breadcrumbFor('/books/bills')).toEqual([{ label: 'Books' }, { label: 'Bills', to: '/books/bills' }])
+    expect(breadcrumbFor('/books/bills/123').at(-1)).toEqual({ label: 'Detail' })
+    expect(breadcrumbFor('/leases/new')).toEqual([{ label: 'Portfolio' }, { label: 'Leases', to: '/leases' }, { label: 'New' }])
+    expect(breadcrumbFor('/books/no-such-page')).toEqual([])
+  })
+})

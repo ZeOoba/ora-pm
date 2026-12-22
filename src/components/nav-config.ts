@@ -119,11 +119,12 @@ export function isNavActive(pathname: string, to: string): boolean {
 /** Breadcrumb trail derived from nav-config + pathname; [] for paths outside the nav. */
 export function breadcrumbFor(pathname: string): Crumb[] {
   if (pathname === '/') return [{ label: 'Today', to: '/' }]
-  const [first, ...rest] = pathname.split('/').filter(Boolean)
-  const base = `/${first}`
+  const parts = pathname.split('/').filter(Boolean)
   for (const group of NAV_GROUPS) {
-    const item = group.items.find((i) => i.to === base)
+    // A page is one segment (/leases) or two (/books/bills); anything after it is a record.
+    const item = group.items.find((i) => i.to !== '/' && isNavActive(pathname, i.to))
     if (!item) continue
+    const rest = parts.slice(item.to.split('/').filter(Boolean).length)
     return [
       ...(group.heading ? [{ label: group.heading }] : []),
       { label: item.label, to: item.to },

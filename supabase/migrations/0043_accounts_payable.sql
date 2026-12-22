@@ -22,11 +22,13 @@
 --       rows are written once, in one transaction. Each cent is allocated to a bill line, never past the line.
 --   P6. Dates: a document posts on its own date, or on the first open day after it when that month is
 --       locked. Reports as of a date use the posting date, so a closed month's payables never change.
+--       Bills from before the ledger start count from the opening date, or, once the first month is
+--       locked, from the first open day; the same for voiding one.
 --   P7. A company's basis and ledger start date are fixed once it has an approved bill.
 --   P8. Every change that can move the month-end check waits for someone signing the close (gl_entities row).
 --
 -- ORDERING: requires 0042 (and gl_first_open_date from 0028). Re-runnable. Functions pin search_path.
--- 0043_bill_expenses_non_gl.sql makes bills visible to shared-cost recovery; it needs the app's tables.
+-- 0052_bill_expenses_non_gl.sql makes bills visible to shared-cost recovery; it needs the app's tables.
 
 -- Which 1099 box this vendor's bills usually belong in; copied to new bill lines, changeable per line.
 ALTER TABLE vendors ADD COLUMN IF NOT EXISTS default_tax_box TEXT;
@@ -146,6 +148,18 @@ CREATE TABLE IF NOT EXISTS bill_payment_allocations (
 );
 CREATE INDEX IF NOT EXISTS bill_payment_allocations_line_idx ON bill_payment_allocations (line_id);
 
+-- P6: the date a document (or its void) counts from. A day before the ledger start stands until the first
+-- month of the ledger is locked.
+CREATE OR REPLACE FUNCTION ap_open_day(p_entity_id UUID, p_day DATE) RETURNS DATE
+LANGUAGE sql STABLE
+SET search_path = public, pg_temp
+AS $$
+  SELECT CASE WHEN p_day >= e.ledger_start_date THEN gl_first_open_date(e.id, p_day)
+              WHEN gl_first_open_date(e.id, e.ledger_start_date) <> e.ledger_start_date THEN gl_first_open_date(e.id, e.ledger_start_date)
+              ELSE p_day END
+    FROM gl_entities e WHERE e.id = p_entity_id
+$$;
+
 -- ── P1, P4, P5: what may change ────────────────────────────────────────────────────────────────
 CREATE OR REPLACE FUNCTION ap_guard_bill() RETURNS trigger
 LANGUAGE plpgsql
@@ -154,6 +168,8 @@ AS $$
 DECLARE
   v_approval TEXT[] := ARRAY['status', 'approved_by', 'approved_at', 'posting_date'];
   v_void TEXT[] := ARRAY['status', 'voided_by', 'voided_at', 'void_date', 'void_reason'];
+  v_property TEXT;
+  v_conflict TEXT;
 BEGIN
   -- An update or delete can change what someone signing the month-end close is looking at: wait for them.
   IF TG_OP <> 'INSERT' THEN
@@ -180,9 +196,28 @@ BEGIN
   IF OLD.status = 'draft' AND NEW.status = 'draft' THEN
     RETURN NEW;
   ELSIF OLD.status = 'draft' AND NEW.status = 'approved' AND to_jsonb(NEW) - v_approval = to_jsonb(OLD) - v_approval THEN
+    -- Checked here and not only where the journal refuses: cash-basis and opening bills post no entry.
+    IF NEW.posting_date IS DISTINCT FROM ap_open_day(NEW.entity_id, CASE WHEN NEW.is_opening THEN (SELECT ledger_start_date - 1 FROM gl_entities WHERE id = NEW.entity_id) ELSE NEW.bill_date END) THEN
+      RAISE EXCEPTION 'gl: the dates of bill % do not fit the ledger', NEW.bill_number USING ERRCODE = 'check_violation';
+    END IF;
+    SELECT coalesce(p.name, 'A property') INTO v_property FROM bill_lines l JOIN properties p ON p.id = l.property_id
+     WHERE l.bill_id = NEW.id AND p.gl_entity_id IS DISTINCT FROM NEW.entity_id LIMIT 1;
+    IF v_property IS NOT NULL THEN
+      RAISE EXCEPTION 'gl: % does not belong to % in the books; choose another property or assign it first', v_property, (SELECT name FROM gl_entities WHERE id = NEW.entity_id) USING ERRCODE = 'check_violation';
+    END IF;
+    -- 0046: a cost one tenant was charged for cannot also be shared with every tenant.
+    IF to_regprocedure('public.wo_bill_conflict(uuid, uuid, bigint)') IS NOT NULL THEN
+      EXECUTE 'SELECT public.wo_bill_conflict($1, NULL, 0)' INTO v_conflict USING NEW.id;
+      IF v_conflict IS NOT NULL THEN
+        RAISE EXCEPTION 'gl: %', v_conflict USING ERRCODE = 'check_violation';
+      END IF;
+    END IF;
     NEW.approved_at := now();
     RETURN NEW;
   ELSIF OLD.status = 'approved' AND NEW.status = 'void' AND to_jsonb(NEW) - v_void = to_jsonb(OLD) - v_void THEN
+    IF NEW.void_date <> ap_open_day(NEW.entity_id, NEW.void_date) THEN
+      RAISE EXCEPTION 'gl: % is in a closed month; date the void later', NEW.void_date USING ERRCODE = 'check_violation';
+    END IF;
     NEW.voided_at := now();
     RETURN NEW;
   END IF;
@@ -224,17 +259,23 @@ AS $$
 DECLARE
   v_void TEXT[] := ARRAY['status', 'voided_by', 'voided_at', 'void_date', 'void_reason'];
 BEGIN
+  -- Any change here can alter what someone signing the month-end close is looking at: wait for them.
+  PERFORM 1 FROM gl_entities WHERE id = (CASE WHEN TG_OP = 'INSERT' THEN NEW.entity_id ELSE OLD.entity_id END) FOR SHARE;
   IF TG_OP = 'INSERT' THEN
     IF NEW.status <> 'posted' THEN
       RAISE EXCEPTION 'gl: a payment is recorded before it is voided' USING ERRCODE = 'check_violation';
+    END IF;
+    IF NEW.posting_date IS DISTINCT FROM ap_open_day(NEW.entity_id, NEW.payment_date) THEN
+      RAISE EXCEPTION 'gl: the dates of this payment do not fit the ledger' USING ERRCODE = 'check_violation';
     END IF;
     NEW.posted_txid := pg_current_xact_id()::text::bigint;
     NEW.created_at := now();
     RETURN NEW;
   END IF;
-  -- An update or delete can change what someone signing the month-end close is looking at: wait for them.
-  PERFORM 1 FROM gl_entities WHERE id = OLD.entity_id FOR SHARE;
   IF TG_OP = 'UPDATE' AND OLD.status = 'posted' AND NEW.status = 'void' AND to_jsonb(NEW) - v_void = to_jsonb(OLD) - v_void THEN
+    IF NEW.void_date <> ap_open_day(NEW.entity_id, NEW.void_date) THEN
+      RAISE EXCEPTION 'gl: % is in a closed month; date the void later', NEW.void_date USING ERRCODE = 'check_violation';
+    END IF;
     NEW.voided_at := now();
     RETURN NEW;
   END IF;
@@ -488,7 +529,7 @@ BEGIN
   END IF;
   SELECT * INTO e FROM gl_entities WHERE id = b.entity_id;
   IF e.ledger_start_date IS NULL OR b.is_opening <> (b.bill_date < e.ledger_start_date)
-     OR (b.is_opening AND b.posting_date <> e.ledger_start_date - 1)
+     OR (b.is_opening AND b.posting_date <> e.ledger_start_date - 1 AND NOT ap_date_ok(b.entity_id, e.ledger_start_date, b.posting_date))
      OR (NOT b.is_opening AND NOT ap_date_ok(b.entity_id, b.bill_date, b.posting_date)) OR b.bill_date > gl_today() OR b.posting_date > gl_today()
      OR b.void_date < b.posting_date OR b.void_date > gl_today() THEN
     RAISE EXCEPTION 'gl: the dates of bill % do not fit the ledger', b.bill_number USING ERRCODE = 'check_violation';
@@ -698,9 +739,19 @@ BEGIN
        WHERE o.entity_id <> b.entity_id AND o.status <> 'void' AND o.vendor_id = b.vendor_id AND o.kind = b.kind AND o.number_key = b.number_key
          AND NOT (o.total_cents = b.total_cents AND abs(o.bill_date - b.bill_date) <= 20)
        ORDER BY o.bill_date, o.id LIMIT 5;
+    RETURN QUERY
+      SELECT 'near_number'::text, format('Number %s from this vendor at %s is the same apart from leading zeros ($%s).', o.bill_number, e.name, to_char(o.total_cents / 100.0, 'FM999,999,999,990.00')), TRUE
+        FROM bills o JOIN gl_entities e ON e.id = o.entity_id
+       WHERE o.number_key <> b.number_key AND ltrim(o.number_key, '0') = ltrim(b.number_key, '0') AND o.status <> 'void' AND o.vendor_id = b.vendor_id AND o.kind = b.kind
+         AND NOT (o.total_cents = b.total_cents AND abs(o.bill_date - b.bill_date) <= 20)
+       ORDER BY o.bill_date, o.id LIMIT 5;
     IF NOT b.is_opening AND gl_first_open_date(b.entity_id, b.bill_date) <> b.bill_date THEN
       RETURN QUERY SELECT 'locked_month'::text, format('%s is a closed month, so this will post on %s.', to_char(b.bill_date, 'FMMonth YYYY'), gl_first_open_date(b.entity_id, b.bill_date)), FALSE;
     END IF;
+  END IF;
+  -- 0046: work a tenant was already charged for that looks like this bill.
+  IF b.status = 'draft' AND to_regprocedure('public.wo_bill_warnings(uuid)') IS NOT NULL THEN
+    RETURN QUERY EXECUTE 'SELECT code, message, needs_ack FROM public.wo_bill_warnings($1)' USING p_bill_id;
   END IF;
   IF to_regprocedure('public.ap_expense_warnings(uuid)') IS NOT NULL THEN
     RETURN QUERY EXECUTE 'SELECT code, message, needs_ack FROM public.ap_expense_warnings($1)' USING p_bill_id;
@@ -737,18 +788,13 @@ BEGIN
   ELSIF NOT b.is_opening AND b.bill_date < e.ledger_start_date THEN
     RAISE EXCEPTION 'gl: this bill is from before the ledger starts (%); tick that box and enter only what is still unpaid', e.ledger_start_date USING ERRCODE = 'check_violation';
   END IF;
-  SELECT coalesce(p.name, 'A property') INTO v_text FROM bill_lines l JOIN properties p ON p.id = l.property_id
-   WHERE l.bill_id = b.id AND p.gl_entity_id IS DISTINCT FROM b.entity_id LIMIT 1;
-  IF v_text IS NOT NULL THEN
-    RAISE EXCEPTION 'gl: % does not belong to % in the books; choose another property or assign it first', v_text, e.name USING ERRCODE = 'check_violation';
-  END IF;
   IF p_acknowledged IS NOT TRUE THEN
     SELECT w.message INTO v_text FROM ap_bill_warnings(b.id) w WHERE w.needs_ack LIMIT 1;
     IF v_text IS NOT NULL THEN
       RAISE EXCEPTION 'gl: confirm this before approving: %', v_text USING ERRCODE = 'check_violation';
     END IF;
   END IF;
-  v_date := CASE WHEN b.is_opening THEN e.ledger_start_date - 1 ELSE gl_first_open_date(b.entity_id, b.bill_date) END;
+  v_date := ap_open_day(b.entity_id, CASE WHEN b.is_opening THEN e.ledger_start_date - 1 ELSE b.bill_date END);
   UPDATE bills SET status = 'approved', approved_by = p_by, approved_at = now(), posting_date = v_date WHERE id = b.id;
   SELECT jsonb_agg(jsonb_build_object('account_id', x.account_id, 'debit_cents', x.debit_cents, 'credit_cents', x.credit_cents, 'memo', x.memo) ORDER BY x.line_no)
     INTO v_lines FROM ap_bill_entry_lines(b.id) x;
@@ -784,8 +830,8 @@ BEGIN
   END IF;
   SELECT max(p.void_date) INTO v_last FROM bill_payment_applications a JOIN bill_payments p ON p.id = a.payment_id WHERE a.bill_id = b.id;
   IF b.is_opening THEN
-    -- Nothing was posted, so the correction reaches back to the opening position.
-    v_date := coalesce(v_last, b.posting_date);
+    -- Nothing was posted, so the correction reaches back to the opening position, but never into a closed month.
+    v_date := ap_open_day(b.entity_id, coalesce(v_last, b.posting_date));
   ELSE
     v_date := coalesce(p_date, gl_today());
     IF v_date < b.posting_date OR v_date < v_last OR v_date > gl_today() THEN
@@ -832,11 +878,18 @@ BEGIN
     RAISE EXCEPTION 'gl: a bill is listed twice on this payment' USING ERRCODE = 'check_violation';
   END IF;
   PERFORM 1 FROM bills WHERE id = ANY (v_ids) ORDER BY id FOR UPDATE;
+  -- Then the company, as approval does: the posting date below must not be chosen while a month is being signed.
+  PERFORM 1 FROM gl_entities WHERE id = r.entity_id FOR SHARE;
   -- A repeated click or a retried request returns the payment already recorded.
   IF r.request_id IS NOT NULL THEN
     SELECT * INTO v_old FROM bill_payments WHERE request_id = r.request_id;
     IF FOUND THEN
-      IF v_old.entity_id = r.entity_id AND v_old.vendor_id = r.vendor_id AND v_old.amount_cents = r.amount_cents AND v_old.payment_date = r.payment_date
+      IF v_old.status = 'void' THEN
+        RAISE EXCEPTION 'gl: this payment was recorded and has since been voided; start a new payment' USING ERRCODE = 'unique_violation';
+      END IF;
+      IF ROW(v_old.entity_id, v_old.vendor_id, v_old.amount_cents, v_old.payment_date, v_old.method, v_old.reference, v_old.account_id)
+           IS NOT DISTINCT FROM ROW(r.entity_id, r.vendor_id, r.amount_cents, r.payment_date, r.method, NULLIF(btrim(r.reference), ''), r.account_id)
+         AND cardinality(v_ids) = (SELECT count(*) FROM bill_payment_applications o WHERE o.payment_id = v_old.id)
          AND NOT EXISTS (SELECT x.bill_id, x.amount_cents FROM jsonb_to_recordset(r.applications) AS x(bill_id UUID, amount_cents BIGINT)
                          EXCEPT SELECT o.bill_id, o.amount_cents FROM bill_payment_applications o WHERE o.payment_id = v_old.id) THEN
         RETURN v_old.id;
@@ -1046,6 +1099,16 @@ AS $$
      GROUP BY p.id, coalesce(l.tax_box, 'undecided')) x
 $$;
 
+-- Payments of a year voided only after it ended: a form may already have gone out with them in it.
+CREATE OR REPLACE FUNCTION ap_1099_late_voids(p_year INTEGER) RETURNS JSONB
+LANGUAGE sql STABLE
+SET search_path = public, pg_temp
+AS $$
+  SELECT coalesce(jsonb_agg(jsonb_build_object('entity_id', entity_id, 'vendor_id', vendor_id, 'payment_date', payment_date, 'void_date', void_date, 'amount_cents', amount_cents) ORDER BY payment_date, id), '[]'::jsonb)
+    FROM bill_payments WHERE status = 'void' AND amount_cents > 0 AND method NOT IN ('credit_card', 'payment_network')
+     AND payment_date BETWEEN make_date(p_year, 1, 1) AND make_date(p_year, 12, 31) AND void_date > make_date(p_year, 12, 31)
+$$;
+
 -- Bill lines paid in the year with no 1099 box chosen (or, with p_all, every line paid), for one vendor.
 CREATE OR REPLACE FUNCTION ap_1099_lines(p_year INTEGER, p_entity_id UUID, p_vendor_id UUID) RETURNS JSONB
 LANGUAGE sql STABLE
@@ -1133,11 +1196,11 @@ DECLARE f TEXT;
 BEGIN
   FOREACH f IN ARRAY ARRAY[
     'ap_bill_entry_lines(uuid)', 'ap_payment_entry_lines(uuid)', 'ap_verify_posting(uuid, uuid, text, text, date, date)', 'gl_verify_doc_bill(uuid)', 'gl_verify_doc_bill_payment(uuid)',
-    'ap_date_ok(uuid, date, date)', 'ap_check_postings(text, uuid, boolean, boolean)', 'ap_check_bill(uuid)', 'ap_check_payment(uuid)',
+    'ap_open_day(uuid, date)', 'ap_date_ok(uuid, date, date)', 'ap_check_postings(text, uuid, boolean, boolean)', 'ap_check_bill(uuid)', 'ap_check_payment(uuid)',
     'ap_save_bill(jsonb, text)', 'ap_delete_bill(uuid)', 'ap_bill_warnings(uuid)', 'ap_approve_bill(uuid, integer, boolean, text)', 'ap_void_bill(uuid, date, text, text)',
     'ap_record_payment(jsonb, text)', 'ap_void_payment(uuid, date, text, text)', 'ap_set_tax_box(uuid[], text, text)', 'ap_open_cents(uuid)',
     'ap_bill_list(uuid, uuid, text, text, integer, integer)', 'ap_bill_detail(uuid)', 'ap_payment_list(uuid, uuid, integer, integer)', 'ap_aging(uuid, date)',
-    'ap_1099_payments(integer)', 'ap_1099_lines(integer, uuid, uuid)', 'close_check_bills(uuid, date)'] LOOP
+    'ap_1099_payments(integer)', 'ap_1099_late_voids(integer)', 'ap_1099_lines(integer, uuid, uuid)', 'close_check_bills(uuid, date)'] LOOP
     EXECUTE 'REVOKE EXECUTE ON FUNCTION ' || f || ' FROM PUBLIC, anon, authenticated';
     EXECUTE 'GRANT EXECUTE ON FUNCTION ' || f || ' TO service_role';
   END LOOP;
