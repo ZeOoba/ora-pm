@@ -127,7 +127,7 @@ describe('a returned check, accrual', () => {
     expect(await call(`/api/payments/${p}/owe-back`, { body: { account_id: A(1, DUE) } })).toMatchObject({ status: 422, error: expect.stringContaining('has not been returned') })
   })
 
-  it('autopay: the period a returned check paid is unpaid again; the reservation and the job agree', async () => {
+  it('autopay: the period a returned check paid is unpaid again (the job itself: cron-billing.test.ts)', async () => {
     await company(1, 'accrual')
     const lease = L(1, 1)
     await charge(lease, '2026-11-01', 'rent', 1000, 'auto')
