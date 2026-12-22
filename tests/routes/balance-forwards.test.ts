@@ -133,7 +133,7 @@ describe('POST /api/balance-forwards/plan', () => {
 
   it('maps the database’s refusals: a moved balance → 409, a rule → 422', async () => {
     const { data } = await (await post({ llc: LLC, as_of: '2026-11-12', csv })).json() as { data: Plan }
-    mockRpc.mockResolvedValueOnce({ data: null, error: { code: '40001', message: 'bf: lease x: the app balance as of 2026-11-12 is now 1700, not 1600 as previewed; preview again' } })
+    mockRpc.mockResolvedValueOnce({ data: null, error: { code: '23505', message: 'bf: lease x: the app balance as of 2026-11-12 is now 1700, not 1600 as previewed; preview again' } })
     const moved = await post({ llc: LLC, as_of: '2026-11-12', csv, apply: true, expected_plan_hash: data.plan_hash })
     expect(moved.status).toBe(409)
     expect(((await moved.json()) as { error: string }).error).toBe('lease x: the app balance as of 2026-11-12 is now 1700, not 1600 as previewed; preview again')
