@@ -42,7 +42,7 @@ export function damage(papers: Paper[], seed: number): Paper[] {
       const f = p.facts[0]
       if (f.type !== 'bill') return [p]
       const amount_cents = f.amount_cents + 1000
-      const sha256 = p.sha256.replace(/^./, (c) => (c === '0' ? '1' : '0'))
+      const sha256 = p.sha256!.replace(/^./, (c) => (c === '0' ? '1' : '0'))
       return [p, { ...p, id: `${p.id}-b`, sha256, facts: [{ ...f, amount_cents, source: { ...f.source, sha256, quote: `amount $${(amount_cents / 100).toFixed(2)}` } }] }]
     }
     return [p]
@@ -54,7 +54,7 @@ export type Evaluation = { worlds: number; months: number; tied: number; damaged
 const lower = (m: Map<string, Balances>) => new Map([...m].map(([k, b]) => [k, new Map([...b].map(([a, n]) => [a.toLowerCase(), n]))]))
 
 export function evaluate(seeds: number[], heldOut: boolean): Evaluation {
-  const out: Evaluation = { worlds: seeds.length, months: 0, tied: 0, damagedMonths: 0, damagedTied: 0, silentlyWrong: [], explained: { months: 0, tied: 0, toTheCent: 0, named: 0, unexplained: 0, carried: 0, accountsStated: 0, accountsStatedWrong: 0, centsOff: 0, centsStated: 0, doubted: 0, open: [] }, fullDoubted: 0, cleanFalseAlarms: 0, findings: null as unknown as FindingScore }
+  const out: Evaluation = { worlds: seeds.length, months: 0, tied: 0, damagedMonths: 0, damagedTied: 0, silentlyWrong: [], explained: { months: 0, tied: 0, toTheDollar: 0, claimedWrongly: 0, toTheCent: 0, named: 0, unexplained: 0, carried: 0, accountsStated: 0, accountsStatedWrong: 0, centsOff: 0, centsStated: 0, doubted: 0, open: [] }, fullDoubted: 0, cleanFalseAlarms: 0, findings: null as unknown as FindingScore }
   const all = { found: [] as Parameters<typeof scoreFindings>[0], planted: [] as Parameters<typeof scoreFindings>[1], looks: [] as NonNullable<Parameters<typeof scoreFindings>[2]> }
   for (const seed of seeds) {
     const w = generateWorld(seed, { wording: heldOut ? 'held-out' : 'tuning' })
@@ -68,7 +68,7 @@ export function evaluate(seeds: number[], heldOut: boolean): Evaluation {
     const part = scoreTrialBalances(broken.balances, hidden)
     out.damagedMonths += part.months; out.damagedTied += part.tied
     const x = scoreExplained(lower(broken.balances), lower(hidden), broken.stated)
-    for (const k of ['months', 'tied', 'toTheCent', 'named', 'unexplained', 'carried', 'accountsStated', 'accountsStatedWrong', 'centsOff', 'centsStated', 'doubted'] as const) out.explained[k] += x[k]
+    for (const k of ['months', 'tied', 'toTheDollar', 'claimedWrongly', 'toTheCent', 'named', 'unexplained', 'carried', 'accountsStated', 'accountsStatedWrong', 'centsOff', 'centsStated', 'doubted'] as const) out.explained[k] += x[k]
     out.explained.open.push(...x.open.map((o) => ({ ...o, company: `${seed}/${o.company}` })))
     // Wrong is acceptable only when that very month is not called complete.
     const sure = new Set(broken.stated.filter((m) => m.state === 'complete').map((m) => `${m.company}/${m.month}`))

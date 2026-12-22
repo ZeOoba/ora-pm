@@ -1,7 +1,8 @@
 // Finds known kinds of bookkeeping error in any books: the ledger, a rebuilt ledger or an imported
 // QuickBooks journal. FINANCIAL-DECISION CODE. A finding is a question for a person: it names the
 // entries, the amount, how sure the rule is, and a correcting entry to approve. Nothing is applied.
-import type { Company, Paper } from './facts'
+import { isControl, roundingAllowance, roundingOf, type Company, type Paper } from './facts'
+import { propertiesOf } from './controls'
 import type { BookCompany, BookEntry, BookLine, Books } from './books'
 import { addDays, monthOf, monthRange } from './engine'
 import { invoiceKey, nameKey, named } from './names'
@@ -396,7 +397,14 @@ export function detect(books: Books, evidence?: Evidence): Finding[] {
       const c = companies.get(setup.id)
       if (!c) continue
       const es = live(c.id)
-      const statements = evidence!.papers.filter((p) => p.company === c.id && p.kind === 'manager_statement' && p.status === 'readable')
+      // Reports for single properties are read as one statement for the month. Next to a report for all of them, that one is read.
+      const byMonth = new Map<string, Paper[]>()
+      for (const p of evidence!.papers) if (p.company === c.id && p.kind === 'manager_statement' && p.status === 'readable' && !isControl(p)) { const k = `${p.subject}|${monthOf(p.period_end)}`; byMonth.set(k, [...(byMonth.get(k) ?? []), p]) }
+      const statements = [...byMonth.values()].flatMap((ps) => {
+        const parts = ps.filter((p) => propertiesOf(p, setup))
+        const whole = ps.filter((p) => !parts.includes(p))
+        return whole.length || !parts.length ? whole : [{ ...parts[0], amounts: (parts.find((p) => roundingOf(p)) ?? parts[0]).amounts, period_start: parts.map((p) => p.period_start).sort()[0], facts: parts.flatMap((p) => p.facts) }]
+      })
       /** Book lines a month's own statement already accounts for; another month cannot claim them. */
       const claimed = new Set<BookLine>()
       for (const p of statements) for (const f of p.facts) if (f.type === 'manager_payment') {
@@ -409,6 +417,8 @@ export function detect(books: Books, evidence?: Evidence): Finding[] {
         const month = monthOf(p.period_end)
         if (!m || month < c.from || month > c.through) continue
         const accrual = c.basis === 'accrual'
+        const each = roundingOf(p)
+        const alike = (a: number, b: number, n = 1) => Math.abs(a - b) <= roundingAllowance(n, each)
         const charges = p.facts.some((f) => f.type === 'manager_charge')
         // Statement totals per account, debit positive.
         const want = new Map<string, number[]>()
@@ -431,25 +441,25 @@ export function detect(books: Books, evidence?: Evidence): Finding[] {
           const here = near.filter((x) => monthOf(x.e.date) === month)
           const mine = here.filter((x) => named(m.name, text(x.e)))
           const sum = (xs: typeof near) => xs.reduce((s, x) => s + x.n, 0)
-          if (sum(here) === total || (mine.length && sum(mine) === total)) continue
+          if (alike(sum(here), total, items.length) || (mine.length && alike(sum(mine), total, items.length))) continue
           const pool = near.slice()
           let found = 0
           const left = items.filter((n) => {
-            const at = pool.findIndex((x) => x.n === n && (monthOf(x.e.date) === month)) >= 0 ? pool.findIndex((x) => x.n === n && monthOf(x.e.date) === month)
-              : c.accounts.find((a) => a.name === account)!.type === 'expense' && accrual ? pool.findIndex((x) => x.n === n && !claimed.has(x.l)) : -1
+            const at = pool.findIndex((x) => alike(x.n, n) && (monthOf(x.e.date) === month)) >= 0 ? pool.findIndex((x) => alike(x.n, n) && monthOf(x.e.date) === month)
+              : c.accounts.find((a) => a.name === account)!.type === 'expense' && accrual ? pool.findIndex((x) => alike(x.n, n) && !claimed.has(x.l)) : -1
             if (at < 0) return true
             pool.splice(at, 1); found += n
             return false
           })
           if (!left.length) continue
           const rest = mine.length ? sum(mine) : found
-          if (rest === total) continue
+          if (alike(rest, total, items.length)) continue
           diffs.push({ account, paper: total, booked: rest })
           touched.push(...mine.map((x) => x.e.id))
         }
         if (!diffs.length) continue
         const income = diffs.find((d) => c.accounts.find((a) => a.name === d.account)!.type === 'income')
-        const netted = remitted > 0 && income ? es.find((e) => daysApart(e.date, p.period_end) <= 35 && e.lines.some((l) => l.account === income.account && l.credit_cents === remitted) && e.lines.some((l) => kind(e, l) === 'cash' && l.debit_cents === remitted)) : undefined
+        const netted = remitted > 0 && income ? es.find((e) => daysApart(e.date, p.period_end) <= 35 && e.lines.some((l) => l.account === income.account && alike(l.credit_cents, remitted)) && e.lines.some((l) => kind(e, l) === 'cash' && alike(l.debit_cents, remitted))) : undefined
         const lines = diffs.map((d) => line(d.account, d.paper - (netted && d === income ? -remitted : d.booked)))
         const off = lines.reduce((s, l) => s + net(l), 0)
         const other = accrual && diffs.every((d) => c.accounts.find((a) => a.name === d.account)!.type === 'income') ? setup.roles.receivable : m.account
@@ -458,8 +468,9 @@ export function detect(books: Books, evidence?: Evidence): Finding[] {
           explanation: netted
             ? `Only the ${usd(remitted)} remitted by ${m.name} was booked, as income. The statement shows the rents collected and the costs paid behind it.`
             : `${m.name}'s ${month} statement and the books differ: ${diffs.map((d) => `${d.account} ${usd(Math.abs(d.paper))} on the statement, ${usd(Math.abs(d.booked))} in the books`).join('; ')}.`,
-          proposed: other && lines.filter((l) => net(l)).length && !(off === 0 && lines.length < 2) ? { company: c.id, date: p.period_end, memo: `Agree the books to ${m.name}'s ${month} statement`, lines: [...lines.filter((l) => net(l)), ...(off ? [line(other, -off)] : [])] } : null,
-          needs: null })
+          // An entry is never written from rounded amounts.
+          proposed: !each && other && lines.filter((l) => net(l)).length && !(off === 0 && lines.length < 2) ? { company: c.id, date: p.period_end, memo: `Agree the books to ${m.name}'s ${month} statement`, lines: [...lines.filter((l) => net(l)), ...(off ? [line(other, -off)] : [])] } : null,
+          needs: each ? 'the same report with cents' : null })
       }
     }
   }
