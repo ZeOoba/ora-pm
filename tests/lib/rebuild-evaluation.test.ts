@@ -26,3 +26,14 @@ describe('invented portfolios, wording and seeds never tuned on', () => {
     expect(e.findings.falseAlarms / (e.findings.hits + e.findings.falseAlarms)).toBeLessThan(0.1)
   })
 }, 90_000)
+
+describe('the same kind of portfolios with the reports managers really send', () => {
+  const e = evaluate([5011, 5012], true, true)
+  it('separates to the cent, to the dollar and not proved, and never claims too much', () => {
+    expect(e.whole.toTheDollar).toBeGreaterThan(0)
+    expect(e.claimed.cent + e.claimed.dollar + e.claimed.not_proved).toBe(e.months)
+    expect(e.whole.claimedWrongly).toBe(0)
+    expect(e.explained.claimedWrongly).toBe(0)
+    expect(e.silentlyWrong).toEqual([])
+  })
+}, 90_000)

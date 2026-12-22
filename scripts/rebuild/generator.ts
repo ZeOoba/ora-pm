@@ -168,7 +168,7 @@ export function generateWorld(seed: number, opts: WorldOptions = {}): World {
       categories: CATEGORY, spread_categories: ['insurance'],
       bank_accounts: [{ key: `${id}-op`, account: 'Operating Checking', from }],
       managers: managed ? [{ key: `${id}-pm`, name: manager, account: 'Cash Held by Manager', from: start }] : [],
-      loans: hasLoan ? [{ key: `${id}-loan`, lender, principal_account: 'Mortgage Payable', ...(escrowed ? { escrow_account: 'Lender Escrow' } : {}), from: start }] : [],
+      loans: hasLoan ? [{ key: `${id}-loan`, lender, principal_account: 'Mortgage Payable', ...(escrowed ? { escrow_account: 'Lender Escrow' } : {}), from: bought ? next(start) : start }] : [],
       bank_rules: [{ contains: 'MONTHLY SERVICE CHARGE', category: 'bank_fee', document: 'Bank fee schedule', reason: 'bank fee' }],
       expects: [{ kind: 'cpa_schedule', every: 'year', month: 12 }, { kind: 'tax_bill', every: 'year', month: 11 }, { kind: 'insurance_bill', every: 'year', month: 12 }],
       capitalize_over_cents: 500_000,
@@ -322,7 +322,7 @@ export function generateWorld(seed: number, opts: WorldOptions = {}): World {
         tags.get(id)!.push({ tag: 'progress', ids: e, extra: {} })
       }
       if (m.endsWith('-11')) bill(m, 5, 'Fairhaven County Treasurer', 'property_tax', escrowed ? Math.max(100_000, Math.min(escrowBal + 1_000_000, 4_000_000)) : r.int(1_500_000, 4_000_000), 'Annual property tax', { kind: 'tax_bill' })
-      if (m.endsWith('-12') && m < through) bill(m, 6, 'Umbrella Oak Insurance', 'insurance', r.int(400_000, 1_600_000), 'Property insurance', { kind: 'insurance_bill', service: [`${next(m)}-01`, eom(next(m, 12))] })
+      if (m.endsWith('-12')) bill(m, 6, 'Umbrella Oak Insurance', 'insurance', r.int(400_000, 1_600_000), 'Property insurance', { kind: 'insurance_bill', service: [`${next(m)}-01`, eom(next(m, 12))] })
       const fee = r.chance(0.5) ? 1_500 : 0
       if (fee) { B(day(m, 28), -fee, 'MONTHLY SERVICE CHARGE'); T(day(m, 28), { type: 'Check', memo: 'Bank service charge' }, [['Bank Fees', fee], ['Operating Checking', -fee]]) }
     }

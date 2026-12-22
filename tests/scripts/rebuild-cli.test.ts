@@ -90,6 +90,29 @@ describe('from papers to a score', () => {
   }, 60_000)
 })
 
+describe('output pages', () => {
+  it('prints what checked each balance beside it, and lists files known only by an address', async () => {
+    const s = join(dir, 'proof')
+    const { generateWorld } = await import('../../scripts/rebuild/generator')
+    const { asReports } = await import('../../scripts/rebuild/reports')
+    const { world, styles } = asReports(generateWorld(4), 4)
+    expect([...styles.values()]).toContain('cash_report')
+    mkdirSync(join(s, 'data/facts'), { recursive: true })
+    writeFileSync(join(s, 'data/companies.json'), JSON.stringify(world.setup))
+    for (const p of world.papers) writeFileSync(join(s, 'data/facts', `${p.id}.json`), JSON.stringify(p))
+    const said = (await run(['rebuild', '--data', join(s, 'data'), '--out', join(s, 'out')])).join('\n')
+    expect(said).toMatch(/Tied to the cent: \d+\. Tied to the dollar: [1-9]\d*\. Not proved: \d+/)
+    expect(said).toMatch(/papers are known only by their address and were not hashed/)
+    const c = [...styles].find(([, x]) => x === 'cash_report')![0]
+    const tb = readFileSync(join(s, 'out/trial-balances', c, '2022-06.csv'), 'utf8')
+    expect(tb.split('\n')[0]).toBe('Account,Debit,Credit,Proof')
+    for (const l of tb.trim().split('\n').slice(1, -1)) expect(l).toMatch(/to the cent: |to the dollar: |NOT PROVED: /)
+    expect(tb).toMatch(/TOTAL,.*accounts NOT PROVED/)
+    expect(readTrialBalance(tb).size).toBeGreaterThan(5) // still a trial balance the scorer and the app can read
+    expect((JSON.parse(readFileSync(join(s, 'out/controls.json'), 'utf8')) as unknown[]).length).toBeGreaterThan(0)
+  }, 60_000)
+})
+
 describe('scorer', () => {
   it('shares no code with the engine', () => {
     const src = readFileSync(join(ROOT, 'scripts/rebuild/score.ts'), 'utf8')
@@ -134,6 +157,14 @@ describe('scorer', () => {
     writeFileSync(join(at, 'f.json'), '[]')
     expect(() => score(['findings', '--found', join(at, 'f.json'), '--hidden', join(at, 'h'), '--min-confidence', 'high'])).toThrow()
   }, 30_000)
+  it('grades a month to the dollar only within the rounding stated, and only up to a limit', () => {
+    const m = (n: number) => new Map([['a/2024-01', new Map([['x', n], ['y', -n]])]])
+    const grade = (off: number, cents: number, claim = 'dollar') => { const r = scoreExplained(m(100_000 + off), m(100_000), [{ company: 'a', month: '2024-01', corrections: [], unplaced: [], grade: claim, rounding: ['x', 'y'].map((account) => ({ account, cents })) }]); return [r.tied, r.toTheDollar, r.unexplained, r.claimedWrongly] }
+    expect(grade(40, 50)).toEqual([0, 1, 0, 0])
+    expect(grade(40, 50, 'cent')).toEqual([0, 1, 0, 1]) // within a dollar is not to the cent
+    expect(grade(60, 50)).toEqual([0, 0, 1, 1])
+    expect(grade(90_000, 100_000)).toEqual([0, 0, 1, 1]) // a rebuild cannot excuse anything by claiming more rounding
+  })
   it('gives one hit per error, and counts the rest as false alarms', () => {
     const f = (id: string, detector: string, entries: string[], month = '2024-01') => ({ id, detector, company: 'a', month, entries, amount_cents: 5, confidence: 0.9 })
     const h = { detector: 'd', company: 'a', month: '2024-01', entries: ['1'], amount_cents: 5, also: ['trace'] }
