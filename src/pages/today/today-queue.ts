@@ -1,15 +1,16 @@
 // Today: the operator's work queue, ranked by what is at stake (Claude Design "ORA PM" prototype,
-// screen 1a). Pure derivation over three existing read endpoints — no new server math:
+// screen 1a). Pure derivation over four read endpoints — no new server math:
 //   - GET /reports/ar-aging       (server-computed oldest-first aging buckets per lease)
 //   - GET /reports/rent-roll      (rent_roll view)
 //   - GET /reports/critical-dates (critical_dates view)
+//   - GET /reports/billing-gaps   (charges the leases call for that were never posted)
 // Every dollar figure shown is a server-computed amount passed through, or a sum of them. The
 // client never re-ages a balance or re-prices a lease.
-import type { CriticalDateRow, RentRollRow } from '../../types'
+import type { BillingGapReport, CriticalDateRow, RentRollRow } from '../../types'
 import type { AgingBuckets } from '../ar/ar-aging-view'
 
-export type QueueKind = 'Collect' | 'Renew' | 'Comply'
-export const QUEUE_KINDS: QueueKind[] = ['Collect', 'Renew', 'Comply']
+export type QueueKind = 'Bill' | 'Collect' | 'Renew' | 'Notice' | 'Comply'
+export const QUEUE_KINDS: QueueKind[] = ['Bill', 'Collect', 'Renew', 'Notice', 'Comply']
 
 export interface QueueItem {
   /** Stable key (kind + record id) — React key and per-browser snooze key. */
@@ -17,7 +18,7 @@ export interface QueueItem {
   kind: QueueKind
   title: string
   context: string
-  /** Dollars at stake: past-due balance (Collect) or annual base rent (Renew). null = none. */
+  /** Dollars at stake: unbilled charges (Bill), past-due balance (Collect) or annual base rent (Renew). null = none. */
   amount: number | null
   /** Shown after the amount ('/yr' for Renew). */
   amountSuffix?: string
@@ -154,12 +155,61 @@ function complyItems(dates: CriticalDateRow[]): QueueItem[] {
     }))
 }
 
+/** Lease dates a person must act on. Rent steps and concession ends are applied by billing, so they stay on Critical Dates. */
+const NOTICE_TITLES: Partial<Record<CriticalDateRow['date_type'], string>> = {
+  option_notice: 'option notice deadline',
+  notice_deadline: 'notice deadline',
+  termination_notice: 'termination notice deadline',
+  cpi_adjustment: 'CPI rent adjustment',
+}
+
+function noticeItems(dates: CriticalDateRow[]): QueueItem[] {
+  return dates
+    .filter((d) => NOTICE_TITLES[d.date_type])
+    .map((d) => ({
+      // Urgency is in the key: snoozing it months out must not hide it when it is due or missed.
+      key: `notice:${d.reference_id}:${d.urgency}`,
+      kind: 'Notice' as const,
+      title: `${d.tenant_name}: ${NOTICE_TITLES[d.date_type]} ${d.days_until < 0 ? 'passed' : dueLabel(d.days_until)}`,
+      context: [d.property_name, d.suite && `Suite ${d.suite}`, d.description].filter(Boolean).join(' · '),
+      amount: null,
+      due: dueLabel(d.days_until),
+      urgent: d.days_until <= 30,
+      action: d.lease_id ? 'Open lease' : 'Open dates',
+      to: d.lease_id ? `/leases/${d.lease_id}` : '/critical-dates',
+    }))
+}
+
+export function periodLabel(period: string): string {
+  return new Date(Date.UTC(+period.slice(0, 4), +period.slice(5, 7) - 1, 1)).toLocaleDateString('en-US', { month: 'long', year: 'numeric', timeZone: 'UTC' })
+}
+
+const BILL_TITLES: Partial<Record<BillingGapReport['gaps'][number]['reason'], string>> = {
+  not_billed: 'not billed', check_amount: 'check the amount billed', entered_later: 'check who billed through', closed_unbilled: 'check final billing',
+}
+
+function billItems(report: BillingGapReport | undefined): QueueItem[] {
+  if (!report) return []
+  const runs = report.periods_without_run.map((p) => ({
+    key: `bill:run:${p}`, kind: 'Bill' as const, title: `No automatic charges were posted for ${periodLabel(p)}`,
+    context: 'Leases were due to be billed that month', amount: null, due: periodLabel(p), urgent: true, action: 'Open billing', to: '/billing',
+  }))
+  // The period and reason are in the key, so snoozing one month never hides the next.
+  const leases = report.gaps.map((g) => ({
+    key: `bill:${g.lease_id}:${g.period}:${g.reason}`, kind: 'Bill' as const,
+    title: `${g.tenant_name}: ${g.reason === 'closed_future_end' ? 'closed lease still has a future end date' : `${BILL_TITLES[g.reason] ?? 'cannot be billed'} for ${periodLabel(g.period)}`}`,
+    context: [g.property_name, g.suite && `Suite ${g.suite}`, g.detail].filter(Boolean).join(' · '),
+    amount: g.amount, due: periodLabel(g.period), urgent: true, action: 'Open lease', to: `/leases/${g.lease_id}`,
+  }))
+  return [...runs, ...leases]
+}
+
 /**
  * The whole queue, ranked: urgent items first, then by dollars at stake (largest first); items
  * with no dollar figure sort last within their urgency band.
  */
-export function buildQueue(input: { ar: ArAgingLeaseRow[]; rentRoll: RentRollRow[]; dates: CriticalDateRow[]; today: string; records?: QueueRecords }): QueueItem[] {
-  const all = [...collectItems(input.ar, input.records ?? new Map()), ...renewItems(input.rentRoll, input.today), ...complyItems(input.dates)]
+export function buildQueue(input: { ar: ArAgingLeaseRow[]; rentRoll: RentRollRow[]; dates: CriticalDateRow[]; today: string; records?: QueueRecords; billing?: BillingGapReport }): QueueItem[] {
+  const all = [...billItems(input.billing), ...noticeItems(input.dates), ...collectItems(input.ar, input.records ?? new Map()), ...renewItems(input.rentRoll, input.today), ...complyItems(input.dates)]
   return all.sort((a, b) => {
     if (a.urgent !== b.urgent) return a.urgent ? -1 : 1
     return (b.amount ?? -1) - (a.amount ?? -1)

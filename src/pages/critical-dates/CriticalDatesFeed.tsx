@@ -1,7 +1,9 @@
 import { useQuery } from '@tanstack/react-query'
+import { Link } from 'react-router'
 import { api } from '../../lib/api'
 import { PageHeader } from '../../components/PageHeader'
 import { StatusBadge } from '../../components/StatusBadge'
+import { QueryState } from '../../components/QueryState'
 import { formatDate } from '../../lib/format'
 import type { CriticalDateRow } from '../../types'
 
@@ -13,19 +15,24 @@ const URGENCY_BG: Record<string, string> = {
 }
 
 export function CriticalDatesFeed() {
-  const { data, isLoading } = useQuery({
+  const query = useQuery({
     queryKey: ['critical-dates'],
     queryFn: () => api.get<{ data: CriticalDateRow[] }>('/reports/critical-dates').then(r => r.data),
   })
 
-  if (isLoading) return <p className="text-muted-foreground p-4">Loading…</p>
+  const data = query.data
 
   return (
     <div>
       <PageHeader title="Critical Dates" />
+      <p className="mb-4 text-sm text-muted-foreground">
+        Lease expirations, COIs, CPI adjustments and rent steps within 90 days; option and termination notices within 180 days.
+        Notice and CPI dates come from leases approved through lease intake.
+      </p>
+      <QueryState query={query}>
       <div className="space-y-2">
         {data?.length === 0 && (
-          <p className="text-muted-foreground text-center py-8">No critical dates in the next 90 days.</p>
+          <p className="text-muted-foreground text-center py-8">No critical dates coming up.</p>
         )}
         {data?.map(item => (
           <div
@@ -33,10 +40,15 @@ export function CriticalDatesFeed() {
             className={`flex items-center justify-between p-4 rounded-lg border ${URGENCY_BG[item.urgency] ?? URGENCY_BG.notice}`}
           >
             <div>
-              <p className="font-medium text-foreground">{item.tenant_name}</p>
-              <p className="text-sm text-muted-foreground">
-                {item.property_name}{item.suite ? ` · ${item.suite}` : ''} · {item.date_type.replace(/_/g, ' ')}
+              <p className="font-medium text-foreground">
+                {item.date_type === 'insurance_expiry'
+                  ? <Link to="/insurance" className="hover:underline">{item.tenant_name}</Link>
+                  : <Link to={`/leases/${item.lease_id ?? item.reference_id}`} className="hover:underline">{item.tenant_name}</Link>}
               </p>
+              <p className="text-sm text-muted-foreground">
+                {item.property_name}{item.suite ? ` · ${item.suite}` : ''} · {item.date_type.replace(/_/g, ' ').replace(/^cpi/, 'CPI')}
+              </p>
+              {item.description && <p className="text-sm text-muted-foreground">{item.description}</p>}
             </div>
             <div className="text-right">
               <p className="text-sm font-medium text-foreground">{formatDate(item.critical_date)}</p>
@@ -52,6 +64,7 @@ export function CriticalDatesFeed() {
           </div>
         ))}
       </div>
+      </QueryState>
     </div>
   )
 }

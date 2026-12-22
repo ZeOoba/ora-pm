@@ -1,4 +1,6 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest'
+import { readFileSync } from 'node:fs'
+import { join } from 'node:path'
 import Stripe from 'stripe'
 import { createApp } from '../../server/index'
 
@@ -333,6 +335,20 @@ describe('GET /api/portal/lease: tenant-safe column list (M8)', () => {
 // RED 5 (OI-042 portal slice, site portal.ts:117) — same error-hygiene
 // requirement as GET /charges above.
 describe('GET /api/portal/documents', () => {
+  it('selects only columns lease_documents has', async () => {
+    const select = vi.fn().mockReturnValue({ in: vi.fn().mockReturnValue({ order: vi.fn().mockResolvedValue({ data: [], error: null }) }) })
+    mockFrom.mockImplementation((table: string) => {
+      if (table === 'tenants') return { select: () => ({ eq: () => ({ single: async () => ({ data: { id: 'tenant_1' }, error: null }) }) }) }
+      if (table === 'leases') return { select: () => ({ eq: async () => ({ data: [{ id: 'lease_1' }], error: null }) }) }
+      return { select }
+    })
+    expect((await app.request('/api/portal/documents', { headers: { Authorization: 'Bearer valid' } }, env)).status).toBe(200)
+    const sql = readFileSync(join(__dirname, '../../supabase/migrations/0001_core_entities.sql'), 'utf8')
+    const table = sql.split('CREATE TABLE lease_documents (')[1].split('\n);')[0]
+    const columns = table.split('\n').map((l) => l.trim().split(' ')[0]).filter(Boolean)
+    for (const col of (select.mock.calls[0][0] as string).split(',').map((s) => s.trim())) expect(columns).toContain(col)
+  })
+
   it('returns a generic error, not the raw Postgres message, when the documents query fails', async () => {
     mockFrom.mockImplementation((table: string) => {
       if (table === 'tenants') return {

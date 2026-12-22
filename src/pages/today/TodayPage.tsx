@@ -6,7 +6,7 @@ import { QueryState } from '../../components/QueryState'
 import { formatCurrency, formatDate } from '../../lib/format'
 import { resolvePreset } from '../../lib/date-range'
 import { cn } from '../../lib/utils'
-import type { CriticalDateRow, RentRollRow } from '../../types'
+import type { BillingGapReport, CriticalDateRow, RentRollRow } from '../../types'
 import type { AgingTotals } from '../ar/ar-aging-view'
 import type { FinancialsResponse } from '../../lib/report-types'
 import {
@@ -25,12 +25,20 @@ import {
 import { indexByLease, useOpenCollectionsRecords } from '../money/collections-records'
 
 const KIND_TONE: Record<QueueKind, string> = {
+  Bill: 'text-status-danger',
   Collect: 'text-status-danger',
   Renew: 'text-gold-600',
+  Notice: 'text-status-warning',
   Comply: 'text-status-warning',
 }
 
 type Tab = 'All' | QueueKind
+
+const DATE_LABELS: Record<CriticalDateRow['date_type'], string> = {
+  lease_expiration: 'Lease expires', insurance_expiry: 'COI expires', cpi_adjustment: 'CPI adjustment', option_notice: 'Option notice', notice_deadline: 'Notice deadline',
+  termination_notice: 'Termination notice', rent_step: 'Rent step', concession_end: 'Concession ends', insurance_cert: 'Insurance certificate',
+  cam_reconciliation: 'CAM reconciliation', other: 'Lease date',
+}
 
 function todayIso(): string {
   return new Date().toISOString().slice(0, 10)
@@ -62,6 +70,10 @@ export function TodayPage() {
     queryKey: ['critical-dates'],
     queryFn: () => api.get<{ data: CriticalDateRow[] }>('/reports/critical-dates').then((r) => r.data),
   })
+  const billingGaps = useQuery({
+    queryKey: ['billing-gaps'],
+    queryFn: () => api.get<BillingGapReport>('/reports/billing-gaps'),
+  })
   const financials = useQuery({
     queryKey: ['financials', `from=${mtd.from}&to=${mtd.to}`],
     queryFn: () => api.get<FinancialsResponse>(`/reports/financials?from=${mtd.from}&to=${mtd.to}`),
@@ -76,9 +88,9 @@ export function TodayPage() {
   const queue = useMemo(
     () => buildQueue({
       ar: arAging.data?.data ?? [], rentRoll: rentRoll.data ?? [], dates: critDates.data ?? [], today,
-      records: indexByLease(promises.data, disputes.data),
+      records: indexByLease(promises.data, disputes.data), billing: billingGaps.data,
     }),
-    [arAging.data, rentRoll.data, critDates.data, today, promises.data, disputes.data],
+    [billingGaps.data, arAging.data, rentRoll.data, critDates.data, today, promises.data, disputes.data],
   )
   const live = queue.filter((q) => !snoozed.has(q.key))
   const shown = live.filter((q) => tab === 'All' || q.kind === tab)
@@ -113,7 +125,9 @@ export function TodayPage() {
         <div className="flex flex-col gap-1">
           <span className="font-mono text-xs uppercase tracking-[0.1em] text-gold-600">{longDate(new Date())}</span>
           <h1 className="font-display text-3xl leading-tight text-navy text-pretty md:text-[42px]">
-            {live.length === 1 ? '1 thing needs you.' : `${live.length} things need you.`}{' '}
+            {live.length === 0 && !billingGaps.data
+              ? (billingGaps.isError ? 'Billing check unavailable.' : 'Checking what needs you…')
+              : live.length === 1 ? '1 thing needs you.' : `${live.length} things need you.`}{' '}
             {atStake > 0 && (
               <>
                 <span className="text-gold-600">{formatCurrency(atStake).replace(/\.\d\d$/, '')}</span> is past due.
@@ -132,6 +146,8 @@ export function TodayPage() {
       </div>
 
       <QueryState query={[rentRoll, arAging, critDates, financials]}>
+        {/* A failed billing check says so but does not hide the rest of the page. */}
+        <QueryState query={billingGaps} skeleton={<p className="text-sm text-muted-foreground">Checking for unbilled leases…</p>}>{null}</QueryState>
         <div className="grid grid-cols-2 gap-x-4 border-y border-b-border border-t-navy sm:grid-cols-[repeat(auto-fit,minmax(180px,1fr))] sm:gap-x-0">
           <Vital to="/ar" label="Collected, month to date" value={pct(collectedPct)} tone="neutral"
             sub={`${compactMoney(received)} of ${compactMoney(billed)} billed (incl. deposits)`} />
@@ -163,7 +179,7 @@ export function TodayPage() {
               {shown.map((q) => <QueueRow key={q.key} item={q} onSnooze={() => snooze(q.key)} />)}
               {shown.length === 0 && (
                 <div className="p-7 text-center text-sm text-muted-foreground">
-                  Nothing left in this queue.
+                  {billingGaps.data ? 'Nothing left in this queue.' : 'Nothing else in this queue; unbilled leases are not checked yet.'}
                   {snoozed.size > 0 && (
                     <> <button type="button" onClick={unsnooze} className="underline">Restore {snoozed.size} snoozed</button></>
                   )}
@@ -171,8 +187,8 @@ export function TodayPage() {
               )}
             </div>
             <p className="text-xs text-muted-foreground">
-              Collect = balances past due (server aging buckets). Renew = active leases ending within 180 days, at annual base rent.
-              Comply = COIs ending within 30 days. Snooze is saved in this browser only.
+              Bill = charges a lease calls for that were never posted. Collect = balances past due (server aging buckets). Renew = active leases ending within 180 days, at annual base rent.
+              Notice = option, termination and CPI dates. Comply = COIs ending within 30 days. Snooze is saved in this browser only.
             </p>
           </section>
 
@@ -200,7 +216,7 @@ export function TodayPage() {
                   </div>
                   <div className="flex min-w-0 flex-col">
                     <span className="truncate text-[13px] font-semibold">
-                      {d.date_type === 'lease_expiration' ? 'Lease expires' : 'COI expires'}: {d.tenant_name}
+                      {DATE_LABELS[d.date_type] ?? d.date_type.replace(/_/g, ' ')}: {d.tenant_name}
                     </span>
                     <span className="truncate text-xs text-muted-foreground">
                       {[d.property_name, d.suite && `Suite ${d.suite}`, dueLabel(d.days_until)].filter(Boolean).join(' · ')}
