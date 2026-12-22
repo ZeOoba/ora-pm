@@ -785,11 +785,13 @@ BEGIN
   IF to_regclass('public.bank_item_sources') IS NULL THEN
     RETURN NULL;
   END IF;
-  WITH uf AS (
-    SELECT l.id, l.entry_id, l.line_no, e.entry_date, e.reverses_entry_id, e.source, e.memo,
-           (l.debit_cents - l.credit_cents - COALESCE((SELECT sum(s.amount_cents) FROM bank_item_sources s JOIN bank_items i ON i.id = s.item_id
-                                                       WHERE s.journal_line_id = l.id AND i.entry_date <= p_as_of AND (i.void_date IS NULL OR i.void_date > p_as_of)), 0))::bigint AS net
-      FROM gl_journal_lines l JOIN gl_journal_entries e ON e.id = l.entry_id
+  -- Deposited amounts are added up once for the company, not looked up receipt by receipt.
+  WITH deposited AS MATERIALIZED (
+    SELECT s.journal_line_id, sum(s.amount_cents) AS cents FROM bank_items i JOIN bank_item_sources s ON s.item_id = i.id
+     WHERE i.entity_id = p_entity_id AND i.entry_date <= p_as_of AND (i.void_date IS NULL OR i.void_date > p_as_of) GROUP BY s.journal_line_id
+  ), uf AS (
+    SELECT l.id, l.entry_id, l.line_no, e.entry_date, e.reverses_entry_id, e.source, e.memo, (l.debit_cents - l.credit_cents - COALESCE(x.cents, 0))::bigint AS net
+      FROM gl_journal_lines l JOIN gl_journal_entries e ON e.id = l.entry_id LEFT JOIN deposited x ON x.journal_line_id = l.id
      WHERE l.entity_id = p_entity_id AND l.account_id = p_account_id AND e.entry_date <= p_as_of
        AND NOT EXISTS (SELECT 1 FROM gl_document_postings d WHERE d.entry_id = l.entry_id AND d.doc_type = 'bank_item')
   ), waiting AS (
