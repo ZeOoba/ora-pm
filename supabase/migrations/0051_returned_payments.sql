@@ -46,7 +46,8 @@
 --   O1. On every date the amount owed back = what the lease would be short without it. Never more, never less.
 --   O2. It covers money paid out (refunds, a transfer to a new owner) only. A deposit used for damages never
 --       became cash, so on a cash company that income is not earned: void that record and bill the damages.
---   Without the person's decision the run stops as before, for ACH too. An accrual company needs none of
+--   The decision is asked for whenever deposit money already left the lease; the run posts nothing if the
+--   deposit turns out not to be short. Without the decision the run stops as before, for ACH too. An accrual company needs none of
 --   this: the return puts the amount back in receivables. A deposit applied to rent needs none either:
 --   the money left pays the oldest charge, so the rent becomes unpaid again.
 --
@@ -67,18 +68,20 @@ ALTER TABLE payments ADD CONSTRAINT payments_returned_on_manual
 CREATE INDEX IF NOT EXISTS payments_returned_on_idx ON payments (returned_on) WHERE returned_on IS NOT NULL;
 COMMENT ON COLUMN payments.returned_on IS 'Check, wire or other payment: the day the bank returned it (0051). ACH returns use status_changed_at.';
 
+-- No foreign keys to payments and charges, as in 0045: a returned payment cannot be deleted (P1), the check at
+-- commit reads both rows, and 0030's own refusal to truncate those tables stays the one that answers.
 CREATE TABLE IF NOT EXISTS payment_returns (
-  payment_id UUID PRIMARY KEY REFERENCES payments(id),
+  payment_id UUID PRIMARY KEY,
   entity_id UUID REFERENCES gl_entities(id),
   returned_on DATE NOT NULL,
   reason TEXT NOT NULL CONSTRAINT payment_returns_reason_nonempty CHECK (btrim(reason) <> ''),
-  fee_charge_id UUID UNIQUE REFERENCES charges(id),
+  fee_charge_id UUID UNIQUE,
   recorded_by TEXT NOT NULL CONSTRAINT payment_returns_by_nonempty CHECK (btrim(recorded_by) <> ''),
   recorded_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 
 CREATE TABLE IF NOT EXISTS deposit_owed_back (
-  payment_id UUID PRIMARY KEY REFERENCES payments(id),
+  payment_id UUID PRIMARY KEY,
   entity_id UUID NOT NULL REFERENCES gl_entities(id),
   lease_id UUID NOT NULL REFERENCES leases(id),
   account_id UUID NOT NULL,
@@ -457,6 +460,10 @@ BEGIN
      AND TG_TABLE_NAME = 'payment_returns' THEN
     RAISE EXCEPTION 'gl: this payment belongs to another company' USING ERRCODE = 'check_violation';
   END IF;
+  IF v_r.fee_charge_id IS NOT NULL AND TG_TABLE_NAME = 'payment_returns'
+     AND NOT EXISTS (SELECT 1 FROM charges c JOIN payments p ON p.id = v_id AND p.lease_id = c.lease_id WHERE c.id = v_r.fee_charge_id AND c.type = 'other') THEN
+    RAISE EXCEPTION 'gl: the returned payment fee must be a charge on the same lease' USING ERRCODE = 'check_violation';
+  END IF;
   RETURN NULL;
 END;
 $$;
@@ -527,9 +534,11 @@ BEGIN
 END;
 $$;
 
--- What the lease's deposit will be short once this payment no longer counts and everything is posted:
--- short_cents in all, of which not_paid_out_cents was used or moved rather than paid out (O2). Cash only.
-CREATE OR REPLACE FUNCTION deposit_short_without(p_payment_id UUID) RETURNS TABLE (short_cents BIGINT, not_paid_out_cents BIGINT)
+-- What the page tells the person (cash companies; no row otherwise). paid_out_cents: deposit money that left
+-- this lease (refunds, transfers to a new owner), so a decision is needed. short_cents: about what the
+-- deposit will be short once this payment no longer counts, and used_cents: the part of that which was used or
+-- moved, not paid out (O2). The last two follow deposit_unpaid's order and today's rows; the run is exact.
+CREATE OR REPLACE FUNCTION deposit_short_without(p_payment_id UUID) RETURNS TABLE (paid_out_cents BIGINT, short_cents BIGINT, used_cents BIGINT)
 LANGUAGE sql STABLE
 SET search_path = public, pg_temp
 AS $$
@@ -537,26 +546,28 @@ AS $$
     SELECT p.lease_id, g.id AS entity_id FROM payments p JOIN gl_entities g ON g.id = gl_lease_entity(p.lease_id) AND g.accounting_basis = 'cash' WHERE p.id = p_payment_id
   ), ev AS (
     SELECT coalesce(sum(m.cents), 0) AS net,
-           coalesce(sum(-m.cents) FILTER (WHERE m.what IN ('refunded', 'void_refunded', 'transferred_owner', 'void_transferred_owner')), 0) AS paid_out
+           GREATEST(0, coalesce(sum(-m.cents) FILTER (WHERE m.what IN ('refunded', 'void_refunded', 'transferred_owner', 'void_transferred_owner')), 0)) AS paid_out
       FROM p CROSS JOIN LATERAL deposit_movements(p.entity_id, p.lease_id) m
      WHERE m.what NOT LIKE 'billed%' AND m.what NOT IN ('owed_back', 'owed_back_paid')
-  ), collected AS (
-    SELECT coalesce((SELECT sum(gl_exact_cents(c.amount)) FROM charges c WHERE c.lease_id = p.lease_id AND c.type = 'security_deposit' AND c.voided_at IS NULL AND c.charge_date <= gl_today()), 0) - u.total AS cents
-      FROM p CROSS JOIN LATERAL deposit_unpaid(p.lease_id, gl_today(), p_payment_id) u
+  ), dep AS (
+    SELECT coalesce(sum(gl_exact_cents(c.amount)), 0) AS billed FROM p JOIN charges c ON c.lease_id = p.lease_id WHERE c.type = 'security_deposit' AND c.voided_at IS NULL AND c.charge_date <= gl_today()
+  ), s AS (
+    SELECT dep.billed, ev.paid_out, GREATEST(0, u.total - dep.billed - ev.net) AS short
+      FROM p CROSS JOIN ev CROSS JOIN dep CROSS JOIN LATERAL deposit_unpaid(p.lease_id, gl_today(), p_payment_id) u
   )
-  SELECT GREATEST(0, -(collected.cents + ev.net))::bigint, GREATEST(0, GREATEST(0, -(collected.cents + ev.net)) - ev.paid_out)::bigint FROM collected, ev
+  SELECT CASE WHEN s.billed > 0 THEN s.paid_out ELSE 0 END::bigint, s.short::bigint, GREATEST(0, s.short - s.paid_out)::bigint FROM s
 $$;
 
 -- A person's decision that the tenant owes a refunded deposit back. Used by record_payment_return, and on its
 -- own for a payment already returned or failed (an ACH one).
-CREATE OR REPLACE FUNCTION deposit_owe_back(p_payment_id UUID, p_account_id UUID, p_by TEXT) RETURNS BIGINT
+CREATE OR REPLACE FUNCTION deposit_owe_back(p_payment_id UUID, p_account_id UUID, p_by TEXT) RETURNS VOID
 LANGUAGE plpgsql
 SET search_path = public, pg_temp
 AS $$
 DECLARE
   v_p payments%ROWTYPE;
   v_entity UUID;
-  v_short RECORD;
+  v_out BIGINT;
   v_other UUID;
 BEGIN
   IF pg_catalog.current_setting('transaction_isolation') <> 'read committed' THEN
@@ -573,15 +584,12 @@ BEGIN
   IF EXISTS (SELECT 1 FROM deposit_owed_back WHERE payment_id = p_payment_id) THEN
     RAISE EXCEPTION 'gl: it is already recorded that the tenant owes this deposit back' USING ERRCODE = 'unique_violation';
   END IF;
-  SELECT * INTO v_short FROM deposit_short_without(p_payment_id);
-  IF coalesce(v_short.short_cents, 0) = 0 THEN
-    RAISE EXCEPTION 'gl: no refunded deposit depends on this payment, so there is nothing for the tenant to owe back' USING ERRCODE = 'check_violation';
-  END IF;
-  IF v_short.not_paid_out_cents > 0 THEN
-    RAISE EXCEPTION 'gl: % of the deposit this payment paid was used for damages or moved to another lease, so that money never came in. Void that record first (Books, Security deposits), dated the day it was recorded, and bill damages to the tenant as a charge', deposit_usd(v_short.not_paid_out_cents) USING ERRCODE = 'check_violation';
+  SELECT d.paid_out_cents INTO v_out FROM deposit_short_without(p_payment_id) d;
+  IF coalesce(v_out, 0) = 0 THEN
+    RAISE EXCEPTION 'gl: no deposit billed to this tenant was refunded, so there is nothing for them to owe back' USING ERRCODE = 'check_violation';
   END IF;
   IF p_account_id IS NULL THEN
-    RAISE EXCEPTION 'gl: % of the deposit this payment paid was already refunded. Choose the account that shows what the tenant owes back', deposit_usd(v_short.short_cents) USING ERRCODE = 'check_violation';
+    RAISE EXCEPTION 'gl: % of this tenant''s deposit was already refunded. Choose the account that shows what they owe back', deposit_usd(v_out) USING ERRCODE = 'check_violation';
   END IF;
   IF NOT EXISTS (SELECT 1 FROM gl_accounts a WHERE a.id = p_account_id AND a.entity_id = v_entity AND a.account_type = 'asset' AND a.is_active)
      OR EXISTS (SELECT 1 FROM gl_ar_accounts a WHERE a.entity_id = v_entity AND a.account_id = p_account_id AND a.role IN ('ar', 'undeposited_funds'))
@@ -594,7 +602,6 @@ BEGIN
     RAISE EXCEPTION 'gl: what this tenant owes back is already kept in %; use the same account', (SELECT qb_name FROM gl_accounts WHERE id = v_other) USING ERRCODE = 'check_violation';
   END IF;
   INSERT INTO deposit_owed_back (payment_id, entity_id, lease_id, account_id, approved_by) VALUES (p_payment_id, v_entity, v_p.lease_id, p_account_id, p_by);
-  RETURN v_short.short_cents;
 END;
 $$;
 
@@ -612,7 +619,7 @@ DECLARE
   v_fee UUID;
   v_fee_date DATE;
   v_what TEXT;
-  v_short BIGINT := 0;
+  v_out BIGINT;
 BEGIN
   IF p_reason IS NULL OR btrim(p_reason) = '' THEN
     RAISE EXCEPTION 'gl: say why the bank returned this payment' USING ERRCODE = 'check_violation';
@@ -649,13 +656,13 @@ BEGIN
   INSERT INTO payment_returns (payment_id, entity_id, returned_on, reason, fee_charge_id, recorded_by)
     VALUES (p_payment_id, v_entity, p_returned_on, btrim(p_reason), v_fee, p_by);
 
-  SELECT s.short_cents INTO v_short FROM deposit_short_without(p_payment_id) s;
-  IF coalesce(v_short, 0) > 0 THEN
+  SELECT d.paid_out_cents INTO v_out FROM deposit_short_without(p_payment_id) d;
+  IF v_out > 0 THEN
     PERFORM deposit_owe_back(p_payment_id, p_owe_back_account_id, p_by);
   END IF;
   SET CONSTRAINTS payments_return_recorded, payment_returns_recorded IMMEDIATE;
   SET CONSTRAINTS payments_return_recorded, payment_returns_recorded DEFERRED;
-  RETURN jsonb_build_object('payment_id', p_payment_id, 'returned_on', p_returned_on, 'fee_charge_id', v_fee, 'deposit_owed_back_cents', coalesce(v_short, 0), 'entity_id', v_entity);
+  RETURN jsonb_build_object('payment_id', p_payment_id, 'returned_on', p_returned_on, 'fee_charge_id', v_fee, 'deposit_owed_back', coalesce(v_out > 0, false), 'entity_id', v_entity);
 END;
 $$;
 
@@ -681,14 +688,13 @@ BEGIN
     WHEN v_p.method = 'ach_stripe' THEN 'An online payment is marked returned by itself when the bank returns it.'
     WHEN v_p.stripe_status = 'returned' THEN 'Already recorded as returned on ' || v_p.returned_on || '.'
     WHEN v_p.idempotency_key LIKE 'deposit-apply:%' THEN 'This is a security deposit used for rent, not money from the bank. Correct it under Security deposits.'
-    WHEN v_first > gl_today() THEN v_why
-    WHEN v_short.not_paid_out_cents > 0 THEN deposit_usd(v_short.not_paid_out_cents) || ' of the deposit this payment paid was used for damages or moved to another lease. Void that record first (Books, Security deposits), dated the day it was recorded, and bill damages to the tenant as a charge.' END;
+    WHEN v_first > gl_today() THEN v_why END;
   RETURN jsonb_build_object(
     'payment_id', v_p.id, 'lease', deposit_lease_label(v_p.lease_id), 'payment_date', v_p.payment_date, 'amount_cents', gl_exact_cents(v_p.amount), 'method', v_p.method,
     'status', v_p.stripe_status, 'returned_on', v_p.returned_on, 'entity_id', v_ent.id, 'company', v_ent.name, 'accounting_basis', v_ent.accounting_basis,
     'earliest', v_first, 'earliest_why', v_why, 'today', gl_today(), 'problem', v_problem,
     'locked_through', (SELECT max(period_start) FROM gl_periods WHERE entity_id = v_ent.id AND status = 'locked'),
-    'refunded_deposit_cents', coalesce(v_short.short_cents, 0), 'refunded_deposit_problem_cents', coalesce(v_short.not_paid_out_cents, 0),
+    'deposit_paid_out_cents', coalesce(v_short.paid_out_cents, 0), 'deposit_short_cents', coalesce(v_short.short_cents, 0), 'deposit_used_cents', coalesce(v_short.used_cents, 0),
     'owed_back_recorded', EXISTS (SELECT 1 FROM deposit_owed_back WHERE payment_id = v_p.id),
     'owed_back_account_id', (SELECT o.account_id FROM deposit_owed_back o WHERE o.entity_id = v_ent.id ORDER BY (o.lease_id = v_p.lease_id) DESC, o.approved_at DESC LIMIT 1));
 END;
