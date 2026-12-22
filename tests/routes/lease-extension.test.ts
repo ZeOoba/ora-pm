@@ -104,9 +104,11 @@ describe('lease extension routes', () => {
     expect(r.status).toBe(409)
     expect(await errorOf(r)).toMatch(/review it again/)
     lease = { ...lease, cam_estimate_monthly: '100.00' }
+    // A concession added after the review, on a lease that can still bill: only the review check can refuse this.
+    tables.lease_rent_schedule = { data: [{ id: 'r1', effective_start: '2022-01-01', effective_end: '2030-12-31', base_rent_monthly: '1000.00', superseded_at: null }], error: null }
+    const second = (await (await post('extension/preview', body)).json()) as { data: { review_id: string } }
     tables.lease_concessions = { data: [{ charge_type: 'rent', period_start: '2025-01-01', period_end: '2025-01-31', kind: 'full_waiver', value: null, reason: 'Free', clause_ref: null, superseded_at: null }], error: null }
-    tables.lease_rent_schedule = { data: [], error: null }
-    expect((await post('extension', { ...body, review_id: data.review_id })).status).toBe(409)
+    expect(await errorOf(await post('extension', { ...body, review_id: second.data.review_id }))).toMatch(/review it again/)
     tables = {}
     const other = { ...body, rent_steps: [{ effective_start: '2031-01-01', base_rent_monthly: 1200 }] }
     expect((await post('extension', { ...other, review_id: data.review_id })).status).toBe(409)
