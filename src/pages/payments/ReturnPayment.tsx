@@ -10,22 +10,10 @@ import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, D
 import { Field } from '../../components/form/Field'
 import { DateInput, Select, TextInput } from '../../components/form/inputs'
 import { cleanAmount } from '../deposits/deposit-helpers'
+import { booksNote, type ReturnPreview } from './return-helpers'
 
-export type ReturnPreview = {
-  payment_id: string; lease: string; payment_date: string; amount_cents: number; method: string; status: string | null; returned_on: string | null
-  entity_id: string | null; company: string | null; accounting_basis: 'accrual' | 'cash' | null; earliest: string; earliest_why: string | null; today: string; problem: string | null
-  locked_through: string | null; deposit_paid_out_cents: number; deposit_short_cents: number; deposit_used_cents: number; owed_back_recorded: boolean; owed_back_account_id: string | null
-  accounts: { id: string; number: string | null; qb_name: string }[]
-}
 const REASONS = ['Insufficient funds', 'Account closed', 'Payment stopped', 'Refer to maker', 'Other']
 const usd = (cents: number) => formatCurrency(cents / 100)
-
-/** What the books will do with that date, in one sentence. */
-export function booksNote(p: Pick<ReturnPreview, 'entity_id' | 'locked_through'>, date: string): string {
-  if (!p.entity_id) return ''
-  const locked = p.locked_through && date && date.slice(0, 7) <= p.locked_through.slice(0, 7)
-  return locked ? 'That month is closed, so the books show it on the first day of the next open month.' : 'The books show it on this day once tenant activity is posted.'
-}
 
 /**
  * paymentId's bank return. `defaultDate`: the bank line's date. With a payment already returned or failed, it only

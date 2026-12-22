@@ -8,10 +8,10 @@ beforeAll(async () => { sb = await startPgliteSupabase({ LATE_FEES_ENABLED: 'tru
 afterAll(() => sb.stop())
 beforeEach(async () => { await sb.reset(); vi.spyOn(console, 'error').mockImplementation(() => {}) })
 
-type J = { data: any; error?: any; [k: string]: any } // eslint-disable-line @typescript-eslint/no-explicit-any
-const call = async (path: string, init?: Parameters<PgliteSupabase['request']>[1]) => {
+type J = { status: number; data: any; error?: any; [k: string]: any } // eslint-disable-line @typescript-eslint/no-explicit-any
+const call = async (path: string, init?: Parameters<PgliteSupabase['request']>[1]): Promise<J> => {
   const res = await sb.request(path, init)
-  return { status: res.status, ...((await res.json()) as J) }
+  return { ...((await res.json()) as J), status: res.status }
 }
 const sql = async <T = Record<string, unknown>>(q: string) => (await sb.pg.query<T>(q)).rows
 const id = (k: string, n: number) => `7${k}000000-0000-4000-8000-${String(n).padStart(12, '0')}`
@@ -47,7 +47,7 @@ const pay = async (lease: string, date: string, amount: number, over: Record<str
 }
 const giveBack = (p: string, returned_on: string, over: Record<string, unknown> = {}) => call(`/api/payments/${p}/return`, { body: { returned_on, reason: 'Insufficient funds', ...over } })
 /** Preview and apply a tenant-activity run; then the page's planner and the close's list must both be empty. */
-async function run(n: number, through = '2026-11-30') {
+async function run(n: number, through = '2026-11-30'): Promise<J> {
   const plan = await call(`/api/gl/entities/${E(n)}/ar/run`, { body: { through } })
   expect(plan.data.errors).toEqual([])
   const done = await call(`/api/gl/entities/${E(n)}/ar/run`, { body: { through, apply: true, expected_plan_hash: plan.data.plan_hash } })
