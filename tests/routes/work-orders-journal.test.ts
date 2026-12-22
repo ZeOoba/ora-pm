@@ -146,4 +146,28 @@ describe('chargeback in the journal', () => {
     expect(await moved(co)).toEqual({ 'Tenant repairs': -5000, Undeposited: 5000 })
     expect(await owed(co)).toBe(0)
   })
+
+  it('leaves monthly billing, autopay, late fees and ordinary deletes alone', async () => {
+    const co = await company('accrual')
+    const first = await charge(co, await work(co), 1, '123.45')
+    const cron = async (path: string) => {
+      const res = await sb.request(`/api/cron/${path}`, { method: 'POST', body: {}, admin: null, headers: { Authorization: 'Bearer local-cron-secret' } })
+      expect(res.status, await res.clone().text()).toBe(200)
+      return res.json() as Promise<Json>
+    }
+    await cron('monthly-billing'); await cron('monthly-billing')
+    const { data: rows } = await sb.client.from('charges').select('id, type, amount, source').eq('lease_id', co.lease)
+    expect(rows!.map((r) => [r.type, r.amount, r.source]).sort()).toEqual([['other', 123.45, 'manual'], ['rent', 1000, 'auto']])
+    const monthEnd = new Date(Date.UTC(Number(today.slice(0, 4)), Number(today.slice(5, 7)), 0)).toISOString().slice(0, 10)
+    const { data: reserved } = await sb.client.rpc('reserve_autopay_payment', { p_lease_id: co.lease, p_period_start: thisMonth, p_period_end: monthEnd, p_payment_date: today })
+    expect(reserved).toMatchObject({ amount_cents: 100_000 }) // rent only, never the repair
+    await cron('delinquency-check')
+    expect((await sb.client.from('charges').select('id').eq('lease_id', co.lease).eq('type', 'late_fee')).data).toEqual([])
+    const manual = await sb.request('/api/charges', { body: { lease_id: co.lease, charge_date: today, due_date: today, period_start: today, period_end: today, type: 'other', amount: 5 } })
+    const { data } = await manual.json() as Json
+    expect((await sb.request(`/api/charges/${data.id}`, { method: 'DELETE' })).status).toBe(200)
+    const refused = await sb.request(`/api/charges/${first}`, { method: 'DELETE' })
+    expect(refused.status).toBe(409)
+    expect((await refused.json() as Json).error).toMatch(/void it there/)
+  })
 })
