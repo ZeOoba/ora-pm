@@ -250,7 +250,7 @@ export function placeBalanceSheet(a: StAccount, roles: Book['roles']): Placed {
 function isUndeposited(a: StAccount, roles: Book['roles']): boolean {
   return a.account_type === 'asset' && (roles.undeposited_funds === a.id || /^undeposited funds$/i.test(leaf(a.qb_name)))
 }
-/** Cash on the cash-flow statement: bank accounts plus undeposited funds, as QuickBooks counts it. */
+/** Cash on the cash-flow statement: bank accounts plus undeposited funds. Believed to match QuickBooks; not yet confirmed against a real QuickBooks cash flow report. */
 export function isCash(a: StAccount, roles: Book['roles']): boolean {
   return a.account_type === 'asset' && (isUndeposited(a, roles) || placeBalanceSheet(a, roles).section === 'bank')
 }
@@ -794,7 +794,7 @@ export function cashFlow(books: Book[], o: { from: string; to: string; view?: Vi
         const end = ending.net.get(a.id) ?? 0
         bsCash = safe(bsCash + end)
         grid.add('cash_end', pathOf(a), raw, end, { account: a })
-        if (end !== 0 || d !== 0) treatments.add(book, a, CF_LABEL.cash, isUndeposited(a, book.roles) ? { section: 'cash', reason: 'Undeposited funds count as cash, as in QuickBooks', review: false } : placeBalanceSheet(a, book.roles))
+        if (end !== 0 || d !== 0) treatments.add(book, a, CF_LABEL.cash, isUndeposited(a, book.roles) ? { section: 'cash', reason: 'Payments received but not yet deposited count as cash', review: false } : placeBalanceSheet(a, book.roles))
         continue
       }
       if (d === 0) continue
