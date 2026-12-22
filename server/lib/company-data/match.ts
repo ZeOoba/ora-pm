@@ -9,30 +9,39 @@ const STREET: Record<string, string> = {
   north: 'n', south: 's', east: 'e', west: 'w', northeast: 'ne', northwest: 'nw', southeast: 'se', southwest: 'sw',
   first: '1st', second: '2nd', third: '3rd', fourth: '4th', fifth: '5th', sixth: '6th', seventh: '7th', eighth: '8th', ninth: '9th', tenth: '10th',
 }
+/** The same few hundred names are compared with each other many times over. */
+function once<T>(f: (s: string) => T): (s: string) => T {
+  const seen = new Map<string, T>()
+  return (s) => {
+    let v = seen.get(s)
+    if (v === undefined) { if (seen.size > 20_000) seen.clear(); v = f(s); seen.set(s, v) }
+    return v
+  }
+}
 const words = (s: string) => s.normalize('NFKD').replace(/\p{M}/gu, '').toLowerCase()
   .replace(/&/g, ' and ').replace(/['’`]/g, '').replace(/\b(?:[a-z]\.){2,}[a-z]?/g, (m) => m.replace(/\./g, '')).replace(/[^\p{L}\p{N}]+/gu, ' ').trim().split(' ').filter(Boolean)
 
 /** Letters and digits only: spacing, case and punctuation do not matter. */
-export const compact = (s: string) => words(s).join('')
+export const compact = once((s) => words(s).join(''))
 
 export type NameKey = { full: string; core: string; suffix: string }
-export function nameKey(s: string): NameKey {
+export const nameKey = once((s): NameKey => {
   const w = words(s).filter((x, i) => !(i === 0 && x === 'the'))
   const tail: string[] = []
   while (w.length > 1 && SUFFIX[w[w.length - 1]]) tail.unshift(SUFFIX[w.pop()!])
   return { full: [...w, ...tail].join(''), core: w.join(''), suffix: tail.join('') }
-}
+})
 /** The same name: equal, or equal but for a legal ending that only one of them has. */
 export const sameName = (a: NameKey, b: NameKey) => a.full === b.full || (a.core === b.core && (a.suffix === '' || b.suffix === ''))
 
-export const placeKey = (s: string) => words(s).map((w) => STREET[w] ?? w).join(' ')
+export const placeKey = once((s) => words(s).map((w) => STREET[w] ?? w).join(' '))
 
 /** "Suite 101", "#101" and "101" are one unit. "1-11" and "111" are not. */
-export function unitKey(s: string): string {
+export const unitKey = once((s): string => {
   const w = s.normalize('NFKC').toLowerCase().replace(/\b(?:suites?|ste|units?|bays?|no|number|spaces?)\b\.?|#/g, ' ').replace(/[^\p{L}\p{N}]+/gu, '-').replace(/^-+|-+$/g, '')
   const k = w.replace(/(?<=\p{L})-(?=\p{N})|(?<=\p{N})-(?=\p{L}(?!\p{L}))/gu, '')
   return k || compact(s)
-}
+})
 /** One unit's name with a letter or a part added: 101 and 101A, 101 and 101-B. */
 export function unitPart(a: string, b: string): boolean {
   if (a === b) return false

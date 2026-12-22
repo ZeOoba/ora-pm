@@ -421,6 +421,18 @@ describe('all or nothing', () => {
   })
 })
 
+describe('who can reach the new tables', () => {
+  it('row level security is on, nobody but the service role has any right, and it cannot truncate', async () => {
+    const T = ['company_details', 'property_facts', 'property_loans', 'property_insurance_policies', 'property_tax_bills', 'company_loads', 'company_load_items']
+    for (const t of T) {
+      expect(await rows(`SELECT relrowsecurity r, (SELECT count(*)::int FROM pg_policies WHERE tablename = '${t}') p FROM pg_class WHERE relname = '${t}'`)).toEqual([{ r: true, p: 0 }])
+      for (const role of ['anon', 'authenticated']) expect(await rows(`SELECT has_table_privilege('${role}', '${t}', 'SELECT, INSERT, UPDATE, DELETE, TRUNCATE, REFERENCES, TRIGGER') x`)).toEqual([{ x: false }])
+      expect(await rows(`SELECT has_table_privilege('service_role', '${t}', 'TRUNCATE, TRIGGER, REFERENCES, MAINTAIN') x, has_table_privilege('service_role', '${t}', 'SELECT') s`)).toEqual([{ x: false, s: true }])
+    }
+    for (const f of ['apply_company_load(jsonb)', 'company_load_state()', 'company_load_columns(text, boolean)']) expect(await rows(`SELECT has_function_privilege('anon', '${f}', 'EXECUTE') a, has_function_privilege('authenticated', '${f}', 'EXECUTE') b, has_function_privilege('service_role', '${f}', 'EXECUTE') c`)).toEqual([{ a: false, b: false, c: true }])
+  })
+})
+
 describe('options, amendments and property records', () => {
   it('load once, feed the critical dates, and stay as they are the second time', async () => {
     const f = only(5)

@@ -129,7 +129,7 @@ describe('entity detail pages', () => {
   })
 
   it('LeaseDetail shows the term timeline and option notice cards', () => {
-    results.current = { lease: ok(lease) }
+    results.current = { lease: ok(lease), 'company-data-sources': ok([]) }
     const html = render('/leases/l1', '/leases/:id', LeaseDetail)
     expect(html).toContain('Acme Test LLC at Acme Test Park, Suite 101')
     expect(html).toContain('Term timeline')
@@ -147,7 +147,7 @@ describe('entity detail pages', () => {
   })
 
   it('LeaseDetail renders its five tabs', () => {
-    results.current = { lease: ok(lease) }
+    results.current = { lease: ok(lease), 'company-data-sources': ok([]) }
     const html = render('/leases/l1', '/leases/:id', LeaseDetail)
     for (const t of ['Terms', 'Amendments', 'Notices', 'Documents', 'Commissions']) expect(html).toContain(`>${t}</button>`)
     expect(html).toContain('Acme Test LLC')

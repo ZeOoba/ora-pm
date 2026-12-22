@@ -12,8 +12,10 @@ export const addDays = (iso: string, n: number) => new Date((isoDayNumber(iso)! 
 export const maxDate = (...d: string[]) => d.reduce((a, b) => (a > b ? a : b))
 export const minDate = (...d: string[]) => d.reduce((a, b) => (a < b ? a : b))
 export const toCents = (v: number | string | null | undefined) => (v === null || v === undefined ? 0 : Math.round(Number(v) * 100))
-export const usd = (cents: number) => `$${(cents / 100).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`
-export const say = (iso: string) => new Date(`${iso}T00:00:00Z`).toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric', timeZone: 'UTC' })
+const DOLLARS = new Intl.NumberFormat('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })
+const DAYS = new Intl.DateTimeFormat('en-US', { month: 'short', day: 'numeric', year: 'numeric', timeZone: 'UTC' })
+export const usd = (cents: number) => `$${DOLLARS.format(cents / 100)}`
+export const say = (iso: string) => DAYS.format(new Date(`${iso}T00:00:00Z`))
 const active = (r: { superseded_at: string | null }) => r.superseded_at === null
 
 export function clip(segs: Seg[], from: string, to: string): Seg[] {
