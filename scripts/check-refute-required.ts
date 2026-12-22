@@ -122,6 +122,8 @@ export const FINANCIAL_SOURCE_PATHS: ReadonlySet<string> = new Set([
   // portal.ts PATCH /autopay writes autopay_enabled / autopay_payment_method_id, which choose the
   // leases and bank accounts the monthly autopay debits; portal-data.ts computes the balance a
   // tenant is told they owe (portalBalance); financial-report.ts builds the income statement.
+  // Which payments and expenses count as cash in and out in the cash reports.
+  'server/routes/reports.ts',
   'server/routes/portal.ts',
   'server/lib/portal-data.ts',
   'server/lib/financial-report.ts',
