@@ -79,6 +79,10 @@ const who = (i: OpenItem) => i.party ?? i.description
 const money = (c: number) => `$${formatCents(Math.abs(c)).replace(/\B(?=(\d{3})+(?!\d))/g, ',')}`
 const days = (n: number) => (n === 0 ? 'the same day' : `${Math.abs(n)} day${Math.abs(n) === 1 ? '' : 's'} ${n > 0 ? 'after' : 'before'}`)
 
+/** Open entries on this account that could already be this line: posting it to an account would count it twice. */
+export const alreadyInBooks = (l: Pick<BankLine, 'posted_date' | 'amount_cents'>, items: OpenItem[]) =>
+  items.filter((i) => i.amount_cents === l.amount_cents && !i.can_split && daysBetween(i.date, l.posted_date) >= -10 && daysBetween(i.date, l.posted_date) <= (i.source === 'opening' ? 400 : 200))
+
 /** Same digits in a different order: 1253.00 typed for 1235.00. */
 export function digitsSwapped(a: number, b: number): boolean {
   if (a === b || Math.sign(a) !== Math.sign(b)) return false
@@ -296,7 +300,7 @@ function hintFor(l: BankLine, items: OpenItem[], cls: LineClass, gap: (l: BankLi
     return `${who(near[0])} is ${money(near[0].amount_cents)} in the books and ${money(l.amount_cents)} at the bank; the digits look swapped. Correct the entry, then match it.`
   }
   if (cls === 'return' && l.amount_cents < 0) {
-    return 'This looks like a returned payment. Record the return on the tenant\'s payment, post it to the ledger, then match it here.'
+    return 'This looks like a returned payment. An online payment is marked returned by itself: post tenant activity, then match it here. For a paper check, add an "other" charge to the tenant for the same amount, post tenant activity, then post this line to the account that charge goes to.'
   }
   return null
 }

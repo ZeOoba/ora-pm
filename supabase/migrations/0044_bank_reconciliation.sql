@@ -64,7 +64,7 @@ CREATE INDEX IF NOT EXISTS bank_opening_items_account_idx ON bank_opening_items 
 CREATE TABLE IF NOT EXISTS bank_imports (
   id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
   bank_account_id UUID NOT NULL REFERENCES bank_accounts(id),
-  file_name TEXT NOT NULL CONSTRAINT bank_imports_file_check CHECK (btrim(file_name) <> '' AND file_name !~ '[0-9]{9,}'),
+  file_name TEXT NOT NULL CONSTRAINT bank_imports_file_check CHECK (btrim(file_name) <> '' AND file_name !~ '[0-9]{8,}'),
   file_format TEXT NOT NULL CONSTRAINT bank_imports_format_check CHECK (file_format IN ('csv', 'ofx')),
   file_sha256 TEXT NOT NULL CONSTRAINT bank_imports_sha_check CHECK (file_sha256 ~ '^[0-9a-f]{64}$'),
   line_count INTEGER NOT NULL,
@@ -109,7 +109,7 @@ CREATE TABLE IF NOT EXISTS bank_items (
   bank_transaction_id UUID NOT NULL REFERENCES bank_transactions(id),
   kind TEXT NOT NULL CONSTRAINT bank_items_kind_check CHECK (kind IN ('deposit', 'posting')),
   entry_date DATE NOT NULL,
-  memo TEXT NOT NULL CONSTRAINT bank_items_memo_nonempty CHECK (btrim(memo) <> ''),
+  memo TEXT NOT NULL CONSTRAINT bank_items_memo_nonempty CHECK (btrim(memo) <> '' AND memo !~ '[0-9]{8,}'),
   amount_cents BIGINT NOT NULL,
   posted_by TEXT NOT NULL CONSTRAINT bank_items_by_nonempty CHECK (btrim(posted_by) <> ''),
   posted_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
@@ -126,7 +126,7 @@ CREATE TABLE IF NOT EXISTS bank_item_lines (
   line_no INTEGER NOT NULL CONSTRAINT bank_item_lines_no_check CHECK (line_no > 0),
   account_id UUID NOT NULL REFERENCES gl_accounts(id),
   net_cents BIGINT NOT NULL CONSTRAINT bank_item_lines_nonzero CHECK (net_cents <> 0),
-  memo TEXT,
+  memo TEXT CONSTRAINT bank_item_lines_memo_check CHECK (memo !~ '[0-9]{8,}'),
   PRIMARY KEY (item_id, line_no)
 );
 
@@ -183,10 +183,10 @@ CREATE INDEX IF NOT EXISTS bank_match_lines_match_idx ON bank_match_lines (match
 CREATE TABLE IF NOT EXISTS bank_rules (
   id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
   bank_account_id UUID NOT NULL REFERENCES bank_accounts(id),
-  name TEXT NOT NULL CONSTRAINT bank_rules_name_nonempty CHECK (btrim(name) <> ''),
+  name TEXT NOT NULL CONSTRAINT bank_rules_name_nonempty CHECK (btrim(name) <> '' AND name !~ '[0-9]{8,}'),
   match_text TEXT NOT NULL CONSTRAINT bank_rules_text_check CHECK (length(btrim(match_text)) >= 3 AND match_text !~ '[0-9]{8,}'),
   direction TEXT NOT NULL CONSTRAINT bank_rules_direction_check CHECK (direction IN ('in', 'out')),
-  memo TEXT NOT NULL CONSTRAINT bank_rules_memo_nonempty CHECK (btrim(memo) <> ''),
+  memo TEXT NOT NULL CONSTRAINT bank_rules_memo_nonempty CHECK (btrim(memo) <> '' AND memo !~ '[0-9]{8,}'),
   lines JSONB NOT NULL CONSTRAINT bank_rules_lines_check CHECK (jsonb_typeof(lines) = 'array' AND jsonb_array_length(lines) > 0),
   is_active BOOLEAN NOT NULL DEFAULT TRUE,
   created_by TEXT NOT NULL,
@@ -1289,7 +1289,10 @@ AS $$
       FROM a JOIN gl_journal_lines l ON l.entity_id = a.entity_id AND l.account_id = a.uf JOIN gl_journal_entries e ON e.id = l.entry_id
      WHERE NOT EXISTS (SELECT 1 FROM gl_document_postings p WHERE p.entry_id = l.entry_id AND p.doc_type = 'bank_item') AND NOT bank_never_deposited(l.entry_id)
   ), ufo AS (
-    SELECT * FROM uf WHERE net <> 0
+    SELECT uf.*, coalesce(
+             (SELECT x.source_id FROM gl_ar_postings x WHERE x.entry_id = uf.entry_id AND x.kind LIKE 'payment%' LIMIT 1),
+             (SELECT ev.source_id FROM gl_ar_cash_entries c JOIN gl_ar_cash_events ev ON ev.id = c.event_id WHERE c.entry_id = uf.entry_id AND ev.kind LIKE 'payment%' LIMIT 1)) AS payment_id
+      FROM uf WHERE net <> 0
   )
   SELECT o.id, 'ledger', o.entry_date, o.net::bigint, o.memo, NULL::text, NULL::text, NULL::text, FALSE FROM own o
    WHERE NOT EXISTS (SELECT 1 FROM own r WHERE r.line_no = o.line_no AND (r.reverses_entry_id = o.entry_id OR r.entry_id = o.reverses_entry_id))
@@ -1300,15 +1303,12 @@ AS $$
   SELECT u.id, 'undeposited', u.entry_date, u.net::bigint, u.memo, tn.name, p.method,
          to_jsonb(p) OPERATOR(pg_catalog.->>) 'check_number'::text, u.source = 'opening_balance'
     FROM ufo u
-    LEFT JOIN LATERAL (
-      SELECT x.source_id FROM gl_ar_postings x WHERE x.entry_id = u.entry_id AND x.kind LIKE 'payment%'
-      UNION ALL
-      SELECT ev.source_id FROM gl_ar_cash_entries c JOIN gl_ar_cash_events ev ON ev.id = c.event_id WHERE c.entry_id = u.entry_id AND ev.kind LIKE 'payment%'
-      LIMIT 1) src ON TRUE
-    LEFT JOIN payments p ON p.id = src.source_id
+    LEFT JOIN payments p ON p.id = u.payment_id
     LEFT JOIN leases ls ON ls.id = p.lease_id
     LEFT JOIN tenants tn ON tn.id = ls.tenant_id
    WHERE NOT EXISTS (SELECT 1 FROM ufo r WHERE r.line_no = u.line_no AND (r.reverses_entry_id = u.entry_id OR r.entry_id = u.reverses_entry_id))
+     -- Cash companies post a failed payment's return as an entry of its own, not as a reversal.
+     AND NOT EXISTS (SELECT 1 FROM ufo r WHERE r.payment_id = u.payment_id AND r.net = -u.net)
 $$;
 
 -- Statement lines with what each is matched to. NULL dates mean no limit.
