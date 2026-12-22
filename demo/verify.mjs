@@ -142,8 +142,16 @@ for (const width of [1280, 375]) {
   await page.getByRole('dialog').waitFor({ state: 'detached' })
 
   // Last month's close, start to finish. Maple: import the sample statement, settle every line, reconcile, answer, sign.
-  // The pointer moves off first: a message it rests on stays open, over whatever is under it.
-  const press = async (name, root = main) => { await page.mouse.move(0, 0); await root.getByRole('button', { name }).first().click() }
+  // On a phone a "Saved" message can lie over a button. It leaves after a few seconds, unless the pointer rests on it.
+  const press = async (name, root = main) => {
+    const button = root.getByRole('button', { name }).first()
+    await button.click({ timeout: 3_000 }).catch(async () => {
+      await page.mouse.move(0, 0)
+      await page.locator('[data-sonner-toast]').first().waitFor({ state: 'detached', timeout: 15_000 }).catch(() => {})
+      await button.click()
+    })
+  }
+  const show = (locator) => locator.first().evaluate((el) => el.scrollIntoView({ block: 'center' }))
   const lastMonth = await page.evaluate(() => { const d = new Date(); return new Date(d.getFullYear(), d.getMonth() - 1, 1).toLocaleDateString('en-US', { month: 'long', year: 'numeric' }) })
   // Both companies' close pages are opened first and again right after the fixes, so an old result would be caught.
   await go('/books/close')
@@ -156,6 +164,7 @@ for (const width of [1280, 375]) {
   await picture('close-waiting')
   await main.getByRole('link', { name: 'Open Bank matching' }).click()
   await expect('the missing statement', main.getByText(`The ${lastMonth} statement is not imported yet`))
+  await show(main.getByText(/statement is not imported yet/))
   await picture('bank-no-statement')
   await press('Use this statement')
   await press(/^Import 9 lines/)
@@ -176,8 +185,8 @@ for (const width of [1280, 375]) {
   await expect('every bank line matched', main.getByText('Every bank line is matched'))
   await main.getByRole('tab', { name: 'Reconcile' }).click()
   await expect('the statement to agree', main.getByText('Everything agrees to the cent.'))
-  await expect('the payee of an uncleared check', main.getByText(/^Sample .+, check \d+/))
-  await main.getByText('Payments the bank has not cleared').scrollIntoViewIfNeeded()
+  await expect('the payee of an uncleared check', main.getByText(/^Placeholder Plumbing, check \d+/))
+  await show(main.getByText('Payments the bank has not cleared'))
   await picture('bank-uncleared')
   await picture('bank-reconciled')
   await press('Finish reconciliation')
