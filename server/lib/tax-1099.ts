@@ -14,6 +14,14 @@
 //   * Rent paid to a real estate agent or property manager is not reported by the payer (same instructions, box 1):
 //     code those lines "Not reported".
 //   * A form is also due, whatever the amount, when backup withholding was taken; the app does not record withholding.
+//   * One company paying another's bill (0050). The payer for reporting is whoever makes the payment, if it performs
+//     "management or oversight functions in connection with the payment" or has "a significant economic interest in the
+//     payment"; only writing checks at another's direction is not oversight, and then the company whose bill it was
+//     reports. When both qualify, the one closest to the vendor reports unless they agree otherwise in writing.
+//       26 CFR 1.6041-1(e): https://www.law.cornell.edu/cfr/text/26/1.6041-1
+//       Same instructions, "Payments made on behalf of another person": https://www.irs.gov/instructions/i1099mec
+//     Which applies is a fact the app does not have, so affiliateBasis picks: 'paid' (default, the company whose bank
+//     account it left) or 'owed' (the company whose bill it was). Every amount it moves is noted on its row.
 // Amounts count on the date paid. Each company is treated as a separate payer.
 import { z } from 'zod'
 import { TAX_BOXES } from './ap'
@@ -43,7 +51,8 @@ export function boxLabel(box: TaxBox, year: number): { form: string; box: string
   }
 }
 
-export type TaxPaymentRow = { payment_id: string; entity_id: string; vendor_id: string; payment_date: string; method: string; amount_cents: number; box: TaxBox; cents: number }
+/** entity_id owes the bill; payer_entity_id is set when another company paid it. */
+export type TaxPaymentRow = { payment_id: string; entity_id: string; payer_entity_id?: string | null; vendor_id: string; payment_date: string; method: string; amount_cents: number; box: TaxBox; cents: number }
 export type TaxVendor = {
   id: string; name: string; legal_name: string | null; address: string | null; tax_classification: string | null
   is_attorney: boolean; tin_last4: string | null; w9_received_on: string | null
@@ -99,13 +108,16 @@ export type Tax1099 = {
   warnings: string[]
 }
 
-export type LateVoid = { entity_id: string; vendor_id: string; payment_date: string; void_date: string; amount_cents: number }
+export type AffiliateBasis = 'paid' | 'owed'
+export type LateVoid = { entity_id: string; payer_entity_id?: string | null; vendor_id: string; payment_date: string; void_date: string; amount_cents: number }
 
 /**
  * `entityId` limits what comes back to one company; the note about a vendor's total across companies still counts all
  * of them. `lateVoids`: payments of the year voided after it ended, already absent from `payments`.
  */
-export function build1099(year: number, payments: TaxPaymentRow[], vendors: TaxVendor[], entities: TaxEntity[], opts: { entityId?: string; lateVoids?: LateVoid[] } = {}): Tax1099 {
+export function build1099(year: number, payments: TaxPaymentRow[], vendors: TaxVendor[], entities: TaxEntity[], opts: { entityId?: string; lateVoids?: LateVoid[]; affiliateBasis?: AffiliateBasis } = {}): Tax1099 {
+  const basis = opts.affiliateBasis ?? 'paid'
+  const filer = (p: { entity_id: string; payer_entity_id?: string | null }) => (basis === 'paid' && p.payer_entity_id ? p.payer_entity_id : p.entity_id)
   const wanted = (id: string) => !opts.entityId || id === opts.entityId
   const limit = thresholds(year)
   const vendorById = new Map(vendors.map((v) => [v.id, v]))
@@ -117,13 +129,14 @@ export function build1099(year: number, payments: TaxPaymentRow[], vendors: TaxV
     else byPayment.set(p.payment_id, [p])
   }
 
-  const sums = new Map<string, { entity: TaxEntity; vendor: TaxVendor; box: TaxBox; cents: number }>()
+  const sums = new Map<string, { entity: TaxEntity; vendor: TaxVendor; box: TaxBox; cents: number; other: Map<string, number> }>()
   const cards = new Map<string, { entity: TaxEntity; vendor: TaxVendor; cents: number }>()
   for (const rows of byPayment.values()) {
     const p = rows[0]
     const vendor = vendorById.get(p.vendor_id)
-    const entity = entityById.get(p.entity_id)
-    if (!vendor || !entity) throw new Error(`1099 data: payment ${p.payment_id} names a vendor or company that was not loaded`)
+    const entity = entityById.get(filer(p))
+    const other = p.payer_entity_id ? entityById.get(basis === 'paid' ? p.entity_id : p.payer_entity_id) : undefined
+    if (!vendor || !entity || (p.payer_entity_id && !other)) throw new Error(`1099 data: payment ${p.payment_id} names a vendor or company that was not loaded`)
     if (!p.payment_date.startsWith(`${year}-`)) throw new Error(`1099 data: payment ${p.payment_id} is not in ${year}`)
     const cash = cashByBox(rows)
     if ([...cash.values()].reduce((s, c) => s + c, 0) !== p.amount_cents) throw new Error(`1099 data: payment ${p.payment_id} does not add up`)
@@ -136,8 +149,9 @@ export function build1099(year: number, payments: TaxPaymentRow[], vendors: TaxV
     }
     for (const [box, cents] of cash) {
       const k = `${entity.id}|${vendor.id}|${box}`
-      const s = sums.get(k) ?? { entity, vendor, box, cents: 0 }
+      const s = sums.get(k) ?? { entity, vendor, box, cents: 0, other: new Map<string, number>() }
       s.cents += cents
+      if (other) s.other.set(other.name, (s.other.get(other.name) ?? 0) + cents)
       sums.set(k, s)
     }
   }
@@ -153,7 +167,7 @@ export function build1099(year: number, payments: TaxPaymentRow[], vendors: TaxV
     ...(v.tax_classification ? [] : ['tax classification']),
   ]
   const rows: Tax1099Row[] = []
-  for (const { entity, vendor, box, cents } of sums.values()) {
+  for (const { entity, vendor, box, cents, other } of sums.values()) {
     if (cents === 0 || !wanted(entity.id)) continue
     const threshold = box === 'none' || box === 'undecided' ? null : limit[box satisfies ReportedBox]
     const status: Tax1099Row['status'] = box === 'none' ? 'not_reported' : isExempt(vendor, box) ? 'exempt'
@@ -161,6 +175,7 @@ export function build1099(year: number, payments: TaxPaymentRow[], vendors: TaxV
     const notes: string[] = []
     if (box === 'attorney_gross' && !vendor.is_attorney) notes.push('Coded as attorney proceeds, but the vendor is not marked as an attorney')
     if (status === 'below' && threshold !== null && (across.get(`${vendor.id}|${box}`) ?? 0) >= threshold) notes.push('Over the limit when all companies are added together; ask the CPA')
+    for (const [name, c] of other) notes.push(basis === 'paid' ? `Includes $${dollars(c)} paid for ${name}` : `Includes $${dollars(c)} paid by ${name}`)
     if (cents < 0) notes.push('Refunds were larger than payments this year')
     const l = boxLabel(box, year)
     rows.push({
@@ -190,11 +205,16 @@ export function build1099(year: number, payments: TaxPaymentRow[], vendors: TaxV
   for (const e of entities.filter((x) => wanted(x.id))) {
     if (e.ledger_start_date && e.ledger_start_date > `${year}-01-01`) warnings.push(`${e.name}: payments before ${e.ledger_start_date} are in QuickBooks, not here.`)
   }
+  if (rows.some((r) => r.notes.some((n) => n.startsWith('Includes $')))) {
+    warnings.push(basis === 'paid'
+      ? 'Some bills were paid by another company. They are counted under the company that paid. That is right when it manages or oversees the payment; if it only sent the money, the company that owed the bill reports it. Ask the CPA.'
+      : 'Some bills were paid by another company. They are counted under the company that owed the bill. Ask the CPA.')
+  }
   const undecided = rows.filter((r) => r.status === 'choose_box').length
   if (undecided) warnings.push(`${undecided} vendor total${undecided === 1 ? ' has' : 's have'} no 1099 box chosen.`)
   for (const v of opts.lateVoids ?? []) {
-    if (!wanted(v.entity_id)) continue
-    warnings.push(`${entityById.get(v.entity_id)?.name ?? 'A company'}: a payment of $${dollars(v.amount_cents).replace(/\B(?=(\d{3})+\.)/g, ',')} to ${vendorById.get(v.vendor_id)?.name ?? 'a vendor'} on ${v.payment_date} was voided on ${v.void_date}. If a 1099 for ${year} was already sent, ask the CPA about a corrected form.`)
+    if (!wanted(filer(v))) continue
+    warnings.push(`${entityById.get(filer(v))?.name ?? 'A company'}: a payment of $${dollars(v.amount_cents).replace(/\B(?=(\d{3})+\.)/g, ',')} to ${vendorById.get(v.vendor_id)?.name ?? 'a vendor'} on ${v.payment_date} was voided on ${v.void_date}. If a 1099 for ${year} was already sent, ask the CPA about a corrected form.`)
   }
   return {
     year, thresholds: limit, rows,
@@ -232,3 +252,4 @@ export function csv1099(t: Tax1099): string {
 
 export const TaxYearSchema = z.coerce.number().int().min(2020).max(2100)
 export const TaxBoxSetSchema = z.object({ line_ids: z.array(z.string().uuid()).min(1).max(500), box: z.enum(TAX_BOXES) }).strict()
+export const AffiliateBasisSchema = z.enum(['paid', 'owed']).default('paid')

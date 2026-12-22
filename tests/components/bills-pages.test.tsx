@@ -64,7 +64,7 @@ describe('bill page', () => {
     expect(approveButton(html)).toContain('disabled=""')
   })
   it('a paid bill offers no void until its payment is voided', () => {
-    const paid = bill({ status: 'approved', payments: [{ payment_id: 'p1', payment_date: '2026-03-05', method: 'check', reference: '9', status: 'posted', applied_cents: 5000, void_date: null }] })
+    const paid = bill({ status: 'approved', payments: [{ payment_id: 'p1', payment_date: '2026-03-05', method: 'check', reference: '9', status: 'posted', applied_cents: 5000, void_date: null, payer_name: null }] })
     expect(detail(paid).match(/Void…/g)).toHaveLength(1)
     expect(detail({ ...paid, payments: [{ ...paid.payments[0], status: 'void', void_date: '2026-03-06' }] }).match(/Void…/g)).toHaveLength(1)
   })

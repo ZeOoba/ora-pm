@@ -10,6 +10,7 @@ import { Field } from '../../components/form/Field'
 import { DateInput, Select, TextInput } from '../../components/form/inputs'
 import { centsInput, dollars, today } from './labels'
 import type { WoDetail } from './work-order-types'
+import { BillLinks } from './BillLinks'
 
 export function CostsAndCharge({ d, onChange }: { d: WoDetail; onChange: () => void }) {
   const w = d.work_order
@@ -25,6 +26,7 @@ export function CostsAndCharge({ d, onChange }: { d: WoDetail; onChange: () => v
   const tenantPays = w.payer === 'tenant' || w.payer === 'shared'
   return (
     <div className="grid gap-6 lg:grid-cols-2">
+      {d.costs.some((c) => !c.voided_at) && <div className="lg:col-span-2 empty:hidden"><BillLinks workOrderId={w.id} /></div>}
       <Card className="p-4">
         <h2 className="mb-3 text-base font-semibold text-foreground">Costs: {dollars(w.cost_cents)}</h2>
         <ul className="mb-4 divide-y divide-border">
@@ -85,7 +87,7 @@ function CostForm({ d, onChange }: { d: WoDetail; onChange: () => void }) {
         <Field label="Invoice no." htmlFor="wc-invoice"><TextInput id="wc-invoice" maxLength={100} value={f.invoice_number} onChange={(e) => setF({ ...f, invoice_number: e.target.value })} /></Field>
       </div>
       <Button type="submit" variant="ghost" className="border border-border" disabled={add.isPending}>Add cost</Button>
-      <p className="mt-2 text-xs text-muted-foreground">This is a record only. Enter the vendor's invoice under Bills to pay it.</p>
+      <p className="mt-2 text-xs text-muted-foreground">This is a record only. Enter the vendor's invoice under Bills to pay it, then link the two here.</p>
     </form>
   )
 }

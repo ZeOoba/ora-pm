@@ -121,6 +121,15 @@ apRouter.get('/last-coding', async (c) => {
   return c.json({ data: lines.data })
 })
 
+/** Work order costs that this bill may be for: linked, look-alike, or marked as different work (0050). */
+apRouter.get('/bills/:id/work-orders', async (c) => {
+  const id = c.req.param('id')
+  if (!isUuid(id)) return c.json({ error: 'id must be a uuid' }, 422)
+  const { data, error } = await getDb(c.env).rpc('wo_bill_match_list', { p_work_order_id: null, p_bill_id: id })
+  if (error) return dbError(c, error, 'Failed to load work orders')
+  return c.json({ data })
+})
+
 // ── Payments ───────────────────────────────────────────────────────────────────────────────────
 apRouter.get('/payments', async (c) => {
   const entity = uuidQuery(c, 'entity_id')

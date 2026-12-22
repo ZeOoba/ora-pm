@@ -204,6 +204,9 @@ BEGIN
   -- linking afterwards is checked too
   PERFORM wo_link_bill(c, NULL, 'a');
   other := pg_temp.bill(3, 'E-10', '2026-05-04', 30000, '{}', shared);
+  -- 0050: ticking the box is no longer enough; the person must link the cost or say how the work differs
+  PERFORM pg_temp.must_fail('approving a look-alike of charged work', format($q$SELECT ap_approve_bill(%L, 1, TRUE, 'boss')$q$, other), '%say why it is different work%');
+  PERFORM wo_mark_different(w, other, 'Second fixture, other dock', 'a');
   PERFORM ap_approve_bill(other, 1, TRUE, 'boss');
   PERFORM pg_temp.must_fail('linking a charged cost to an approved shared bill', format($q$SELECT wo_link_bill(%L, %L, 'a')$q$, c, other), '%charged for%');
   -- a deleted draft lets go of its costs

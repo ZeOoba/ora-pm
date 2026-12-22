@@ -40,7 +40,7 @@ const paymentColumns = (onVoid: (id: string) => void) => [
   p.accessor('vendor_name', { header: 'Vendor' }),
   p.accessor('entity_name', { header: 'Company' }),
   p.accessor('method', { header: 'How', cell: ({ row }) => `${methodLabel(row.original.method)} ${row.original.reference ?? ''}` }),
-  p.accessor('account_name', { header: 'Account' }),
+  p.accessor((r) => (r.payer_name ? `${r.account_name ?? ''} (${r.payer_name})` : r.account_name), { id: 'account_name', header: 'Paid from' }),
   p.accessor((r) => r.bills.map((x) => x.bill_number).join(', '), { id: 'bills', header: 'Bills' }),
   p.accessor('amount_cents', { header: 'Amount', meta: { numeric: true, csv: (r: PaymentRow) => (r.amount_cents / 100).toFixed(2) }, cell: ({ row }) => money(row.original.amount_cents) }),
   p.accessor('status', { header: 'Status', cell: ({ row }) => (row.original.status === 'void' ? <Badge tone="neutral">Void {formatDate(row.original.void_date)}</Badge> : <Button variant="ghost" className="px-2 py-1" onClick={() => onVoid(row.original.id)}>Void…</Button>) }),
