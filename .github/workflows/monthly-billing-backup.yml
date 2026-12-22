@@ -144,6 +144,12 @@ jobs:
             aerr=$(printf '%s' "$body" | jq -r '.autopayErrors')
             remaining=$(printf '%s' "$body" | jq -r '.remaining')
             echo "invocation $inv: posted=$posted skipped=$skipped chargeErrors=$cerr autopayErrors=$aerr remaining=$remaining"
+            # Leases billing left out. Counts only: this log is public. Not an error (each needs a person's decision),
+            # but it must show: these were invisible when this job, not the laptop, billed the month.
+            exc=$(printf '%s' "$body" | jq -r '(.leaseExceptions // []) | length' | grep -oE '^[0-9]+$' || true)
+            held=$(printf '%s' "$body" | jq -r '(.autopayHeld // []) | length' | grep -oE '^[0-9]+$' || true)
+            if [ "$inv" -eq 1 ] && [ "${exc:-0}" -gt 0 ]; then echo "::warning::$exc lease(s) need billing review for ${YEAR}-${MONTH}: see Billing in the app"; fi
+            if [ "$inv" -eq 1 ] && [ "${held:-0}" -gt 0 ]; then echo "::warning::$held autopay debit(s) held for review for ${YEAR}-${MONTH}"; fi
             total_posted=$((total_posted+posted)); total_skipped=$((total_skipped+skipped))
             total_charge_err=$((total_charge_err+cerr)); total_autopay_err=$((total_autopay_err+aerr))
             if [ -n "$prev" ] && [ "$remaining" -ge "$prev" ] && [ "$remaining" -gt 0 ]; then

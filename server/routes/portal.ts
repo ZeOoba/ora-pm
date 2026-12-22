@@ -95,7 +95,7 @@ portalRouter.get('/documents', async (c) => {
 
   const { data, error } = await db
     .from('lease_documents')
-    .select('*')
+    .select('id, lease_id, type, name, uploaded_at')
     .in('lease_id', leaseIds)
     .order('uploaded_at', { ascending: false })
 

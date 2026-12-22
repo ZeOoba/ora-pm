@@ -158,11 +158,22 @@ export interface RentRollRow {
 }
 
 export interface CriticalDateRow {
-  date_type: 'lease_expiration' | 'insurance_expiry'
+  date_type: 'lease_expiration' | 'insurance_expiry' | 'cpi_adjustment'
+    | 'option_notice' | 'notice_deadline' | 'termination_notice' | 'rent_step' | 'concession_end' | 'insurance_cert' | 'cam_reconciliation' | 'other'
   reference_id: string; tenant_name: string
   property_name: string | null; suite: string | null
   critical_date: string; days_until: number; urgency: CriticalDateUrgency
+  /** Migration 0041; absent before it is applied. lease_id is null for a COI. */
+  description?: string | null; lease_id?: string | null
 }
+
+/** GET /reports/billing-gaps (server/lib/billing-gaps.ts). */
+export interface BillingGap {
+  lease_id: string; tenant_name: string; property_name: string; suite: string
+  period: string; reason: 'not_billed' | 'check_amount' | 'entered_later' | 'closed_unbilled' | 'pending_blocked' | 'closed_future_end' | 'past_end_date' | 'invalid_term_dates' | 'schedule_exception'
+  amount: number | null; detail: string
+}
+export interface BillingGapReport { periods_checked: string[]; periods_without_run: string[]; gaps: BillingGap[] }
 
 export type NoticeMethod = 'email' | 'certified_mail' | 'portal' | 'hand_delivered'
 export type CorrespondenceDirection = 'inbound' | 'outbound'

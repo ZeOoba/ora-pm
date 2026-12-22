@@ -102,9 +102,8 @@ export interface PortalAging {
 export interface Document {
   id: string
   lease_id: string
-  document_type: string
-  file_name: string
-  storage_path: string
+  type: string
+  name: string
   uploaded_at: string
 }
 

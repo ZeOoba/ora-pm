@@ -8,6 +8,11 @@ import {
   type StmtCharge, type StmtPayment, type ActivityPayment, type ActivityExpense, type LeaseMeta,
 } from '../lib/financial-report'
 import { buildAgingReport } from '../lib/ar-aging-report'
+import { findBillingGaps, gapPeriods, type GapCharge, type GapLease } from '../lib/billing-gaps'
+import {
+  CONCESSION_COLUMNS, groupSchedules, RECURRING_COLUMNS, RENT_SCHEDULE_COLUMNS,
+  type DbConcessionRow, type DbRecurringRow, type DbRentRow,
+} from '../lib/billing-run'
 
 // Ids per `.in()` call — keeps the request URL bounded however many units/leases a property has.
 const BULK_QUERY_CHUNK_SIZE = 100
@@ -218,6 +223,48 @@ reportsRouter.get('/critical-dates', async (c) => {
   const { data, error } = await db.from('critical_dates').select('*').order('days_until')
   if (error) return dbError(c, error, 'Failed to load critical dates')
   return c.json({ data })
+})
+
+// Charges the leases call for that were never posted (current month once its run window closes, plus the
+// twelve before it). Read-only; the rules are in server/lib/billing-gaps.ts. Every read is keyset-paged and any
+// failed read is a 500: a partial read would report missing charges that exist, or hide real ones.
+reportsRouter.get('/billing-gaps', async (c) => {
+  const db = getDb(c.env)
+  const now = new Date()
+  const periods = gapPeriods(now)
+  const start = (p: { year: number; month: number }) => `${p.year}-${String(p.month).padStart(2, '0')}-01`
+  const newest = periods[0]
+  const from = start(periods[periods.length - 1])
+  // Exclusive: the first day of the month after the newest one checked.
+  const before = start(newest.month === 12 ? { year: newest.year + 1, month: 1 } : { year: newest.year, month: newest.month + 1 })
+
+  const pages = <T extends { id: string }>(table: string, cols: string, narrow: (q: any) => any = (q) => q) => // eslint-disable-line @typescript-eslint/no-explicit-any
+    fetchAllPages<T>((after) => {
+      let q = narrow(db.from(table).select(cols))
+      if (after !== null) q = q.gt('id', after)
+      return q.order('id').limit(POSTGREST_MAX_ROWS)
+    }, (r) => r.id)
+  const LEASE_COLS = 'id, status, unit_id, created_at, start_date, end_date, base_rent_monthly, cam_estimate_monthly, tenants(name), units(suite, properties(name))'
+  const [open, closed, rent, recurring, concessions, charges, cutoffs] = await Promise.all([
+    pages<GapLease>('leases', LEASE_COLS, (q) => q.in('status', ['active', 'pending'])),
+    // A lease closed out since still owes the days it was in term.
+    pages<GapLease>('leases', LEASE_COLS, (q) => q.in('status', ['expired', 'terminated']).gte('end_date', from)),
+    pages<DbRentRow & { id: string }>('lease_rent_schedule', `id, ${RENT_SCHEDULE_COLUMNS}`),
+    pages<DbRecurringRow>('lease_recurring_charges', `id, ${RECURRING_COLUMNS}`),
+    pages<DbConcessionRow & { id: string }>('lease_concessions', `id, ${CONCESSION_COLUMNS}`),
+    pages<GapCharge & { id: string }>('charges', 'id, lease_id, type, amount, idempotency_key, period_start, voided_at', (q) => q.gte('period_start', from).lt('period_start', before)),
+    pages<{ id: string; lease_id: string; as_of: string }>('balance_forwards', 'id, lease_id, as_of', (q) => q.is('voided_at', null)),
+  ])
+  const failed = [open, closed, rent, recurring, concessions, charges, cutoffs].find((r) => r.error)
+  if (failed?.error) return dbError(c, failed.error, 'Failed to check for unbilled leases')
+
+  return c.json(findBillingGaps({
+    now,
+    leases: [...open.data, ...closed.data],
+    schedules: groupSchedules(rent.data, recurring.data, concessions.data),
+    charges: charges.data,
+    cutoffs: new Map(cutoffs.data.map((b) => [b.lease_id, b.as_of])),
+  }))
 })
 
 // Actuals per budget category for a property+year (for budget vs actual).
