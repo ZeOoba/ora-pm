@@ -129,7 +129,12 @@ They run on any books: the app's ledger (QuickBooks compare → Possible errors)
 
 Distributions in expense; deposits in income; loan payments in operating costs; capital work in expense; bills booked twice; transfers between companies booked on one side or as income; months missing a recurring item; a manager's statement that disagrees with the books (needs papers, so it runs only from the command line).
 
-They read names and memos, so books with empty memos will hide errors from them. No finding is not proof of clean books.
+In the app they use its own records instead of memos (`server/lib/compare-findings.ts`): the vendor and number of each bill, the lease behind each charge, what was voided, and which bank lines are still waiting.
+
+- **Bill entered twice**: compares bills, paid or not, on either basis. It asks when a vendor that bills once a month has two for the same amount, when one bill has two kinds of number, or when one number sits under two spellings of a vendor. It leaves alone different buildings, suites or meters, a fixed fee billed early, repeat visits at one price, and a bill already credited.
+- **Monthly item missing**: counts bills by their own date and charges by lease, inside the lease term. A tenant paying late is on the receivables page, not here. An item made from the bank statement is asked about only once that month's statement is in.
+
+For papers and imported QuickBooks journals they read names and memos, so books with empty memos will hide errors from them. No finding is not proof of clean books.
 
 ## Scoring
 

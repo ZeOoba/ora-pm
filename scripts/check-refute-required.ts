@@ -144,6 +144,7 @@ export const FINANCIAL_SOURCE_PATHS: ReadonlySet<string> = new Set([
   'server/lib/tax-1099.ts',
   'server/lib/close.ts',
   'server/lib/compare.ts',
+  'server/lib/compare-findings.ts',
   'server/lib/rebuild.ts',
   'server/lib/rebuild/facts.ts',
   'server/lib/rebuild/ledger.ts',

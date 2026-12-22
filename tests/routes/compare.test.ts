@@ -163,6 +163,30 @@ describe('compare with QuickBooks', () => {
     expect((await sb.request('/api/compare/findings?from=2024-01-01&to=2025-03-01')).status).toBe(422)
   })
 
+  it('finds a bill entered twice from the bills themselves, and forgets it once one is voided', async () => {
+    await setup()
+    const send = async (path: string, body: unknown, method = 'POST') => { const r = await sb.request(`/api${path}`, { method, body }); const b = await r.json() as { data: { id: string; version: number } }; expect([path, r.status < 300, r.status < 300 ? '' : JSON.stringify(b)]).toEqual([path, true, '']); return b.data }
+    const ap = 'a4800000-0000-4000-8000-000000000050'
+    await sb.pg.query(`INSERT INTO gl_accounts (id, entity_id, qb_name, account_type, qb_account_type) VALUES ($1, $2, 'Accounts Payable', 'liability', 'AP')`, [ap, E])
+    await sb.pg.query(`UPDATE gl_entities SET ledger_start_date = '2024-01-01' WHERE id = $1`, [E])
+    await send(`/ap/payable-accounts/${E}`, { account_id: ap }, 'PUT')
+    const vendor = (await send('/vendors', { name: 'Sample City Utilities', tin_last4: '', tax_classification: 'c_corp' })).id
+    const enter = async (number: string, date: string, amount: string) => {
+      const b = await send('/ap/bills', { entity_id: E, vendor_id: vendor, bill_number: number, bill_date: date, due_date: null, lines: [{ account_id: acct(8), amount, tax_box: 'none' }] })
+      await send(`/ap/bills/${b.id}/approve`, { version: b.version, acknowledge_warnings: true })
+      return b.id
+    }
+    for (const [m, amount] of [['01', '401.10'], ['02', '398.44'], ['03', '412.02'], ['04', '433.06']]) await enter(`UTL-2025${m}`, `2025-${m}-14`, amount)
+    const ask = async () => (await json(await sb.request('/api/compare/findings?from=2025-04-01&to=2025-04-01'))).data as unknown as { detector: string; amount_cents: number; entries: { memo: string }[] }[]
+    expect(await ask()).toEqual([])
+    const again = await enter('Statement 4/14', '2025-04-14', '433.06')
+    const f = await ask()
+    expect(f.map((x) => [x.detector, x.amount_cents, x.entries.length])).toEqual([['duplicate_bill', 43_306, 2]])
+    expect(f[0].entries.every((x) => x.memo.includes('Sample City Utilities'))).toBe(true)
+    await send(`/ap/bills/${again}/void`, { date: '2025-04-20', reason: 'Entered twice' })
+    expect(await ask()).toEqual([])
+  })
+
   it('is closed to anyone but an admin', async () => {
     expect((await sb.request('/api/compare/status?from=2025-01-01&to=2025-01-01', { admin: null })).status).toBe(401)
   })

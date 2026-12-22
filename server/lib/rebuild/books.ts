@@ -4,7 +4,17 @@ import type { AccountType } from '../gl'
 import type { Company } from './facts'
 
 export type BookLine = { account: string; debit_cents: number; credit_cents: number; memo?: string }
-export type BookEntry = { id: string; company: string; date: string; type?: string; num?: string; name?: string; memo: string; lines: BookLine[] }
+export type BookEntry = {
+  id: string; company: string; date: string; type?: string; num?: string; name?: string; memo: string; lines: BookLine[]
+  /** Who it is with, when the books know it for certain (a vendor or lease record). Beats comparing names. */
+  party?: string
+  /** The other company of a transfer, when the books know it. */
+  counterparty?: string
+  /** Made from a bill or tenant record: those records, not this entry, answer "entered twice?" and "a month missing?". */
+  fromBills?: boolean
+  /** Made from an imported bank line. */
+  fromBank?: boolean
+}
 export type BookCompany = {
   id: string; name: string; aliases: string[]; basis: 'accrual' | 'cash'
   /** First and last month the books cover, YYYY-MM. */
@@ -12,7 +22,20 @@ export type BookCompany = {
   accounts: { name: string; type: AccountType; number?: string }[]
   capitalize_over_cents: number
 }
-export type Books = { companies: BookCompany[]; entries: BookEntry[] }
+export type Books = {
+  companies: BookCompany[]; entries: BookEntry[]
+  // Only the app has these; imported and rebuilt books leave them out.
+  /** Entries voided or reversed, with the entries that did it. */
+  undone?: string[]
+  /** Costs by the date they belong to, for monthly items. */
+  items?: { company: string; party: string; name: string; account: string; date: string; cents: number }[]
+  /** Days a party is under contract; no monthly item is expected outside them. */
+  active?: Map<string, { from: string; to: string }>
+  /** "company|YYYY-MM" of months whose bank lines are in. */
+  banked?: Set<string>
+  /** Bank lines waiting to be entered. */
+  waiting?: { company: string; date: string; cents: number; text: string }[]
+}
 
 export const bookCompany = (c: Company, through: string): BookCompany =>
   ({ id: c.id, name: c.name, aliases: c.aliases, basis: c.basis, from: c.books_from, through, accounts: c.accounts, capitalize_over_cents: c.capitalize_over_cents })

@@ -19,7 +19,7 @@ import {
 import { glRuleMessage, isUuid } from '../lib/gl'
 import { MAX_TB_CHARS, type ChartAccount } from '../lib/gl-opening-balance'
 import { fetchAllPages, POSTGREST_MAX_ROWS } from '../lib/postgrest-paging'
-import { detect, type BookEntry, type Books } from '../lib/rebuild'
+import { appFindings, loadAppRecords } from '../lib/compare-findings'
 
 type Env = { SUPABASE_URL: string; SUPABASE_SERVICE_ROLE_KEY: string }
 type Ctx = Context<{ Bindings: Env }>
@@ -86,54 +86,19 @@ compareRouter.get('/status', async (c) => {
 })
 
 /**
- * Possible errors in the ledger, across every company (transfers need both sides). Read-only. The
- * ledger has no vendor field, so the entry memo stands in for the name. Manager statements are not
- * in the app; scripts/rebuild/run.ts checks those.
+ * Possible errors in the ledger, across every company (transfers need both sides). Read-only. Vendors,
+ * bills and leases come from their own records (server/lib/compare-findings.ts). Manager statements are not in the
+ * app; scripts/rebuild/run.ts checks those.
  */
 compareRouter.get('/findings', async (c) => {
   const [from, to] = [MonthSchema.safeParse(c.req.query('from')), MonthSchema.safeParse(c.req.query('to'))]
   if (!from.success || !to.success || to.data < from.data || to.data > addMonths(from.data, 11)) return c.json({ error: 'Choose a range of at most 12 months' }, 422)
   const db = getDb(c.env)
-  const entities = await db.from('gl_entities').select('id, name, accounting_basis').order('name')
-  if (entities.error) return dbError(c, entities.error, 'Failed to load companies')
-  const accounts = await fetchAllPages<ChartAccount & { entity_id: string }>((after) => {
-    let q = db.from('gl_accounts').select('id, entity_id, number, qb_name, account_type, is_active')
-    if (after !== null) q = q.gt('id', after)
-    return q.order('id').limit(POSTGREST_MAX_ROWS)
-  }, (r) => r.id)
-  if (accounts.error) return dbError(c, accounts.error, 'Failed to load accounts')
-  type Entry = { id: string; entity_id: string; entry_date: string; memo: string; source: string }
-  const entries = await fetchAllPages<Entry>((after) => {
-    let q = db.from('gl_journal_entries').select('id, entity_id, entry_date, memo, source').gte('entry_date', from.data).lte('entry_date', monthEnd(to.data))
-    if (after !== null) q = q.gt('id', after)
-    return q.order('id').limit(POSTGREST_MAX_ROWS)
-  }, (r) => r.id)
-  if (entries.error) return dbError(c, entries.error, 'Failed to load the ledger')
-  type Line = { id: string; entry_id: string; account_id: string; debit_cents: number; credit_cents: number; memo: string | null }
-  const lines = await fetchAllPages<Line>((after) => {
-    let q = db.from('gl_journal_lines').select('id, entry_id, account_id, debit_cents, credit_cents, memo, gl_journal_entries!inner(entry_date)')
-      .gte('gl_journal_entries.entry_date', from.data).lte('gl_journal_entries.entry_date', monthEnd(to.data))
-    if (after !== null) q = q.gt('id', after)
-    return q.order('id').limit(POSTGREST_MAX_ROWS) as unknown as PromiseLike<{ data: Line[] | null; error: { message: string } | null }>
-  }, (r) => r.id)
-  if (lines.error) return dbError(c, lines.error, 'Failed to load the ledger')
-
-  const accountName = new Map(accounts.data.map((a) => [a.id, a.qb_name]))
-  const byEntry = new Map<string, Line[]>()
-  for (const l of lines.data) byEntry.set(l.entry_id, [...(byEntry.get(l.entry_id) ?? []), l])
-  const books: Books = {
-    companies: (entities.data ?? []).map((e) => ({
-      id: e.id as string, name: e.name as string, aliases: [], basis: e.accounting_basis as 'accrual' | 'cash', from: from.data.slice(0, 7), through: to.data.slice(0, 7), capitalize_over_cents: 500_000,
-      accounts: accounts.data.filter((a) => a.entity_id === e.id).map((a) => ({ name: a.qb_name, type: a.account_type as Books['companies'][number]['accounts'][number]['type'] })),
-    })),
-    entries: entries.data.filter((e) => e.source !== 'opening_balance').map((e): BookEntry => ({
-      // What comes before the first colon or number is the part of a memo that repeats month to month.
-      id: e.id, company: e.entity_id, date: e.entry_date, memo: e.memo, name: e.memo.split(/[:,#\d]/)[0].trim(),
-      lines: (byEntry.get(e.id) ?? []).map((l) => ({ account: accountName.get(l.account_id) ?? '', debit_cents: Number(l.debit_cents), credit_cents: Number(l.credit_cents), ...(l.memo ? { memo: l.memo } : {}) })),
-    })),
-  }
-  const ref = new Map(entries.data.map((e) => [e.id, { id: e.id, entry_date: e.entry_date, memo: e.memo }]))
-  return c.json({ data: detect(books).map((f) => ({ ...f, entries: f.entries.map((id) => ref.get(id)) })) })
+  const r = await loadAppRecords(db, from.data, to.data)
+  if ('error' in r) return dbError(c, r.error, 'Failed to load the books')
+  const ref = new Map(r.data.entries.map((e) => [e.id, { id: e.id, entry_date: e.entry_date, memo: e.memo }]))
+  // A bill's first entry can be from before the range; the explanation still names it.
+  return c.json({ data: appFindings(r.data).map((f) => ({ ...f, entries: f.entries.flatMap((id) => ref.get(id) ?? []) })) })
 })
 
 compareRouter.post('/explanations/:id/withdraw', async (c) => {
