@@ -36,6 +36,13 @@ describe('Work orders pages', () => {
     const html = render(WorkOrdersPage, '/work-orders?id=w1')
     for (const s of ['7. Leaking sink', 'Reopen', 'Approve $123.45', 'value="123.45"', 'Charge the tenant', 'Nothing is sent from here']) expect(html).toContain(s)
   })
+  it('charges the request\'s own lease by default when the tenant has several', () => {
+    const l = detail.leases[0]
+    results.current = { 'work-orders:detail': ok({ ...detail, leases: [{ ...l, id: 'longer', end_date: '2040-12-31' }, l] }) }
+    expect(render(WorkOrdersPage, '/work-orders?id=w1')).toMatch(/<option value="l" selected/)
+    results.current = { 'work-orders:detail': ok({ ...detail, work_order: { ...order, lease_id: null, tenant_id: null }, leases: [{ ...l, id: 'x' }, { ...l, id: 'y' }] }) }
+    expect(render(WorkOrdersPage, '/work-orders?id=w1')).toMatch(/<option value="" selected/)
+  })
   it('hides the charge form until the tenant is set to pay', () => {
     results.current = { 'work-orders:detail': ok({ ...detail, work_order: { ...order, payer: 'landlord' } }) }
     const html = render(WorkOrdersPage, '/work-orders?id=w1')

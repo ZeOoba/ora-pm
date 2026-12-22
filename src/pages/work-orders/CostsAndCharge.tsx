@@ -92,8 +92,11 @@ function CostForm({ d, onChange }: { d: WoDetail; onChange: () => void }) {
 
 function ChargeForm({ d, onChange }: { d: WoDetail; onChange: () => void }) {
   const w = d.work_order
+  // The request's own lease while it runs; a tenant with several spaces is never charged on the wrong one by default.
+  const current = d.leases.filter((l) => l.status === 'active')
+  const own = current.find((l) => l.id === w.lease_id) ?? (current.length === 1 ? current[0] : d.leases.length === 1 ? d.leases[0] : undefined)
   const [f, setF] = useState({
-    lease_id: d.leases.length === 1 || w.tenant_id ? d.leases[0]?.id ?? '' : '', amount: w.payer === 'tenant' && w.cost_cents ? centsInput(w.cost_cents) : '',
+    lease_id: own?.id ?? '', amount: w.payer === 'tenant' && w.cost_cents ? centsInput(w.cost_cents) : '',
     due_date: today(), description: `Work order ${w.number}: ${w.title}`, over_cost_reason: '',
   })
   const [asking, setAsking] = useState(false)

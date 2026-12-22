@@ -165,14 +165,14 @@ function RequestView({ id, onBack }: { id: string; onBack: () => void }) {
                 </li>
               ))}
             </ol>
-            <form onSubmit={(e) => { e.preventDefault(); act.mutate(cancelling ? 'cancel' : 'notes') }}>
+            {['closed', 'cancelled'].includes(d.request.status) ? <p className="text-sm text-muted-foreground">This request is closed. If something still needs fixing, please send a new request.</p> : <form onSubmit={(e) => { e.preventDefault(); act.mutate(cancelling ? 'cancel' : 'notes') }}>
               <Field label={cancelling ? 'Why are you cancelling? (optional)' : 'Add a note'} htmlFor="pr-note">
                 <Textarea id="pr-note" required={!cancelling} maxLength={4000} value={note} onChange={(e) => setNote(e.target.value)} />
               </Field>
               <Problem error={act.error} />
               <Button type="submit" variant={cancelling ? 'danger' : 'navy'} disabled={act.isPending}>{cancelling ? 'Cancel this request' : 'Send note'}</Button>
               {d.request.can_cancel && <Button type="button" variant="ghost" onClick={() => setCancelling(!cancelling)}>{cancelling ? 'Keep it' : 'I no longer need this'}</Button>}
-            </form>
+            </form>}
           </Card>
         )}
       </QueryState>

@@ -123,6 +123,9 @@ SELECT pg_temp.must_fail('W6 a link whose cents differ from the charge', $q$WITH
   INSERT INTO work_order_charges (work_order_id, attempt, charge_id, lease_id, amount_cents, cost_cents, created_by) VALUES (pg_temp.wo(1), 3, '46800000-0000-4000-8000-000000000001', '46300000-0000-4000-8000-00000000000a', 501, 501, 'x')$q$, '%does not match%');
 SELECT pg_temp.up(1, '{"status":"closed"}');
 SELECT pg_temp.must_fail('reopening needs a reason', $q$SELECT pg_temp.up(1, '{"status":"in_progress"}')$q$, '%say why%');
+SELECT pg_temp.must_fail('W3 a large cost put on a closed order by direct SQL', $q$INSERT INTO work_order_costs (request_id, work_order_id, cost_date, amount_cents, description, created_by, last_actor) VALUES (gen_random_uuid(), pg_temp.wo(1), gl_today(), 5000000, 'x', 'x', 'x')$q$, '%reopen the work order first%');
+SELECT pg_temp.must_fail('W6 moving the charge''s due date', $q$UPDATE charges SET due_date = '2026-01-01' WHERE idempotency_key LIKE 'work_order:%'$q$, '%came from a work order%');
+SELECT pg_temp.must_fail('W7 a note on a closed request', $q$SELECT wo_tenant_action(pg_temp.wo(1), '46200000-0000-4000-8000-00000000000a', 'note', 'hi', NULL, 'A')$q$, '%send a new request%');
 SELECT pg_temp.is('W2 every status is in the history, in order', (SELECT string_agg(to_status, ',' ORDER BY seq) = 'new,assigned,scheduled,in_progress,done,closed' FROM work_order_events WHERE work_order_id = pg_temp.wo(1) AND kind = 'status'));
 SELECT pg_temp.is('the tenant''s view holds only status moves and shared notes', (SELECT bool_and(kind IN ('status', 'note') AND details IS NULL) FROM work_order_events WHERE work_order_id = pg_temp.wo(1) AND visible_to_tenant));
 

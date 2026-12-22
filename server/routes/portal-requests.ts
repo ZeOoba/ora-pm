@@ -3,7 +3,8 @@
 // that tenant that are shared with it (tenant_visible). 0046's functions check the pair again.
 //
 // A tenant sees: the request, its status and visit time, its own photo list, and notes marked for it.
-// Never: internal notes, vendors, estimates, costs, approvals, who pays, or an administrator's email.
+// Never: internal notes, how to get in (an administrator may record a key code there), vendors, estimates,
+// costs, approvals, who pays, or an administrator's email.
 import { Hono, type Context } from 'hono'
 import type { z } from 'zod'
 import { getDb } from '../db/client'
@@ -22,13 +23,13 @@ portalRequestsRouter.use('/*', tenantAuthMiddleware)
 
 // Add a column here deliberately, with the page that needs it (as PORTAL_LEASE_SELECT).
 export const PORTAL_REQUEST_SELECT =
-  'id, number, title, description, access_notes, category, urgency, status, unit_id, scheduled_start, scheduled_end, completed_at, created_at, properties(name), units(suite)'
-type RequestRow = { id: string; number: number; status: WoStatus; scheduled_start: string | null; scheduled_end: string | null }
+  'id, number, title, description, category, urgency, status, opened_by_kind, unit_id, scheduled_start, scheduled_end, completed_at, created_at, properties(name), units(suite)'
+type RequestRow = { id: string; number: number; status: WoStatus; opened_by_kind: string; scheduled_start: string | null; scheduled_end: string | null }
 
 /** An old visit time is not shown once the visit is no longer booked. */
-function shown(r: RequestRow) {
+function shown({ opened_by_kind, ...r }: RequestRow) {
   const booked = r.status === 'scheduled' || r.status === 'in_progress'
-  return { ...r, scheduled_start: booked ? r.scheduled_start : null, scheduled_end: booked ? r.scheduled_end : null, can_cancel: r.status === 'new' || r.status === 'triaged' }
+  return { ...r, scheduled_start: booked ? r.scheduled_start : null, scheduled_end: booked ? r.scheduled_end : null, can_cancel: opened_by_kind === 'tenant' && (r.status === 'new' || r.status === 'triaged') }
 }
 
 /** Every message these functions raise is written for the tenant; anything else is a plain 500. */
