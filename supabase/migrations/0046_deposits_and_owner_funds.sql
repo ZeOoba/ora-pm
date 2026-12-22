@@ -800,7 +800,7 @@ BEGIN
     SELECT min(gl_first_open_date(v.entity_id, GREATEST(r.on_date, v.event_date))) INTO v_by
       FROM deposit_unposted_reversals(v.entity_id, v.lease_id) r JOIN charges c ON c.id = r.source_id;
     IF p_void_date > v_by THEN
-      RAISE EXCEPTION 'gl: the bill for this deposit was voided and is not in the books yet. Date this void % or earlier, so the deposit is never short', v_by USING ERRCODE = 'check_violation';
+      RAISE EXCEPTION 'gl: the bill for this deposit was voided and is not in the books yet. Post tenant activity first, then try your date again. If that is refused, use this: Date this void % or earlier, so the deposit is never short', v_by USING ERRCODE = 'check_violation';
     END IF;
   END IF;
   IF v.payment_id IS NOT NULL THEN

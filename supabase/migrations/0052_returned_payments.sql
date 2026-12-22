@@ -357,7 +357,7 @@ BEGIN
     PERFORM 1 FROM payments WHERE id = v.payment_id FOR UPDATE;$o$,
       $n$  IF v.kind NOT IN ('received', 'interest') AND NOT (v.kind IN ('refunded', 'transferred_owner') AND EXISTS (SELECT 1 FROM deposit_owed_back o WHERE o.lease_id = v.lease_id))
      AND p_void_date > deposit_void_by(v.entity_id, v.lease_id, v.event_date) THEN
-    RAISE EXCEPTION 'gl: a payment behind this deposit was returned and is not in the books yet. Date this void % or earlier, so the deposit is never short', deposit_void_by(v.entity_id, v.lease_id, v.event_date) USING ERRCODE = 'check_violation';
+    RAISE EXCEPTION 'gl: a payment behind this deposit was returned and is not in the books yet. Post tenant activity first, then try your date again. If that is refused, record that the tenant owes it back. Date this void % or earlier only if it happened then', deposit_void_by(v.entity_id, v.lease_id, v.event_date) USING ERRCODE = 'check_violation';
   END IF;
   IF v.payment_id IS NOT NULL THEN
     PERFORM 1 FROM payments WHERE id = v.payment_id FOR UPDATE;$n$)
