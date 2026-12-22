@@ -9,6 +9,7 @@ const NAV = [
   { to: '/portal/lease', label: 'My Lease' },
   { to: '/portal/documents', label: 'Documents' },
   { to: '/portal/insurance', label: 'Insurance' },
+  { to: '/portal/requests', label: 'Repairs' },
   { to: '/portal/account', label: 'Account' },
 ]
 

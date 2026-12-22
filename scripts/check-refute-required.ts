@@ -136,6 +136,7 @@ export const FINANCIAL_SOURCE_PATHS: ReadonlySet<string> = new Set([
   'server/lib/ap.ts',
   'server/lib/bank-import.ts',
   'server/lib/bank-match.ts',
+  'server/lib/work-orders.ts',
   'server/lib/gl-statements.ts',
   'server/lib/gl-statements-export.ts',
   'server/lib/deposits.ts',

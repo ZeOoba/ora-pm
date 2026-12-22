@@ -20,6 +20,7 @@ import { webhookRouter } from './routes/webhook'
 import { portalAuthRouter } from './routes/portal-auth'
 import { portalRouter } from './routes/portal'
 import { portalInsuranceRouter } from './routes/portal-insurance'
+import { portalRequestsRouter } from './routes/portal-requests'
 import { intakeRouter } from './routes/intake'
 import { searchRouter } from './routes/search'
 import { statementsRouter } from './routes/statements'
@@ -183,6 +184,7 @@ export function createApp() {
   app.route('/api/admin', portalAuthRouter)
   app.route('/api/portal', portalRouter)
   app.route('/api/portal/insurance', portalInsuranceRouter)
+  app.route('/api/portal/requests', portalRequestsRouter)
 
   return app
 }

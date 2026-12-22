@@ -2,6 +2,7 @@ import { Hono } from 'hono'
 import { getDb } from '../db/client'
 import { ChargeInsertSchema } from '../lib/schemas'
 import { dbError } from '../lib/api-error'
+import { glRuleMessage } from '../lib/gl'
 import { parseListQuery, listErrorResponse } from '../lib/list-query'
 
 type Env = { SUPABASE_URL: string; SUPABASE_SERVICE_ROLE_KEY: string }
@@ -55,6 +56,10 @@ chargesRouter.post('/', async (c) => {
         + 'Post an adjustment as type "other" instead.',
     }, 422)
   }
+  // Work-order chargebacks are posted only from the work order (0046); a hand-made key would block one.
+  if (parsed.data.idempotency_key?.startsWith('work_order:')) {
+    return c.json({ error: 'Repair charges are added from the work order itself.' }, 422)
+  }
   const idempotencyKey = parsed.data.idempotency_key ?? `manual:${crypto.randomUUID()}`
   const { data, error } = await db
     .from('charges')
@@ -97,7 +102,11 @@ chargesRouter.delete('/:id', async (c) => {
   if (camGuard.kind === 'db_error') return dbError(c, camGuard.error, 'Failed to load CAM reconciliation')
   if (camGuard.kind === 'refuse') return c.json({ error: camGuard.reason }, camGuard.status)
   const { error } = await db.from('charges').delete().eq('id', c.req.param('id'))
-  if (error) return dbError(c, error, 'Failed to delete charge')
+  if (error) {
+    // The ledger's and the work order's own refusals (0028, 0046) say what to do instead.
+    const rule = glRuleMessage(error)
+    return rule ? c.json({ error: rule }, 409) : dbError(c, error, 'Failed to delete charge')
+  }
   return c.json({ success: true })
 })
 

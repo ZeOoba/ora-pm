@@ -1,6 +1,7 @@
 import { Hono } from 'hono'
 import Stripe from 'stripe'
 import { getDb } from '../db/client'
+import { dbError } from '../lib/api-error'
 import { getStripe } from '../lib/stripe'
 import { buildMonthlyCharges, leaseTermStatusForPeriod, type AutoCharge } from '../lib/billing'
 import {
@@ -13,6 +14,7 @@ import { checkRateLimit } from '../lib/rate-limit'
 import { fetchChunked, fetchAllPages, POSTGREST_MAX_ROWS } from '../lib/postgrest-paging'
 import { MAX_PAYMENT_CENTS } from '../lib/schemas'
 import { resolveBillingPeriod } from '../lib/billing-period'
+import { ledgerToday } from '../lib/gl'
 
 
 type Env = {
@@ -1426,4 +1428,12 @@ cronRouter.post('/delinquency-check', async (c) => {
   const email = buildEmail(delinquentLeases, lateFeesPosted)
 
   return c.json({ late_fees_posted: lateFeesPosted, delinquent_count: delinquentLeases.length, payments_feed_absent: paymentsFeedAbsent, late_fees_enabled: !lateFeesDisabled, email })
+})
+
+// POST /api/cron/maintenance-schedules: creates the work orders that recurring maintenance has made
+// due (0046). Each due date creates one work order, ever, so a repeated or late call is safe.
+cronRouter.post('/maintenance-schedules', async (c) => {
+  const { data, error } = await getDb(c.env).rpc('wo_run_schedules', { p_as_of: ledgerToday(), p_expected: null, p_actor: 'daily run' })
+  if (error) return dbError(c, error, 'Failed to create scheduled maintenance')
+  return c.json({ created: data as number })
 })
