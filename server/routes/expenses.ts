@@ -92,6 +92,7 @@ expensesRouter.post('/', async (c) => {
   const parsed = ExpenseInsertSchema.safeParse(raw)
   if (!parsed.success) return c.json({ error: parsed.error.flatten().fieldErrors }, 422)
   const { data, error } = await db.from('expenses').insert(parsed.data).select().single()
+  // glRuleMessage: a rule about bills (0043), written for the user; anything else stays generic.
   if (error) return c.json({ error: glRuleMessage(error) ?? 'Failed to create expense' }, 400)
   return c.json({ data }, 201)
 })
@@ -107,14 +108,16 @@ expensesRouter.put('/:id', async (c) => {
     .eq('id', c.req.param('id'))
     .select()
     .single()
-  if (error) return c.json({ error: glRuleMessage(error) ?? 'Failed to update expense' }, 400)
+  const rule = glRuleMessage(error)
+  if (rule) return c.json({ error: rule }, 422)
+  if (error) return c.json({ error: 'Failed to update expense' }, 400)
   return c.json({ data })
 })
 
 expensesRouter.delete('/:id', async (c) => {
   const db = getDb(c.env)
   const { error } = await db.from('expenses').delete().eq('id', c.req.param('id'))
-  const rule = glRuleMessage(error) // 0043: an expense that came from a bill is corrected on the bill
+  const rule = glRuleMessage(error)
   if (rule) return c.json({ error: rule }, 422)
   if (error) return dbError(c, error, 'Failed to delete expense')
   return c.json({ success: true })

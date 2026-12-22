@@ -17,7 +17,8 @@
 --       the same transaction; journal reversal by hand is refused, so subledger and ledger agree.
 --   D5. gl_document_postings is insert-only.
 --   D6. Account roles (gl_account_roles) are type-checked, and fixed once a document of the entity
---       has posted to that account.
+--       has posted to that account. A change waits for anyone posting to, or signing the close of,
+--       that company (it holds the gl_entities row).
 --   D7. ledger_start_date is fixed once ANY entry other than an opening balance and its reversal
 --       exists (0027 checked manual entries only).
 --
@@ -47,7 +48,9 @@ CREATE TABLE IF NOT EXISTS vendors (
   notes TEXT,
   created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
-CREATE UNIQUE INDEX IF NOT EXISTS vendors_name_key ON vendors (lower(btrim(name)));
+-- One vendor entered twice hides duplicate bills and splits a 1099 total, so spaces, case and punctuation do
+-- not make a new name (a name with none of a-z or 0-9 is compared as typed).
+CREATE UNIQUE INDEX IF NOT EXISTS vendors_name_key ON vendors ((coalesce(nullif(regexp_replace(lower(name), '[^a-z0-9]', '', 'g'), ''), lower(btrim(name)))));
 
 -- ── D6: account roles ──────────────────────────────────────────────────────────────────────────
 CREATE TABLE IF NOT EXISTS gl_account_roles (
@@ -92,6 +95,16 @@ DECLARE
   v_type TEXT;
   v_want TEXT;
 BEGIN
+  -- FOR UPDATE, not SHARE: a document being posted holds this row SHARE, and it must finish before the
+  -- check below can say whether anything has posted. An older snapshot would miss it (0027's rule).
+  IF pg_catalog.current_setting('transaction_isolation') <> 'read committed' THEN
+    RAISE EXCEPTION 'gl: change an account role only at READ COMMITTED isolation' USING ERRCODE = 'restrict_violation';
+  END IF;
+  IF TG_OP = 'DELETE' THEN
+    PERFORM 1 FROM gl_entities WHERE id = OLD.entity_id FOR UPDATE;
+  ELSE
+    PERFORM 1 FROM gl_entities WHERE id = NEW.entity_id FOR UPDATE;
+  END IF;
   IF TG_OP = 'UPDATE' AND (NEW.entity_id <> OLD.entity_id OR NEW.role <> OLD.role) THEN
     RAISE EXCEPTION 'gl: an account role''s entity and role cannot change' USING ERRCODE = 'restrict_violation';
   END IF;

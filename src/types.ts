@@ -96,6 +96,8 @@ export interface Expense {
   id: string; property_id: string; expense_date: string; category: ExpenseCategory
   vendor: string | null; amount: number; description: string | null
   recoverable: boolean; invoice_ref: string | null; created_at: string
+  /** Set when the row comes from an approved bill; corrected there, never here. */
+  bill_line_id?: string | null
 }
 
 export interface CAMReconciliation {

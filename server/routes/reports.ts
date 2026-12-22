@@ -40,7 +40,8 @@ type ReadErr = { message: string; code?: string }
 type Read<T> = { data: T[]; error: ReadErr | null }
 
 const PAYMENT_COLS = 'id, lease_id, payment_date, method, stripe_status, amount, check_number, notes'
-const EXPENSE_COLS = 'id, property_id, expense_date, category, amount, vendor, description, properties(name)'
+const EXPENSE_COLS = 'id, property_id, expense_date, category, amount, vendor, description, bill_line_id, properties(name)'
+const BILL_CASH_COLS = 'id, property_id, property_name, paid_on, category, amount, vendor, description'
 const CHARGE_COLS = 'id, lease_id, charge_date, type, amount'
 
 /** Lease ids on the selected properties (every lease, any status — an ended lease still billed/paid). */
@@ -87,6 +88,23 @@ async function readExpenses(db: Db, propertyIds: string[] | null, from: string, 
   return fetchChunked(propertyIds, BULK_QUERY_CHUNK_SIZE, page, { maxRows: Infinity })
 }
 
+/** Cash paid out: expenses typed by hand on their date, and bills on the date they were paid (0043), never on the bill date. */
+async function readCashOut(db: Db, expenses: readonly ActivityExpense[], propertyIds: string[] | null, from: string, to: string): Promise<Read<ActivityExpense>> {
+  type Row = { id: string; property_id: string; property_name: string | null; paid_on: string; category: string; amount: unknown; vendor: string | null; description: string | null }
+  const page = (chunk: string[] | null) => fetchAllPages<Row>((after) => {
+    let q = db.from('bill_cash_paid').select(BILL_CASH_COLS).gte('paid_on', from).lte('paid_on', to)
+    if (chunk) q = q.in('property_id', chunk)
+    if (after !== null) q = q.gt('id', after)
+    return q.order('id').limit(POSTGREST_MAX_ROWS) as unknown as PromiseLike<{ data: Row[] | null; error: ReadErr | null }>
+  }, (r) => r.id)
+  const paid = propertyIds === null ? await page(null) : await fetchChunked(propertyIds, BULK_QUERY_CHUNK_SIZE, page, { maxRows: Infinity })
+  if (paid.error) return { data: [], error: paid.error }
+  return {
+    data: [...expenses.filter((e) => !e.bill_line_id), ...paid.data.map(({ property_name, paid_on, ...r }) => ({ ...r, expense_date: paid_on, properties: { name: property_name } }))],
+    error: null,
+  }
+}
+
 type LeaseMetaRow = { id: string; tenants: { name: string | null } | null; units: { suite: string | null; property_id: string; properties: { name: string | null } | null } | null }
 
 async function readLeaseMeta(db: Db, leaseIds: string[]): Promise<{ data: Map<string, LeaseMeta>; error: ReadErr | null }> {
@@ -127,11 +145,13 @@ reportsRouter.get('/cash-activity', async (c) => {
   if (payments.error) return dbError(c, payments.error, 'Failed to load cash activity')
   const expenses = await readExpenses(db, f.propertyIds, range.from, range.to)
   if (expenses.error) return dbError(c, expenses.error, 'Failed to load cash activity')
+  const cashOut = await readCashOut(db, expenses.data, f.propertyIds, range.from, range.to)
+  if (cashOut.error) return dbError(c, cashOut.error, 'Failed to load cash activity')
   const meta = await readLeaseMeta(db, [...new Set(payments.data.map((p) => p.lease_id))])
   if (meta.error) return dbError(c, meta.error, 'Failed to load cash activity')
 
   try {
-    const { rows, totals } = buildCashActivity(payments.data, expenses.data, meta.data, range)
+    const { rows, totals } = buildCashActivity(payments.data, cashOut.data, meta.data, range)
     return c.json({ data: rows, totals, range: { from: range.from, to: range.to } })
   } catch (e) {
     return dbError(c, { message: (e as Error).message }, 'Failed to load cash activity')
@@ -160,13 +180,15 @@ reportsRouter.get('/financials', async (c) => {
   if (payments.error) return dbError(c, payments.error, 'Failed to load financial report')
   const expenses = await readExpenses(db, f.propertyIds, readFrom, range.to)
   if (expenses.error) return dbError(c, expenses.error, 'Failed to load financial report')
+  const cashOut = await readCashOut(db, expenses.data, f.propertyIds, readFrom, range.to)
+  if (cashOut.error) return dbError(c, cashOut.error, 'Failed to load financial report')
 
   try {
     return c.json({
       range: { from: range.from, to: range.to },
       fytd_range: fytd,
       income_statement: { period: buildIncomeStatement(charges.data, expenses.data, range), fytd: buildIncomeStatement(charges.data, expenses.data, fytd) },
-      cash_flow: { period: buildCashFlow(payments.data, expenses.data, range), fytd: buildCashFlow(payments.data, expenses.data, fytd) },
+      cash_flow: { period: buildCashFlow(payments.data, cashOut.data, range), fytd: buildCashFlow(payments.data, cashOut.data, fytd) },
     })
   } catch (e) {
     return dbError(c, { message: (e as Error).message }, 'Failed to load financial report')

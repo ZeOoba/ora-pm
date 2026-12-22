@@ -1,6 +1,6 @@
 // 1099 data for the CPA (never a filing): which vendors were paid enough, in which box, and what is missing.
 //
-// Rules and sources (read December 2026):
+// Rules and sources (read December 2026, checked again by the reviewer on December 22, 2026):
 //   * Thresholds. Forms 1099-NEC box 1 and 1099-MISC box 1 (rents): $600 for payments through 2025; $2,000 for 2026
 //     (P.L. 119-21, tax years beginning after 2025, then indexed yearly); $2,100 for 2027.
 //       IRS Instructions for Forms 1099-MISC and 1099-NEC (Rev. 12/2026): https://www.irs.gov/instructions/i1099mec
@@ -13,6 +13,7 @@
 //     services: "The exemption from reporting payments made to corporations does not apply to payments for legal services."
 //   * Rent paid to a real estate agent or property manager is not reported by the payer (same instructions, box 1):
 //     code those lines "Not reported".
+//   * A form is also due, whatever the amount, when backup withholding was taken; the app does not record withholding.
 // Amounts count on the date paid. Each company is treated as a separate payer.
 import { z } from 'zod'
 import { TAX_BOXES } from './ap'
@@ -98,7 +99,14 @@ export type Tax1099 = {
   warnings: string[]
 }
 
-export function build1099(year: number, payments: TaxPaymentRow[], vendors: TaxVendor[], entities: TaxEntity[]): Tax1099 {
+export type LateVoid = { entity_id: string; vendor_id: string; payment_date: string; void_date: string; amount_cents: number }
+
+/**
+ * `entityId` limits what comes back to one company; the note about a vendor's total across companies still counts all
+ * of them. `lateVoids`: payments of the year voided after it ended, already absent from `payments`.
+ */
+export function build1099(year: number, payments: TaxPaymentRow[], vendors: TaxVendor[], entities: TaxEntity[], opts: { entityId?: string; lateVoids?: LateVoid[] } = {}): Tax1099 {
+  const wanted = (id: string) => !opts.entityId || id === opts.entityId
   const limit = thresholds(year)
   const vendorById = new Map(vendors.map((v) => [v.id, v]))
   const entityById = new Map(entities.map((e) => [e.id, e]))
@@ -146,7 +154,7 @@ export function build1099(year: number, payments: TaxPaymentRow[], vendors: TaxV
   ]
   const rows: Tax1099Row[] = []
   for (const { entity, vendor, box, cents } of sums.values()) {
-    if (cents === 0) continue
+    if (cents === 0 || !wanted(entity.id)) continue
     const threshold = box === 'none' || box === 'undecided' ? null : limit[box satisfies ReportedBox]
     const status: Tax1099Row['status'] = box === 'none' ? 'not_reported' : isExempt(vendor, box) ? 'exempt'
       : threshold === null ? 'choose_box' : cents >= threshold ? 'report' : 'below'
@@ -179,14 +187,18 @@ export function build1099(year: number, payments: TaxPaymentRow[], vendors: TaxV
 
   const warnings: string[] = []
   if (!limit.confirmed) warnings.push(`The IRS limit for ${year} was not published when this was set up; the ${LAST_PUBLISHED} limit is used. Ask the CPA for the ${year} figure.`)
-  for (const e of entities) {
+  for (const e of entities.filter((x) => wanted(x.id))) {
     if (e.ledger_start_date && e.ledger_start_date > `${year}-01-01`) warnings.push(`${e.name}: payments before ${e.ledger_start_date} are in QuickBooks, not here.`)
   }
   const undecided = rows.filter((r) => r.status === 'choose_box').length
   if (undecided) warnings.push(`${undecided} vendor total${undecided === 1 ? ' has' : 's have'} no 1099 box chosen.`)
+  for (const v of opts.lateVoids ?? []) {
+    if (!wanted(v.entity_id)) continue
+    warnings.push(`${entityById.get(v.entity_id)?.name ?? 'A company'}: a payment of $${dollars(v.amount_cents).replace(/\B(?=(\d{3})+\.)/g, ',')} to ${vendorById.get(v.vendor_id)?.name ?? 'a vendor'} on ${v.payment_date} was voided on ${v.void_date}. If a 1099 for ${year} was already sent, ask the CPA about a corrected form.`)
+  }
   return {
     year, thresholds: limit, rows,
-    card: [...cards.values()].map((c) => ({ entity_id: c.entity.id, entity_name: c.entity.name, vendor_id: c.vendor.id, vendor_name: c.vendor.name, amount_cents: c.cents }))
+    card: [...cards.values()].filter((c) => wanted(c.entity.id)).map((c) => ({ entity_id: c.entity.id, entity_name: c.entity.name, vendor_id: c.vendor.id, vendor_name: c.vendor.name, amount_cents: c.cents }))
       .sort((a, b) => a.entity_name.localeCompare(b.entity_name) || a.vendor_name.localeCompare(b.vendor_name)),
     missing_w9: [...missing.values()].sort((a, b) => Number(b.report) - Number(a.report) || a.vendor_name.localeCompare(b.vendor_name)),
     warnings,
