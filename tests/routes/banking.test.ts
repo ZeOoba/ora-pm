@@ -140,12 +140,36 @@ describe('bank matching on the real schema', () => {
     await sb.pg.exec(`INSERT INTO payments (id, lease_id, payment_date, amount, method, stripe_status) VALUES ('54000000-0000-4000-8000-000000000009', '44000000-0000-4000-8000-000000000001', '2026-08-03', 1000.00, 'ach_stripe', 'succeeded');
       SELECT gl_post_ar_batch('${E}', '2026-08-31', '[{"kind":"payment","source_id":"54000000-0000-4000-8000-000000000009"}]', 't');`)
     const text = 'Date,Description,Debit,Credit\n08/05/2026,STRIPE TRANSFER,,995.00'
-    const p = await call(`/accounts/${bankId}/import`, { text, file_name: 'aug.csv' })
-    expect((await call(`/accounts/${bankId}/import`, { text, file_name: 'aug.csv', apply: true, expected_plan_hash: p.data.plan_hash })).status).toBe(201)
+    const ask = await call(`/accounts/${bankId}/import`, { text, file_name: 'aug.csv' })
+    expect(ask.data.questions).toEqual(['Dates like 08/05/2026 could be month first or day first.'])
+    expect(await call(`/accounts/${bankId}/import`, { text, file_name: 'aug.csv', apply: true, expected_plan_hash: ask.data.plan_hash })).toMatchObject({ status: 422, error: 'Confirm the columns first' })
+    const sure = { text, file_name: 'aug.csv', mapping: ask.data.csv.mapping }
+    const p = await call(`/accounts/${bankId}/import`, sure)
+    expect((await call(`/accounts/${bankId}/import`, { ...sure, apply: true, expected_plan_hash: p.data.plan_hash })).status).toBe(201)
+    expect((await call(`/accounts/${bankId}/import`, { text, file_name: 'aug.csv' })).data).toMatchObject({ questions: [], already_count: 1 }) // the layout is remembered
     const s = (await call(`/accounts/${bankId}/suggestions`)).data
     const item = s.open_items.find((i: { source: string }) => i.source === 'undeposited')
     expect((await call(`/accounts/${bankId}/matches`, { transaction_ids: [await lineId(99500)], item_ids: [item.id], adjustments: [{ account_id: FEES, amount: '5.00' }] })).status).toBe(201)
     expect(Number((await sb.pg.query<{ b: string }>(`SELECT gl_account_balance('${E}', '${UF}', '2026-08-31') AS b`)).rows[0].b)).toBe(0)
+  })
+
+  it('a security deposit applied to rent is never offered as a bank receipt, and the deposits account cannot be posted to from here', async () => {
+    const P = '54000000-0000-4000-8000-00000000000a'
+    await sb.pg.exec(`INSERT INTO payments (id, lease_id, payment_date, amount, method, idempotency_key) VALUES ('${P}', '44000000-0000-4000-8000-000000000001', '2026-08-10', 321.00, 'other', 'deposit-apply:64000000-0000-4000-8000-000000000001');
+      SELECT gl_post_ar_batch('${E}', '2026-08-31', '[{"kind":"payment","source_id":"${P}"}]', 't');
+      INSERT INTO gl_accounts (id, entity_id, qb_name, account_type) VALUES ('${acct(20)}', '${E}', 'Security Deposits Held', 'liability');
+      INSERT INTO gl_account_roles (entity_id, role, account_id, updated_by) VALUES ('${E}', 'deposits_held', '${acct(20)}', 't');`)
+    const text = 'Date,Description,Debit,Credit\n08/20/2026,DEPOSIT,,321.00'
+    const p = await call(`/accounts/${bankId}/import`, { text, file_name: 'aug20.csv' })
+    await call(`/accounts/${bankId}/import`, { text, file_name: 'aug20.csv', apply: true, expected_plan_hash: p.data.plan_hash })
+    const s = await call(`/accounts/${bankId}/suggestions`)
+    expect(s.data.open_items.filter((i: { source: string }) => i.source === 'undeposited')).toEqual([])
+    const line = await lineId(32100)
+    expect(s.data.lines).toMatchObject([{ id: line, suggestion: null }])
+    const uf = (await sb.pg.query<{ id: string }>(`SELECT l.id FROM gl_journal_lines l JOIN gl_ar_postings x ON x.entry_id = l.entry_id WHERE x.source_id = '${P}' AND l.account_id = '${UF}'`)).rows[0].id
+    await expect(sb.pg.query(`SELECT bank_apply_matches('${bankId}', '[{"transaction_ids":["${line}"],"sources":[{"journal_line_id":"${uf}","amount_cents":32100}]}]', false, 't')`)).rejects.toThrow('undeposited payments can go in a deposit')
+    expect(await call(`/accounts/${bankId}/post`, { transaction_id: line, memo: 'x', lines: [{ account_id: acct(20), amount: '321.00' }] }))
+      .toMatchObject({ status: 422, error: 'Security Deposits Held is kept by its own page. Record this under Books, Security deposits, then match the bank line to it' })
   })
 
   it('needs an identified admin and never shows database text', async () => {
