@@ -1,10 +1,10 @@
 // Source-paper rebuild: which papers each company-month has, and what a missing one prevents.
 import { isControl, type Company, type Setup } from './facts'
 import { covers, liveProperties } from './controls'
-import { addDays, monthRange, type RebuildResult } from './engine'
+import { addDays, monthOf, monthRange, type RebuildResult } from './engine'
 import { gaps, type MonthGaps } from './gaps'
 import { lastDay } from './ledger'
-import { proofs, type Grade, type Proof } from './proof'
+import { proofs, roundedAmount, type Grade, type Proof } from './proof'
 
 export type PaperNeed = {
   kind: string; subject: string | null
@@ -74,9 +74,12 @@ export function coverage(setup: Setup, r: RebuildResult): CoverageMonth[] {
     const { corrections, unplaced } = g.months[i]
     // A printed balance the books miss, and no gap says so.
     const stray = m.unexplained_cents !== 0 && !corrections.length && !unplaced.length
-    const state = m.state === 'incomplete' || own || stray ? 'incomplete' : corrections.length || unplaced.length ? 'carried' : 'complete'
+    const alone = m.state === 'incomplete' || own || stray ? 'incomplete' : corrections.length || unplaced.length ? 'carried' : 'complete'
     const accounts = proved.get(`${m.company}/${m.month}`) ?? []
-    return { ...m, corrections, unplaced, state, accounts, grade: state !== 'complete' ? 'not_proved' : accounts.some((a) => a.rounding_cents || a.grade === 'dollar') ? 'dollar' : 'cent' }
+    // A longer report that disagrees puts every month it covers in doubt, even where the printed balances agree.
+    const doubted = r.controls.some((x) => x.company === m.company && x.result === 'differs' && !x.decided && monthOf(x.from) <= m.month && m.month <= monthOf(x.to))
+    const state = alone === 'complete' && doubted ? 'carried' : alone
+    return { ...m, corrections: corrections.map((x) => roundedAmount(x, accounts.find((a) => a.account === x.account)?.rounding_cents ?? 0)), unplaced, state, accounts, grade: state !== 'complete' || !m.needs.length ? 'not_proved' : accounts.some((a) => a.rounding_cents || a.grade === 'dollar') ? 'dollar' : 'cent' }
   })
 }
 
@@ -92,11 +95,14 @@ function monthsAlone(setup: Setup, r: RebuildResult): CoverageMonth[] {
     const without = kind === 'manager_statement' && usable.length && !days ? liveProperties(c, from.slice(0, 7)).filter((x) => !covers(c, usable, from, to, x)) : []
     const gap = days ?? (without.length ? `property ${without.join(', ')}` : null)
     // Without its closing balance a statement cannot prove that every line was read.
-    const unproved = everyDay && usable.some((p) => !p.facts.some((f) => 'when' in f && f.when === 'closing'))
-    const status = !ps.length ? 'missing' : !usable.length ? 'unreadable' : gap || unproved || (everyDay ? readable.length < usable.length : !readable.length) ? 'partial' : 'present'
+    const closing = (p: (typeof usable)[number]) => p.facts.flatMap((f) => ('when' in f && f.when === 'closing' ? [f.date] : [])).sort().pop()
+    const unproved = everyDay && usable.some((p) => !closing(p))
+    // Lines after the last balance could be missing and nothing would show it.
+    const early = everyDay ? usable.find((p) => (closing(p) ?? p.period_end) < p.period_end) : undefined
+    const status = !ps.length ? 'missing' : !usable.length ? 'unreadable' : gap || unproved || early || (everyDay ? readable.length < usable.length : !readable.length) ? 'partial' : 'present'
     const detail = status === 'missing' ? 'not in the folder'
       : status === 'unreadable' ? (ps[0].note || 'here, but it cannot be read')
-        : gap ? `nothing covers ${gap}` : unproved ? (usable.some((p) => p.facts.some((f) => f.type === 'manager_balance' || f.type === 'bank_balance' || f.type === 'manager_remittance')) || !usable.some((p) => p.facts.length) ? 'its closing balance was not read' : 'it states no balance for the money the manager holds, and none sent to the owner') : status === 'partial' ? (usable.find((p) => p.status === 'partial')?.note || 'part of it cannot be read') : ''
+        : gap ? `nothing covers ${gap}` : unproved ? (usable.some((p) => p.facts.some((f) => f.type === 'manager_balance' || f.type === 'bank_balance' || f.type === 'manager_remittance')) || !usable.some((p) => p.facts.length) ? 'its closing balance was not read' : 'it states no balance for the money the manager holds, and none sent to the owner') : early ? `its closing balance is dated ${closing(early)}, before the statement ends on ${early.period_end}` : status === 'partial' ? (usable.find((p) => p.status === 'partial')?.note || 'part of it cannot be read') : ''
     return { kind, subject, status, papers: ps.map((p) => p.id), detail, prevents: status === 'present' ? '' : PREVENTS[kind] }
   }
   for (const c of setup.companies) for (const m of monthRange(c.books_from, setup.through)) {
@@ -137,7 +143,7 @@ export function coverageMarkdown(setup: Setup, r: RebuildResult, months: Coverag
   const list = gaps(setup, r, months).gaps
   const out = ['# Rebuild coverage', '', `Through ${setup.through}. Of ${months.length} company-months, ${count('complete')} are complete, ${count('carried')} lack only what an earlier month lacks, and ${count('incomplete')} have a paper of their own missing or in doubt.`, '',
     `Tied to the cent: ${graded('cent')}. Tied to the dollar, from papers that print no cents: ${graded('dollar')}. Not proved: ${graded('not_proved')}.`, '',
-    'Tied means that every paper is here and every balance a paper prints agrees. It does not mean that a paper prints every balance: the Proof column of each trial balance says what checked each account, and NOT PROVED where nothing did.', '']
+    'Tied means that every paper is here and every balance a paper prints agrees. It does not mean that a paper prints every balance: the Proof column of each trial balance says what checked each account, and NOT PROVED where nothing did. A month in which the setup lists no bank account, manager or loan has nothing to check it and is not proved.', '']
   out.push('| Company | To the cent | To the dollar | Not proved | Earlier gap only | Papers missing | Unreadable or partial | Not posted | Open conflicts |', '|---|---|---|---|---|---|---|---|---|')
   for (const c of setup.companies) {
     const ms = months.filter((m) => m.company === c.id)

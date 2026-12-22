@@ -2,7 +2,7 @@
 // papers already state, so it posts nothing. It is compared with them, account by account.
 // FINANCIAL-DECISION CODE. When months are missing, the difference is what those months must total together. That is
 // a printed total less printed amounts, so it may be stated; how it splits between the months is not known.
-import { amountOf, isControl, roundingAllowance, roundingOf, type Company, type Fact, type Paper, type Setup } from './facts'
+import { amountOf, isControl, roundingAllowance, roundingOf, type Company, type Fact, type FactOf, type Paper, type Setup } from './facts'
 import { addDays, monthOf, monthRange, type RebuildResult } from './engine'
 import { lastDay } from './ledger'
 
@@ -29,10 +29,12 @@ export type ControlCheck = {
 const usd = (cents: number) => `${cents < 0 ? '-' : ''}$${(Math.abs(cents) / 100).toLocaleString('en-US', { minimumFractionDigits: 2 })}`
 const say = (s: string) => s.replace(/_/g, ' ')
 
+/** Do these properties make up the whole company? */
+export const isWhole = (c: Company, properties: readonly string[]) => c.properties.length > 0 && c.properties.every((x) => properties.includes(x.key))
 /** Which properties a paper speaks for: null means the whole company. */
 export function propertiesOf(p: Paper, c: Company): string[] | null {
   const said = p.properties ?? (p.facts.length && p.facts.every((f) => f.property) ? [...new Set(p.facts.map((f) => f.property!))] : null)
-  return said && c.properties.length && c.properties.every((x) => said.includes(x.key)) ? null : said
+  return said && isWhole(c, said) ? null : said
 }
 export const liveProperties = (c: Company, month: string) => c.properties.filter((x) => x.from <= month && (!x.to || month <= x.to)).map((x) => x.key)
 
@@ -70,12 +72,14 @@ export function checkControls(setup: Setup, r: RebuildResult): ControlCheck[] {
         continue
       }
       const each = roundingOf(p)
-      const finish = (x: Omit<ControlCheck, 'difference_cents' | 'result' | 'note' | 'company' | 'paper' | 'document'>, what: string) => {
+      const first = out.length
+      /** blind: the other papers do not say which property an amount belongs to, so there is nothing to compare one property with. */
+      const finish = (x: Omit<ControlCheck, 'difference_cents' | 'result' | 'note' | 'company' | 'paper' | 'document'>, what: string, blind = false) => {
         const difference_cents = x.stated_cents - x.found_cents
         const early = x.from < start || x.to > lastDay(setup.through)
-        const result: ControlCheck['result'] = early ? 'cannot_check' : difference_cents === 0 ? (x.rounding_cents ? 'agrees_to_the_dollar' : 'agrees') : Math.abs(difference_cents) <= x.rounding_cents ? 'agrees_to_the_dollar' : x.missing_months.length ? 'months_missing' : 'differs'
+        const result: ControlCheck['result'] = early || blind ? 'cannot_check' : difference_cents === 0 ? (x.rounding_cents ? 'agrees_to_the_dollar' : 'agrees') : Math.abs(difference_cents) <= x.rounding_cents ? 'agrees_to_the_dollar' : x.missing_months.length ? 'months_missing' : 'differs'
         const span = `${x.from} to ${x.to}`
-        const note = result === 'cannot_check' ? `${what}, ${span}: part of the period is outside these books`
+        const note = result === 'cannot_check' ? `${what}, ${span}: ${early ? 'part of the period is outside these books' : 'it covers one property, and the other papers do not say which property their amounts belong to'}`
           : result === 'agrees' || result === 'agrees_to_the_dollar' ? `${what}, ${span}: ${usd(x.stated_cents)} agrees${result === 'agrees' ? '' : `, allowing ${usd(x.rounding_cents)} for rounding`}${x.missing_months.length ? `; ${x.missing_months.join(', ')} must total nothing` : ''}`
             : result === 'months_missing' ? `${what}, ${span}: ${x.missing_months.join(', ')} must total ${x.rounding_cents ? 'about ' : ''}${usd(difference_cents)}${x.missing_months.length > 1 ? ' together' : ''}${x.sure ? '' : ', if the other months were read in full'}`
               : `${what}, ${span}: this paper says ${usd(x.stated_cents)}, ${x.against === 'months' ? 'the monthly papers add up to' : 'the books have'} ${usd(x.found_cents)}`
@@ -115,12 +119,18 @@ export function checkControls(setup: Setup, r: RebuildResult): ControlCheck[] {
         const missing = monthRange(monthOf(from < start ? start : from), monthOf(to)).filter((m) => !covers(c, monthly.filter((x) => x.status === 'readable'), `${m}-01` < from ? from : `${m}-01`, lastDay(m) > to ? to : lastDay(m), property) || broken.has(m))
         const others = monthRange(monthOf(from < start ? start : from), monthOf(to)).filter((m) => !missing.includes(m))
         const rounded = same.filter((x) => x.each)
+        const inScope = (o: string) => !scope || scope.includes(o)
+        const blind = !!scope && monthly.some((x) => {
+          const own = propertiesOf(x, c)
+          const mixed = own === null || (own.some(inScope) && !own.every(inScope))
+          return mixed && x.facts.some((f) => f.type === type && !f.property && 'date' in f && f.date >= from && f.date <= to)
+        })
         const sum = (fs: Fact[]) => fs.reduce((s, f) => s + amountOf(f, 'amount_cents'), 0)
         for (const x of same) done.add(x.f.id)
         finish({
           facts: stated.map((f) => f.id), against: 'months', type, category: category || null, account: c.categories[category] ?? null, property, from, to,
           stated_cents: sum(stated), found_cents: sum(same.map((x) => x.f)), rounding_cents: roundingAllowance([...(each ? stated.length ? stated.map((f) => amountOf(f, 'amount_cents')) : [0] : []), ...rounded.map((x) => amountOf(x.f, 'amount_cents'))], Math.max(each, ...rounded.map((x) => x.each))), missing_months: missing, sure: p.status === 'readable' && others.every((m) => proved.has(m)),
-        }, `${say(type)}${category ? ` ${category}` : ''}${property ? ` (${property})` : ''}`)
+        }, `${say(type)}${category ? ` ${category}` : ''}${property ? ` (${property})` : ''}`, blind)
       }
       for (const [k, fs] of groups) { const [type, category, property, from, to] = k.split('|'); compare(type, category, property || null, from, to, fs) }
       // A category the monthly papers have and this report does not: it says zero by leaving it out.
@@ -133,15 +143,33 @@ export function checkControls(setup: Setup, r: RebuildResult): ControlCheck[] {
         for (const k of silent.keys()) { const [type, category] = k.split('|'); compare(type, category, null, from, to, []) }
       }
 
+      // The months already hold more than the whole period, in any one category: some month was misread, perhaps into
+      // another category, or money was given back. Then no difference on this report belongs to the missing months alone.
+      const over = out.slice(first).filter((x) => x.result === 'months_missing' && x.difference_cents < 0 && x.stated_cents >= 0)
+      if (over.length) for (const x of out.slice(first)) if (x.result === 'months_missing') {
+        x.sure = false
+        x.note = over.includes(x) ? `${x.note.split(': ')[0]}: the months read already total ${usd(-x.difference_cents)} more than this report; one of them was misread, or ${x.missing_months.join(', ')} gave money back`
+          : `${x.note.replace(/, if the other months were read in full$/, '')}, if the other months were read right`
+      }
+
       // ── One account in the books ──────────────────────────────────────────────────────────
-      for (const f of p.facts) if (f.type === 'control_total') {
-        const ls = r.entries.filter((e) => e.company === c.id && e.date >= f.period.from && e.date <= f.period.to).flatMap((e) => e.lines).filter((l) => l.account === f.account)
-        const found = ls.reduce((s, l) => s + l.debit_cents - l.credit_cents, 0) * (f.side === 'debit' ? 1 : -1)
+      // Several lines of a report can go to one account, and there can be one for each property: only their sum compares.
+      const totals = new Map<string, FactOf<'control_total'>[]>()
+      for (const f of p.facts) if (f.type === 'control_total') { const k = [f.account, f.period.from, f.period.to].join('|'); totals.set(k, [...(totals.get(k) ?? []), f]) }
+      for (const fs of totals.values()) {
+        const { account, side, period } = fs[0]
+        const props = p.properties ?? fs.flatMap((f) => (f.property ? [f.property] : []))
+        const blind = props.length > 0 && !isWhole(c, props)
+        const ls = r.entries.filter((e) => e.company === c.id && e.date >= period.from && e.date <= period.to).flatMap((e) => e.lines).filter((l) => l.account === account)
+        const found = ls.reduce((s, l) => s + l.debit_cents - l.credit_cents, 0) * (side === 'debit' ? 1 : -1)
+        const all = fs.reduce((s, f) => s + (f.side === side ? f.amount_cents : -f.amount_cents), 0)
+        // The same total printed twice is one total, unless the books have both.
+        const twice = fs.length > 1 && fs.every((f) => f.side === side && f.amount_cents === fs[0].amount_cents && f.property === fs[0].property) && Math.abs(found - all) > Math.abs(found - fs[0].amount_cents)
         const rounded = ls.map((l) => ({ cents: l.debit_cents + l.credit_cents, each: Math.max(0, ...l.parts.map((x) => r.rounding.get(x.fact) ?? 0)) })).filter((x) => x.each > 0)
         finish({
-          facts: [f.id], against: 'books', type: f.side, category: null, account: f.account, property: f.property ?? null, from: f.period.from, to: f.period.to, stated_cents: f.amount_cents, found_cents: found,
-          rounding_cents: roundingAllowance([...(each ? [f.amount_cents] : []), ...rounded.map((x) => x.cents)], Math.max(each, ...rounded.map((x) => x.each))), missing_months: monthRange(monthOf(f.period.from < start ? start : f.period.from), monthOf(f.period.to)).filter(short), sure: false,
-        }, f.account)
+          facts: fs.map((f) => f.id), against: 'books', type: side, category: null, account, property: fs.length === 1 ? fs[0].property ?? null : null, from: period.from, to: period.to, stated_cents: twice ? fs[0].amount_cents : all, found_cents: found,
+          rounding_cents: roundingAllowance([...(each ? (twice ? fs.slice(0, 1) : fs).map((f) => f.amount_cents) : []), ...rounded.map((x) => x.cents)], Math.max(each, ...rounded.map((x) => x.each))), missing_months: monthRange(monthOf(period.from < start ? start : period.from), monthOf(period.to)).filter(short), sure: false,
+        }, account, blind)
       }
     }
   }

@@ -448,7 +448,8 @@ export function detect(books: Books, evidence?: Evidence): Finding[] {
           if (alike(sum(here), total, items) || (mine.length && alike(sum(mine), total, items))) continue
           const pool = near.slice()
           let found = 0
-          const left = items.filter((n) => {
+          // One total for the month is not one entry: an entry of the same amount does not explain the others beside it.
+          const left = nameless && through.length ? items : items.filter((n) => {
             const at = pool.findIndex((x) => alike(x.n, n) && (monthOf(x.e.date) === month)) >= 0 ? pool.findIndex((x) => alike(x.n, n) && monthOf(x.e.date) === month)
               : c.accounts.find((a) => a.name === account)!.type === 'expense' && accrual ? pool.findIndex((x) => alike(x.n, n) && !claimed.has(x.l)) : -1
             if (at < 0) return true
@@ -460,9 +461,17 @@ export function detect(books: Books, evidence?: Evidence): Finding[] {
           if (alike(rest, total, items)) continue
           diffs.push({ account, paper: total, booked: rest })
           touched.push(...mine.map((x) => x.e.id))
+          // When one entry is the whole difference, say which.
+          if (nameless) touched.push(...through.filter((x) => alike(x.n, rest - total, items)).slice(0, 1).map((x) => x.e.id))
         }
         if (!diffs.length) continue
         const income = diffs.find((d) => c.accounts.find((a) => a.name === d.account)!.type === 'income')
+        const incomeAccount = income?.account
+        // Some reports do not print what was sent. Then it shows in the books: none of the costs, and one receipt from the manager, as income.
+        const costs = [...want.keys()].filter((a) => a !== incomeAccount && c.accounts.find((x) => x.name === a)!.type === 'expense')
+        const fromManager = remitted || !incomeAccount || costs.length < 2 || p.facts.some((f) => f.type === 'manager_remittance') || !costs.every((a) => diffs.some((d) => d.account === a && d.booked === 0)) ? []
+          : es.filter((e) => e.date >= p.period_start && e.date <= addDays(p.period_end, 35) && named(m.name, text(e))).flatMap((e) => e.lines.filter((l) => l.account === incomeAccount && l.credit_cents > 0 && !e.lines.some((x) => x.account === m.account) && e.lines.some((x) => kind(e, x) === 'cash' && x.debit_cents === l.credit_cents)))
+        if (fromManager.length === 1) remitted = fromManager[0].credit_cents
         const netted = remitted > 0 && income ? es.find((e) => daysApart(e.date, p.period_end) <= 35 && e.lines.some((l) => l.account === income.account && alike(l.credit_cents, remitted)) && e.lines.some((l) => kind(e, l) === 'cash' && alike(l.debit_cents, remitted))) : undefined
         const lines = diffs.map((d) => line(d.account, d.paper - (netted && d === income ? -remitted : d.booked)))
         const off = lines.reduce((s, l) => s + net(l), 0)

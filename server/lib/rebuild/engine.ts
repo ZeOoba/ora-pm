@@ -58,6 +58,8 @@ type Bill = { f: FactOf<'bill'>; account: string; open: number }
 type ManagerFact = FactOf<'manager_balance' | 'manager_charge' | 'manager_receipt' | 'manager_payment' | 'manager_remittance'>
 type Candidate = { strong: boolean; key: string; post: () => void }
 
+/** Why the second of two papers that say the same thing waits. It may be a copy, so no amount is known to be missing. */
+export const ALREADY_STATED = 'another paper already states this'
 export const monthOf = (d: string) => d.slice(0, 7)
 export function addDays(d: string, n: number): string {
   const t = new Date(`${d}T00:00:00Z`)
@@ -113,10 +115,10 @@ export function rebuild(setup: Setup, input: Paper[], resolutions: Resolution[] 
     if (paperIds.has(raw.id)) problems.push(`two papers share the id ${raw.id}`)
     if (problems.length) { res.rejected.push({ paper: raw.id, document: raw.document, company: raw.company, kind: raw.kind, subject: raw.subject ?? null, period_start: raw.period_start, period_end: raw.period_end, problems }); continue }
     paperIds.add(raw.id)
-    const hashKey = [identityOf(raw), raw.company, raw.kind, raw.subject ?? '', raw.period_start].join('|')
+    const hashKey = [identityOf(raw), raw.company, raw.kind, raw.subject ?? '', raw.period_start, raw.period_end, (raw.properties ?? []).slice().sort().join()].join('|')
     const twin = byHash.get(hashKey)
     // One scan can hold several papers. Only the same file read the same way is a copy.
-    const read = (p: Paper) => p.status + p.facts.map(line).sort().join()
+    const read = (p: Paper) => p.status + p.facts.map((f) => `${line(f)}@${f.source.page ?? ''}`).sort().join()
     if (twin && read(twin) === read(raw)) { res.duplicates.push({ company: raw.company, kept: twin.id, dropped: raw.id, why: 'the same file twice' }); continue }
     if (!twin) byHash.set(hashKey, raw)
     const p: Paper = { ...raw, facts: raw.facts.map((f) => ({ ...f, id: `${raw.id}:${f.id}` })) }
@@ -232,7 +234,7 @@ export function rebuild(setup: Setup, input: Paper[], resolutions: Resolution[] 
   const secondCopy = (c: Company, date: string, facts2: Fact[], first: Fact[]): boolean => {
     const cf = conflict(c.id, date, 'possible_second_copy', 'Two papers seem to state the same thing. The first is used. If both are real, resolve this without keep_fact; if only the second is right, name it as keep_fact.', [first[0], facts2[0]].map((f) => cite(f.id, amountOf(f, amountFields(f)[0]))))
     if (decided(cf) && !kept(cf)) return false
-    for (const f of facts2) skip(c.id, date, f.id, amountOf(f, amountFields(f)[0]), 'another paper already states this', 'a decision that both are real, or which one is right')
+    for (const f of facts2) skip(c.id, date, f.id, amountOf(f, amountFields(f)[0]), ALREADY_STATED, 'a decision that both are real, or which one is right')
     return true
   }
 
@@ -303,13 +305,14 @@ export function rebuild(setup: Setup, input: Paper[], resolutions: Resolution[] 
         .map((k) => ({ k, by: (a.get(k) ?? 0) - (b.get(k) ?? 0) })).filter((x) => Math.abs(x.by) > roundingAllowance(printed(x.k), Math.max(roundingOf(w), ...parts.map(roundingOf))))
       const states = (qs: Paper[]) => qs.every((q) => q.facts.some((f) => f.type === 'manager_balance' && f.when === 'closing'))
       const aside = (qs: Paper[], kept: string, why: string) => { for (const q of qs) { dropped.add(q.id); res.duplicates.push({ company: c.id, kept, dropped: q.id, why }) } }
+      const have = new Set(parts.flatMap((p) => propertiesOf(p, c)!))
+      const without = liveProperties(c, monthOf(w.period_end)).filter((x) => !have.has(x))
       if (!off.length) {
-        if (states([w]) && !states(parts)) aside(parts, w.id, 'the report for all properties adds up to these')
+        // A property with nothing to report has no report of its own; only the one for all of them says so.
+        if ((states([w]) && !states(parts)) || without.length) aside(parts, w.id, 'the report for all properties adds up to these')
         else aside([w], parts[0].id, 'the reports for single properties add up to it')
         continue
       }
-      const have = new Set(parts.flatMap((p) => propertiesOf(p, c)!))
-      const without = liveProperties(c, monthOf(w.period_end)).filter((x) => !have.has(x))
       const larger = off.every((x) => Math.abs(a.get(x.k) ?? 0) > Math.abs(b.get(x.k) ?? 0))
       const first = (qs: Paper[], k: string) => qs.flatMap((q) => q.facts).find((f) => key(f) === k)
       const cf = conflict(c.id, w.period_end, 'whole_differs_from_parts', `The report for all properties is ${larger ? 'larger than' : 'different from'} the sum of the single-property reports: ${off.map((x) => `${x.k.replace(/_/g, ' ').replace('|', ' ')} by ${(x.by / 100).toFixed(2)}`).join(', ')}.${without.length ? ` No report was read for ${without.join(', ')}.` : ''} ${larger ? 'The report for all properties is used. Name a fact of a single-property report as keep_fact to use those instead.' : 'Neither is used until someone says which is right (keep_fact: any fact of the right one).'}`,
@@ -817,6 +820,9 @@ export function rebuild(setup: Setup, input: Paper[], resolutions: Resolution[] 
     })
   }
 
+  /** Two papers that say the same, line for line: one paper kept in two places, unless someone says both are real. */
+  const alike = (a: Fact[], b: Fact[]) => a.map(line).sort().join() === b.map(line).sort().join()
+
   // ── Closings: posted only when every wire is found ────────────────────────────────────────
   for (const { c, k, lines, cash: wires } of closings) {
     // Printed totals tell what an unreadable line must be. That is a check for the person who reads it again, not a fact.
@@ -835,6 +841,8 @@ export function rebuild(setup: Setup, input: Paper[], resolutions: Resolution[] 
       if (r) { r.done = true; w.settled = 'owner'; w.owner = r.f.id; settled.add(r.f.id) }
     }
     const open = wires.filter((w) => !w.settled)
+    const copy = open.length ? closings.find((x) => x.c === c && x.lines !== lines && postedOn.has(x.lines[0].id) && alike(x.lines, lines)) : undefined
+    if (copy && secondCopy(c, lines[0].date, lines, copy.lines)) continue
     if (open.length) {
       for (const f of lines) skip(c.id, f.date, f.id, f.amount_cents, `the closing funds (${open.map((w) => (w.f.amount_cents / 100).toFixed(2)).join(', ')}) are not on any bank statement`, 'the bank statement showing the wire, or the owner record if a member paid it')
       continue
@@ -882,9 +890,15 @@ export function rebuild(setup: Setup, input: Paper[], resolutions: Resolution[] 
     const inTransit = (d: string, days: number) => addDays(d, days) > end
     for (const p of loanPays.get(c.id)!) if (!p.done && !inTransit(p.f.date, 7)) skip(c.id, p.f.date, p.f.id, p.f.total_cents, 'the loan statement shows this payment but no bank or manager statement does', 'the bank statement for that month')
     for (const r of remittances.get(c.id)!) if (!r.done && !inTransit(r.f.date, 10)) skip(c.id, r.f.date, r.f.id, r.f.amount_cents, 'the manager reports this payment but no bank statement shows it', 'the bank statement around that date')
-    for (const r of records.get(c.id)!) if (!r.done) skip(c.id, r.f.date, r.f.id, r.f.amount_cents, `the ${r.f.kind} record has no matching bank line`, 'the bank statement around that date')
+    for (const r of records.get(c.id)!) if (!r.done) {
+      const twin = records.get(c.id)!.find((x) => x.done && x !== r && alike([x.f], [r.f]))
+      if (!twin || !secondCopy(c, r.f.date, [r.f], [twin.f])) skip(c.id, r.f.date, r.f.id, r.f.amount_cents, `the ${r.f.kind} record has no matching bank line`, 'the bank statement around that date')
+    }
     for (const x of escrowBack.get(c.id)!) if (!x.done && !inTransit(x.f.date, 20)) skip(c.id, x.f.date, x.f.id, x.f.amount_cents, 'the lender returned escrow money and no bank statement shows it', 'the bank statement around that date')
-    for (const d of deposits.get(c.id)!) if (!d.done) for (const i of d.items) skip(c.id, i.date, i.id, i.amount_cents, 'no bank deposit matches this deposit detail', 'the bank statement around that date')
+    for (const d of deposits.get(c.id)!) if (!d.done) {
+      const twin = deposits.get(c.id)!.find((x) => x.done && alike(x.items, d.items))
+      if (!twin || !secondCopy(c, d.items[0].date, d.items, twin.items)) for (const i of d.items) skip(c.id, i.date, i.id, i.amount_cents, 'no bank deposit matches this deposit detail', 'the bank statement around that date')
+    }
   }
 
   // ── Do the books agree with the balances the papers print? ────────────────────────────────
@@ -937,7 +951,8 @@ export function rebuild(setup: Setup, input: Paper[], resolutions: Resolution[] 
         tie(c, f.date, b.key, 'bank balance', f, f.amount_cents, b.account, txs.filter((t) => t.company === c.id && t.subject === b.key).map((t) => ({ id: t.fact, date: t.date, cents: t.cents })), f.when === 'opening')
       } else if (f.type === 'manager_balance') {
         const m = c.managers.find((x) => x.key === p.subject)!
-        if (propertiesOf(p, c)) { const k = `${m.key}|${f.when}|${f.date}`; byProperty.set(k, [...(byProperty.get(k) ?? []), { p, f }]) }
+        // A longer report repeats the balance the monthly ones state, so it is added up on its own.
+        if (f.property || propertiesOf(p, c)) { const k = `${m.key}|${f.when}|${f.date}|${isControl(p) ? p.id : ''}`; byProperty.set(k, [...(byProperty.get(k) ?? []), { p, f }]) }
         else tie(c, f.date, m.key, 'money held by the manager', f, f.amount_cents, m.account, managed(m), f.when === 'opening')
       } else if (f.type === 'loan_balance') {
         const l = c.loans.find((x) => x.key === p.subject)!
@@ -952,7 +967,7 @@ export function rebuild(setup: Setup, input: Paper[], resolutions: Resolution[] 
     for (const [k, xs] of byProperty) {
       const [key, w, date] = k.split('|')
       const m = c.managers.find((x) => x.key === key)!
-      const have = new Set(xs.flatMap((x) => propertiesOf(x.p, c)!))
+      const have = new Set(xs.flatMap((x) => (x.f.property ? [x.f.property] : propertiesOf(x.p, c)!)))
       if (liveProperties(c, monthOf(date)).every((x) => have.has(x)) && c.properties.length) tie(c, date, m.key, `money held by the manager for ${have.size} properties`, xs[0].f, xs.reduce((s, x) => s + x.f.amount_cents, 0), m.account, managed(m), w === 'opening', roundingAllowance(xs.filter((x) => fuzz(x.f.id)).map((x) => x.f.amount_cents), Math.max(...xs.map((x) => fuzz(x.f.id)))))
       else for (const x of xs) res.notUsed.push({ company: c.id, fact: x.f.id, amount_cents: x.f.amount_cents, reason: 'another property states no balance on that day, so the total cannot be checked' })
     }
@@ -970,8 +985,10 @@ export function rebuild(setup: Setup, input: Paper[], resolutions: Resolution[] 
       const off = t.paper_cents - t.books_cents - t.waiting_cents
       const printed = b.printed.find((p) => p.fact === t.fact)?.rounding ?? 0
       const since: string = last?.date ?? '0000-01-01'
-      const local: number = printed + (last?.rounding ?? 0) + roundingAllowance(lines.filter((l) => l.date > since && l.date <= t.date).map((l) => l.cents), Math.max(0, ...lines.map((l) => l.rounding!)))
-      const fits = Math.abs(off - (last?.off ?? 0)) <= local
+      const allow = (after: string) => roundingAllowance(lines.filter((l) => l.date > after && l.date <= t.date).map((l) => l.cents), Math.max(0, ...lines.map((l) => l.rounding!)))
+      const local: number = printed + (last?.rounding ?? 0) + allow(since)
+      // And all of it together: a small error made again every month fits in each month, and not in what rounding does over years.
+      const fits = Math.abs(off - (last?.off ?? 0)) <= local && Math.abs(off) <= printed + allow('0000-01-01')
       t.rounded_cents = fits ? off : 0
       t.unexplained_cents = fits ? 0 : off
       // How far the books can be from the real balance: what the paper shows, give or take its own rounding.
