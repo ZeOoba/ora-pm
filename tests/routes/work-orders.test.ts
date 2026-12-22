@@ -117,8 +117,11 @@ describe('tenant isolation', () => {
     await admin(`/${id}/costs`, { request_id: uuid(), cost_date: ledgerToday(), amount: '444.44', description: 'SECRET-COST' }, 201)
     await update(id, { status: 'scheduled', scheduled_start: `${day(3)}T15:00:00Z` })
     const list = await portal(A, ''); const one = await portal(A, `/${id}`)
-    const seen = JSON.stringify([list, one])
-    for (const hidden of ['SECRET', '777', '444', 'Sample Plumbing', vendor, 'admin@example.com', 'payer', 'cost', 'estimate', 'approved', 'version', 'tenant_id']) expect(seen, hidden).not.toContain(hidden)
+    const raw = JSON.stringify([list, one])
+    expect(raw).not.toContain(vendor)
+    // Random ids and times can hold the digits of a hidden amount, so take them out before looking for the amounts.
+    const seen = raw.replace(/[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}/gi, 'ID').replace(/\d{4}-\d{2}-\d{2}T[\d:.]+(?:Z|[+-][\d:]+)?/g, 'TIME')
+    for (const hidden of ['SECRET', '777', '444', 'Sample Plumbing', 'admin@example.com', 'payer', 'cost', 'estimate', 'approved', 'version', 'tenant_id']) expect(seen, hidden).not.toContain(hidden)
     expect(one.data.request).toMatchObject({ status: 'scheduled', can_cancel: false })
     expect(one.data.request.scheduled_start).toBeTruthy()
     expect(one.data.updates.map((u: Json) => u.note ?? u.status)).toEqual(['scheduled', 'assigned', 'Please clear the counter', 'new'])
