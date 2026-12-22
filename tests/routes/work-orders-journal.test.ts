@@ -70,6 +70,11 @@ async function work(co: Co): Promise<string> {
 }
 const charge = async (co: Co, id: string, attempt: number, amount: string) =>
   (await call(`/api/work-orders/${id}/charge`, { attempt, lease_id: co.lease, amount, due_date: today, description: 'Dock door repair', over_cost_reason: 'Quoted price' }, 201)).charge_id as string
+/** Locks last month without a close, which needs the close to start this month. */
+async function lock(co: Co) {
+  await call('/api/close/adopt', { entity_ids: [co.entity], month: thisMonth.slice(0, 7) })
+  await call('/api/gl/periods/lock', { entity_id: co.entity, period_start: start })
+}
 const voidIt = (id: string, chargeId: string) => call(`/api/work-orders/${id}/charge/${chargeId}/void`, { reason: 'Our door failed first' })
 
 beforeAll(async () => { sb = await startPgliteSupabase() }, 120_000)
@@ -89,7 +94,7 @@ describe('chargeback in the journal', () => {
     expect(before).toEqual({ Receivable: 2345, 'Tenant repairs': -12345, Undeposited: 10000 })
     expect(await run(co)).toBe(0)
 
-    await call('/api/gl/periods/lock', { entity_id: co.entity, period_start: start })
+    await lock(co)
     await voidIt(id, first)
     await voidIt(id, first) // a second click changes nothing
     expect(await run(co)).toBe(1)
@@ -118,7 +123,7 @@ describe('chargeback in the journal', () => {
     const before = await moved(co, start, lastMonthEnd)
     expect(before).toEqual({ 'Tenant repairs': -10000, Undeposited: 10000 })
 
-    await call('/api/gl/periods/lock', { entity_id: co.entity, period_start: start })
+    await lock(co)
     await voidIt(id, first)
     await run(co)
     expect(await run(co)).toBe(0)
@@ -137,7 +142,7 @@ describe('chargeback in the journal', () => {
     await setToday(lastMonthEnd)
     await charge(co, late, 1, '50.00')
     await setToday(null)
-    await call('/api/gl/periods/lock', { entity_id: co.entity, period_start: start })
+    await lock(co)
     await voidIt(never, await charge(co, never, 1, '77.77'))
     await pay(co, '50.00', today)
     await run(co)
