@@ -15,6 +15,7 @@ interface Preview {
   open_month: MonthTotal | null
   review_id: string
   next_month: MonthTotal | null
+  cam_change: { effective_start: string; amount_monthly: number } | null
   warnings: string[]
 }
 
@@ -31,17 +32,18 @@ export function ExtensionReview({ preview, newEnd }: { preview: Omit<Preview, 'r
           </div>
         ))}
       </dl>
+      {preview.cam_change && <p>CAM changes to {formatCurrency(preview.cam_change.amount_monthly)}/mo from {formatDate(preview.cam_change.effective_start)}.</p>}
       {preview.next_month && <p>{monthLabel(preview.next_month.period)} will bill {formatCurrency(preview.next_month.total)}, including CAM and other monthly charges.</p>}
       {preview.open_month && (
         <p>{monthLabel(preview.open_month.period)} ({formatCurrency(preview.open_month.total)}) may still bill automatically in the next few days. Don&apos;t post it by hand before the 4th.</p>
       )}
       {preview.past_months.length > 0 && (
         <div className="rounded-md border border-status-warning/30 bg-status-warning/5 p-3">
-          <p className="font-medium">Billing for these months is over. Saving doesn&apos;t bill them:</p>
+          <p className="font-medium">These months are past their automatic billing dates. Saving doesn&apos;t bill them:</p>
           <ul>
             {preview.past_months.map((m) => <li key={m.period}>{monthLabel(m.period)}: {formatCurrency(m.total)}</li>)}
           </ul>
-          <p>Check QuickBooks before you post any of them.</p>
+          <p>Check QuickBooks and the lease&apos;s charges before you post any of them.</p>
         </div>
       )}
       {preview.warnings.length > 0 && (
@@ -128,9 +130,14 @@ export function ExtendLease({ lease }: { lease: ExtensionLease }) {
                     <Button type="button" variant="ghost" onClick={() => setForm((f) => ({ ...f, steps: f.steps.slice(0, -1) }))}>Remove last</Button>
                   )}
                 </div>
-                <Field label="CAM per month from the new rent date (blank = no change)" htmlFor="extend-cam">
+                <Field label="New CAM per month (blank = no change)" htmlFor="extend-cam">
                   <NumberInput id="extend-cam" min="0" step="0.01" value={form.cam} placeholder={formatCurrency(lease.cam_estimate_monthly)} onChange={(e) => setForm((f) => ({ ...f, cam: e.target.value }))} />
                 </Field>
+                {form.cam.trim() !== '' && (
+                  <Field label="New CAM starts" htmlFor="extend-cam-start">
+                    <DateInput id="extend-cam-start" value={form.camStart || form.steps[0].start} onChange={(e) => setForm((f) => ({ ...f, camStart: e.target.value }))} />
+                  </Field>
+                )}
                 <Field label="Next option notice deadline (optional)" htmlFor="extend-notice">
                   <DateInput id="extend-notice" value={form.noticeDate} onChange={(e) => setForm((f) => ({ ...f, noticeDate: e.target.value }))} />
                 </Field>

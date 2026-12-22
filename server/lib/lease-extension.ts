@@ -4,7 +4,7 @@
 // extend_lease() (migration 0042) applies in one transaction. The billing engine is run over every affected
 // month first: an extension that could not bill is refused here, before anything is written.
 import { GAP_CURRENT_MONTH_FROM_DAY } from './billing-gaps'
-import { computeScheduledLines, hasSchedule, isoDayNumber, type ConcessionRow, type LeaseSchedule, type RecurringChargeRow, type RentScheduleRow } from './rent-schedule'
+import { addMonthsIso, computeScheduledLines, hasSchedule, isoDayNumber, type ConcessionRow, type LeaseSchedule, type RecurringChargeRow, type RentScheduleRow } from './rent-schedule'
 
 export interface ExtensionInput {
   /** The end date the person was looking at; a different one now means the lease changed underneath them. */
@@ -14,10 +14,13 @@ export interface ExtensionInput {
   rent_steps: { effective_start: string; base_rent_monthly: number }[]
   /** CAM per month from the first new rent date; null/undefined leaves CAM as it is. */
   cam_estimate_monthly?: number | null
+  /** When that CAM starts, if later than the first new rent. */
+  cam_start?: string | null
   option_notice_date?: string | null
   option_notice_description?: string | null
 }
 
+export interface CpiRule { first_adjustment_date: string; cadence_months: number; applies_until: string | null; entered: string }
 type StoredRent = RentScheduleRow & { id: string }
 
 export interface ExtensionState {
@@ -30,10 +33,8 @@ export interface ExtensionState {
   others: { tenant: string; status: string; start_date: string; end_date: string }[]
   /** Option and termination notice dates still ahead. */
   openNotices: string[]
-  /** Active CPI rules; applies_until null means the rule has no end of its own. */
-  cpiRules: { applies_until: string | null }[]
-  /** CPI adjustments due with no new rent entered (the critical_dates view); a new rent row clears the reminder. */
-  openCpi: string[]
+  /** Active CPI rules. entered: the day the rule was recorded (US Eastern); applies_until null: no end of its own. */
+  cpiRules: CpiRule[]
 }
 
 /** copy_of: the retired row this one continues (keeps its source, type, description and charge code). */
@@ -56,6 +57,7 @@ export interface ExtensionPreview {
   /** This month, while its billing run can still post it (days 1-3); posting it by hand too would bill twice. */
   open_month: MonthTotal | null
   next_month: MonthTotal | null
+  cam_change: { effective_start: string; amount_monthly: number } | null
   warnings: string[]
 }
 export type ExtensionResult =
@@ -77,6 +79,27 @@ const say = (iso: string) => new Date(`${iso}T00:00:00Z`).toLocaleDateString('en
 /** One charge across its rows: 0020 and 0035 allow one active 'other' row per day for a code and for a description. */
 const sameCharge = (a: RecurringChargeRow, b: RecurringChargeRow) => a.type === b.type
   && (a.type !== 'other' || (a.charge_code !== null && a.charge_code === b.charge_code) || a.description.trim().toLowerCase() === b.description.trim().toLowerCase())
+
+/**
+ * CPI reminders this extension would switch off. The critical_dates view (0041) drops an adjustment once a rent row
+ * starts from 31 days before it until the next one is due, and cannot tell an extension's row from the adjustment.
+ * Counted from the rule, not read from the view, which lists only the next 90 days.
+ */
+function clearedCpiDates(rules: CpiRule[], before: { effective_start: string }[], after: { effective_start: string }[], newEnd: string, today: string): string[] {
+  const out = new Set<string>()
+  for (const r of rules) {
+    const until = r.applies_until !== null && r.applies_until < newEnd ? r.applies_until : newEnd
+    for (let n = 0; ; n++) {
+      const due = addMonthsIso(r.first_adjustment_date, n * r.cadence_months)
+      if (due > until) break
+      const next = addMonthsIso(due, r.cadence_months)
+      if (due < r.entered || next <= today) continue
+      const entered = (rows: { effective_start: string }[]) => rows.some((x) => x.effective_start >= addDays(due, -31) && x.effective_start < next)
+      if (!entered(before) && entered(after)) out.add(due)
+    }
+  }
+  return [...out].sort()
+}
 
 export function planLeaseExtension(s: ExtensionState, inp: ExtensionInput, today: string): ExtensionResult {
   const no = (problem: string): ExtensionResult => ({ problem })
@@ -100,6 +123,11 @@ export function planLeaseExtension(s: ExtensionState, inp: ExtensionInput, today
     if (isoDayNumber(inp.option_notice_date) === null) return no('The option notice date is not a real calendar date.')
     if (inp.option_notice_date > inp.new_end_date) return no('The option notice date must be on or before the new end date.')
   }
+  const camFrom = inp.cam_start ?? from
+  if (inp.cam_start) {
+    if ((inp.cam_estimate_monthly ?? null) === null) return no('Enter the new CAM amount, or clear its start date.')
+    if (isoDayNumber(camFrom) === null || camFrom < from || camFrom > latestStart) return no(`The new CAM must start between ${say(from)} and ${say(latestStart)}.`)
+  }
   const clash = s.others.find((o) => o.start_date <= inp.new_end_date && o.end_date >= lease.start_date)
   if (clash) return no(`${clash.tenant} has a ${clash.status} lease on this suite from ${clash.start_date} to ${clash.end_date}, which overlaps this one.`)
 
@@ -113,14 +141,14 @@ export function planLeaseExtension(s: ExtensionState, inp: ExtensionInput, today
   if (!scheduled) {
     plan.insert_rent.push({ copy_of: null, effective_start: lease.start_date, effective_end: before, base_rent_monthly: lease.base_rent_monthly })
   }
-  const cut = <T extends { id: string; effective_start: string; effective_end: string }>(rows: T[], retire: string[], keep: (r: T) => void) => {
+  const cut = <T extends { id: string; effective_start: string; effective_end: string }>(rows: T[], at: string, retire: string[], keep: (r: T) => void) => {
     for (const r of rows) {
-      if (r.effective_end < from) continue
+      if (r.effective_end < at) continue
       retire.push(r.id)
-      if (r.effective_start < from) keep(r)
+      if (r.effective_start < at) keep(r)
     }
   }
-  cut(activeRent, plan.supersede_rent, (r) => plan.insert_rent.push({ copy_of: r.id, effective_start: r.effective_start, effective_end: before, base_rent_monthly: r.base_rent_monthly }))
+  cut(activeRent, from, plan.supersede_rent, (r) => plan.insert_rent.push({ copy_of: r.id, effective_start: r.effective_start, effective_end: before, base_rent_monthly: r.base_rent_monthly }))
   steps.forEach((r, i) => plan.insert_rent.push({
     copy_of: null, effective_start: r.effective_start,
     effective_end: i + 1 < steps.length ? addDays(steps[i + 1].effective_start, -1) : inp.new_end_date, base_rent_monthly: r.base_rent_monthly,
@@ -133,10 +161,10 @@ export function planLeaseExtension(s: ExtensionState, inp: ExtensionInput, today
   const camChanges = newCam !== null && (camRows.length > 0 || cents(newCam) !== cents(lease.cam_estimate_monthly))
   if (camChanges) {
     if (camRows.length === 0 && lease.cam_estimate_monthly > 0) {
-      plan.insert_recurring.push({ copy_of: null, effective_start: lease.start_date, effective_end: before, amount_monthly: lease.cam_estimate_monthly })
+      plan.insert_recurring.push({ copy_of: null, effective_start: lease.start_date, effective_end: addDays(camFrom, -1), amount_monthly: lease.cam_estimate_monthly })
     }
-    cut(camRows, plan.supersede_recurring, (r) => plan.insert_recurring.push({ copy_of: r.id, effective_start: r.effective_start, effective_end: before, amount_monthly: r.amount_monthly }))
-    if (newCam > 0) plan.insert_recurring.push({ copy_of: null, effective_start: from, effective_end: inp.new_end_date, amount_monthly: newCam })
+    cut(camRows, camFrom, plan.supersede_recurring, (r) => plan.insert_recurring.push({ copy_of: r.id, effective_start: r.effective_start, effective_end: addDays(camFrom, -1), amount_monthly: r.amount_monthly }))
+    if (newCam > 0) plan.insert_recurring.push({ copy_of: null, effective_start: camFrom, effective_end: inp.new_end_date, amount_monthly: newCam })
   }
   // Everything else that ran to the old end keeps running. A row that ended earlier was ended on purpose.
   const uncovered: string[] = []
@@ -191,7 +219,8 @@ export function planLeaseExtension(s: ExtensionState, inp: ExtensionInput, today
 
   const warnings: string[] = [...uncovered]
   if (splitMonth) {
-    warnings.push(`The old term ended ${say(lease.end_date)}, partway through a month. If that month was already billed, its remaining days will not bill by themselves.`)
+    warnings.push(`The old term ${lease.end_date < today ? 'ended' : 'ends'} ${say(lease.end_date)}, partway through a month. If that month was already billed, its remaining days will not bill by themselves.`
+      + (runOpen && monthIndex(lease.end_date) === thisMonth ? ' If it was not, it may still bill in full in the next few days, so do not post any of it by hand before the 4th.' : ''))
   }
   if (from <= lease.end_date && monthIndex(from) <= thisMonth) {
     warnings.push(`The new rent starts ${say(from)}, inside the current term. Months already billed keep the amount that was billed.`)
@@ -199,9 +228,9 @@ export function planLeaseExtension(s: ExtensionState, inp: ExtensionInput, today
   for (const c of after.concessions) {
     if (c.period_end >= from) warnings.push(`A concession still applies from ${say(c.period_start)} to ${say(c.period_end)}: ${c.reason}.`)
   }
-  for (const d of s.openCpi) {
-    if (steps.some((r) => r.effective_start === d)) continue
-    warnings.push(`A CPI increase was due ${say(d)} and no new rent was entered for it. Saving can clear that reminder. If the increase is owed, go back and add it as a rent starting ${say(d)}.`)
+  const cleared = clearedCpiDates(s.cpiRules, activeRent, after.rent, inp.new_end_date, today).filter((d) => !steps.some((r) => r.effective_start === d))
+  if (cleared.length > 0) {
+    warnings.push(`Saving switches off the CPI increase reminder for ${cleared.map(say).join('; ')}, because the new rents count as those increases. If one is owed on top, go back and add its rent starting that day, or note the date yourself.`)
   }
   for (const r of s.cpiRules) {
     if (r.applies_until === null || r.applies_until >= inp.new_end_date) warnings.push('This lease has a CPI increase that continues in the new term. The rents above are fixed amounts, so enter each CPI increase when it is known.')
@@ -217,6 +246,7 @@ export function planLeaseExtension(s: ExtensionState, inp: ExtensionInput, today
       past_months: past,
       open_month: openMonth,
       next_month: thisMonth + 1 <= monthIndex(inp.new_end_date) && totals.has(periodOf(thisMonth + 1)) ? month(thisMonth + 1) : null,
+      cam_change: camChanges ? { effective_start: camFrom, amount_monthly: newCam } : null,
       warnings,
     },
   }

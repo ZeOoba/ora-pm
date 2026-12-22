@@ -122,21 +122,22 @@ leasesRouter.post('/:id/amendments', async (c) => {
 
 // ── Lease extension (docs/plans/2026-12-22-lease-extension-plan.md) ───────────
 // preview and save read the same rows and run the same planner, so what was reviewed is what is saved.
+const easternDate = (d: Date) => new Intl.DateTimeFormat('en-CA', { timeZone: 'America/New_York' }).format(d)
+
 async function loadExtensionState(db: ReturnType<typeof getDb>, id: string, today: string): Promise<{ state: ExtensionState } | { error: { message: string; code?: string } } | { missing: true }> {
   const { data: lease, error } = await db.from('leases')
     .select('id, status, unit_id, start_date, end_date, base_rent_monthly, cam_estimate_monthly').eq('id', id).maybeSingle()
   if (error) return { error }
   if (!lease) return { missing: true }
-  const [rent, recurring, concessions, others, notices, cpi, cpiDue] = await Promise.all([
+  const [rent, recurring, concessions, others, notices, cpi] = await Promise.all([
     db.from('lease_rent_schedule').select('id, effective_start, effective_end, base_rent_monthly, superseded_at').eq('lease_id', id),
     db.from('lease_recurring_charges').select('id, type, charge_code, description, amount_monthly, effective_start, effective_end, superseded_at').eq('lease_id', id),
     db.from('lease_concessions').select('charge_type, period_start, period_end, kind, value, reason, clause_ref, superseded_at').eq('lease_id', id),
     db.from('leases').select('id, status, start_date, end_date, tenants(name)').eq('unit_id', lease.unit_id).neq('id', id).in('status', ['active', 'pending']),
     db.from('lease_critical_dates').select('critical_date').eq('lease_id', id).in('kind', ['option_notice', 'termination_notice']).gte('critical_date', today).order('critical_date'),
-    db.from('lease_escalation_rules').select('applies_until').eq('lease_id', id).eq('kind', 'cpi').is('superseded_at', null),
-    db.from('critical_dates').select('critical_date').eq('lease_id', id).eq('date_type', 'cpi_adjustment').order('critical_date'),
+    db.from('lease_escalation_rules').select('first_adjustment_date, cadence_months, applies_until, created_at').eq('lease_id', id).eq('kind', 'cpi').is('superseded_at', null),
   ])
-  const readErr = rent.error ?? recurring.error ?? concessions.error ?? others.error ?? notices.error ?? cpi.error ?? cpiDue.error
+  const readErr = rent.error ?? recurring.error ?? concessions.error ?? others.error ?? notices.error ?? cpi.error
   if (readErr) return { error: readErr }
   // PostgREST may return NUMERIC as a string; the engine refuses anything but a finite number.
   const state: ExtensionState = {
@@ -149,8 +150,10 @@ async function loadExtensionState(db: ReturnType<typeof getDb>, id: string, toda
       tenant: (o.tenants as unknown as { name: string } | null)?.name ?? 'Another tenant',
     })),
     openNotices: (notices.data ?? []).map((n) => n.critical_date as string),
-    cpiRules: (cpi.data ?? []).map((r) => ({ applies_until: r.applies_until as string | null })),
-    openCpi: (cpiDue.data ?? []).map((r) => r.critical_date as string),
+    cpiRules: (cpi.data ?? []).map((r) => ({
+      first_adjustment_date: r.first_adjustment_date, cadence_months: r.cadence_months, applies_until: r.applies_until as string | null,
+      entered: easternDate(new Date(r.created_at)),
+    })),
   }
   return { state }
 }
@@ -158,7 +161,7 @@ async function loadExtensionState(db: ReturnType<typeof getDb>, id: string, toda
 /** Identifies exactly what was reviewed: the stored rows, the terms entered and the resulting plan. */
 async function reviewId(state: ExtensionState, input: ExtensionInput, result: { plan: ExtensionPlan; preview: ExtensionPreview }): Promise<string> {
   const sorted = (rows: unknown[]) => rows.map((r) => JSON.stringify(r)).sort()
-  const text = JSON.stringify([state.lease, sorted(state.rent), sorted(state.recurring), sorted(state.concessions), input, sorted(result.plan.insert_rent), sorted(result.plan.insert_recurring), result.plan.base_rent_today, result.plan.cam_today, result.preview.next_month, result.preview.past_months, result.preview.open_month, sorted(result.preview.warnings)])
+  const text = JSON.stringify([state.lease, sorted(state.rent), sorted(state.recurring), sorted(state.concessions), input, sorted(result.plan.insert_rent), sorted(result.plan.insert_recurring), result.plan.base_rent_today, result.plan.cam_today, result.preview.next_month, result.preview.past_months, result.preview.open_month, result.preview.cam_change, sorted(result.preview.warnings)])
   const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(text))
   return [...new Uint8Array(digest)].map((b) => b.toString(16).padStart(2, '0')).join('')
 }
@@ -178,7 +181,7 @@ async function handleExtension(c: Context<{ Bindings: Env }>, save: boolean) {
   const db = getDb(c.env)
   const { review_id: reviewed, ...input } = parsed.data
   if (save && !reviewed) return c.json({ error: 'Review the extension before saving it.' }, 422)
-  const today = new Intl.DateTimeFormat('en-CA', { timeZone: 'America/New_York' }).format(new Date())
+  const today = easternDate(new Date())
   const loaded = await loadExtensionState(db, id, today)
   if ('error' in loaded) return dbError(c, loaded.error, 'Failed to read the lease')
   if ('missing' in loaded) return c.json({ error: 'Lease not found' }, 404)

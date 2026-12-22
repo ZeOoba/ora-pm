@@ -104,18 +104,23 @@ describe('lease extension routes', () => {
     expect(r.status).toBe(409)
     expect(await errorOf(r)).toMatch(/review it again/)
     lease = { ...lease, cam_estimate_monthly: '100.00' }
+    tables.lease_concessions = { data: [{ charge_type: 'rent', period_start: '2025-01-01', period_end: '2025-01-31', kind: 'full_waiver', value: null, reason: 'Free', clause_ref: null, superseded_at: null }], error: null }
+    tables.lease_rent_schedule = { data: [], error: null }
+    expect((await post('extension', { ...body, review_id: data.review_id })).status).toBe(409)
+    tables = {}
     const other = { ...body, rent_steps: [{ effective_start: '2031-01-01', base_rent_monthly: 1200 }] }
     expect((await post('extension', { ...other, review_id: data.review_id })).status).toBe(409)
     expect(mockRpc).not.toHaveBeenCalled()
   })
   it('ignores this lease, closed leases and replaced CPI rules, and reports CPI increases never entered', async () => {
     tables.leases = { data: [{ id: ID, status: 'active', start_date: '2022-01-01', end_date: '2030-12-31' }, { id: 'old', status: 'terminated', start_date: '2020-01-01', end_date: '2040-01-01' }], error: null }
-    tables.lease_escalation_rules = { data: [{ kind: 'cpi', applies_until: '2030-12-31', superseded_at: '2025-01-01' }, { kind: 'fixed_pct', applies_until: '2030-12-31', superseded_at: null }], error: null }
-    tables.critical_dates = { data: [{ date_type: 'cpi_adjustment', critical_date: '2030-07-01' }, { date_type: 'rent_step', critical_date: '2030-08-01' }], error: null }
+    const rule = { kind: 'cpi', first_adjustment_date: '2030-07-01', cadence_months: 12, applies_until: '2030-12-31', superseded_at: null, created_at: '2022-01-01T12:00:00Z' }
+    tables.lease_escalation_rules = { data: [rule, { ...rule, first_adjustment_date: '2030-08-01', superseded_at: '2025-01-01' }, { ...rule, first_adjustment_date: '2030-09-01', kind: 'fixed_pct' }], error: null }
     const r = await post('extension/preview', body)
     expect(r.status).toBe(200)
     const { data } = (await r.json()) as { data: { warnings: string[] } }
-    expect(data.warnings).toHaveLength(1)
-    expect(data.warnings[0]).toMatch(/CPI increase was due Jul 1, 2030/)
+    expect(data.warnings).toHaveLength(2)
+    expect(data.warnings[0]).toMatch(/reminder for Jul 1, 2030,/)
+    expect(data.warnings[1]).toMatch(/stops Dec 31, 2030/)
   })
 })

@@ -5,8 +5,9 @@ import { computeScheduledLines } from '../../server/lib/rent-schedule'
 const TODAY = '2026-12-22'
 const flat = (over: Partial<ExtensionState['lease']> = {}): ExtensionState => ({
   lease: { id: 'L', status: 'active', start_date: '2022-01-01', end_date: '2026-12-31', base_rent_monthly: 1000, cam_estimate_monthly: 100, ...over },
-  rent: [], recurring: [], concessions: [], others: [], openNotices: [], cpiRules: [], openCpi: [],
+  rent: [], recurring: [], concessions: [], others: [], openNotices: [], cpiRules: [],
 })
+const cpi = (over: Partial<ExtensionState['cpiRules'][number]> = {}) => ({ first_adjustment_date: '2025-07-01', cadence_months: 12, applies_until: null, entered: '2022-01-01', ...over })
 const input = (over: Partial<ExtensionInput> = {}): ExtensionInput => ({
   expected_end_date: '2026-12-31', new_end_date: '2028-12-31',
   rent_steps: [{ effective_start: '2027-01-01', base_rent_monthly: 1100 }, { effective_start: '2028-01-01', base_rent_monthly: 1200 }], ...over,
@@ -138,7 +139,7 @@ describe('planLeaseExtension: a lease with a schedule', () => {
   it('warns about a concession, a CPI rule and notice dates from the old term', () => {
     const s = sched()
     s.concessions = [{ charge_type: 'rent', period_start: '2026-12-01', period_end: '2027-01-31', kind: 'full_waiver', value: null, reason: 'Free month', superseded_at: null }]
-    s.cpiRules = [{ applies_until: '2026-12-31' }]
+    s.cpiRules = [cpi({ applies_until: '2026-12-31' })]
     s.openNotices = ['2027-03-01']
     const w = ok(s, input()).preview.warnings.join('\n')
     expect(w).toMatch(/Free month/)
@@ -160,14 +161,54 @@ describe('planLeaseExtension: review findings', () => {
     expect(at('2027-01-04')).toEqual([null, [jan]])
     expect(at('2027-02-02')).toEqual([{ period: '2027-02', total: 1200 }, [jan]])
   })
-  it('warns about a CPI increase nobody entered, unless a rent starts that day', () => {
-    const s = { ...flat(), openCpi: ['2026-07-01'] }
-    expect(ok(s, input()).preview.warnings.join(' ')).toMatch(/CPI increase was due Jul 1, 2026/)
-    const i = input({ rent_steps: [{ effective_start: '2026-07-01', base_rent_monthly: 1050 }, { effective_start: '2027-01-01', base_rent_monthly: 1100 }] })
-    expect(ok(s, i).preview.warnings.join(' ')).not.toMatch(/was due/)
+  it('names every CPI reminder the new rents switch off, however far ahead, unless a rent starts that day', () => {
+    const off = (st: ExtensionState, i: ExtensionInput) => ok(st, i).preview.warnings.find((w) => w.includes('switches off')) ?? ''
+    // Never entered and already due; the 2027 and 2028 dates fall in the new term.
+    expect(off({ ...flat(), cpiRules: [cpi({ applies_until: '2026-12-31' })] }, input())).toMatch(/reminder for Jul 1, 2026,/)
+    // More than 90 days ahead, inside the current term.
+    const s: ExtensionState = { ...flat({ end_date: '2027-12-31' }), cpiRules: [cpi({ first_adjustment_date: '2027-06-01', applies_until: '2027-12-31' })] }
+    const i = input({ expected_end_date: '2027-12-31', new_end_date: '2029-12-31', rent_steps: [{ effective_start: '2028-01-01', base_rent_monthly: 1100 }] })
+    expect(off(s, i)).toMatch(/Jun 1, 2027/)
+    expect(off(s, { ...i, rent_steps: [{ effective_start: '2027-06-01', base_rent_monthly: 1050 }, ...i.rent_steps] })).toBe('')
+    // Entered before the rule existed, or whose turn has passed: the view never lists it.
+    expect(off({ ...s, cpiRules: [cpi({ first_adjustment_date: '2027-06-01', applies_until: '2027-12-31', entered: '2027-06-02' })] }, i)).toBe('')
+    // Already covered by a rent row: nothing is lost.
+    expect(off({ ...s, rent: [
+      { id: 'a', effective_start: '2022-01-01', effective_end: '2027-05-31', base_rent_monthly: 1000, superseded_at: null },
+      { id: 'b', effective_start: '2027-06-01', effective_end: '2027-12-31', base_rent_monthly: 1050, superseded_at: null }] }, i)).toBe('')
+  })
+  it('starts new CAM on its own date when one is given, and says when', () => {
+    const s = flat({ end_date: '2027-06-30' })
+    const i = input({ expected_end_date: '2027-06-30', rent_steps: [{ effective_start: '2027-03-01', base_rent_monthly: 1100 }], cam_estimate_monthly: 200, cam_start: '2027-07-01' })
+    expect(bill(s, i, 2027, 6)).toEqual({ rent: 1100, cam_estimate: 100 })
+    expect(bill(s, i, 2027, 7)).toEqual({ rent: 1100, cam_estimate: 200 })
+    expect(ok(s, i).preview.cam_change).toEqual({ effective_start: '2027-07-01', amount_monthly: 200 })
+    expect(ok(s, { ...i, cam_start: null }).preview.cam_change?.effective_start).toBe('2027-03-01')
+    expect(problem(s, { ...i, cam_start: '2027-02-01' })).toMatch(/CAM must start/)
+    expect(problem(s, { ...i, cam_start: '2027-08-01' })).toMatch(/CAM must start/)
+    expect(problem(s, { ...i, cam_estimate_monthly: null })).toMatch(/CAM amount/)
+  })
+  it('words a mid-month end for the day it is read, and warns against posting by hand on days 1-3', () => {
+    const s = flat({ end_date: '2027-01-15' })
+    const i = input({ expected_end_date: '2027-01-15', rent_steps: [{ effective_start: '2027-01-16', base_rent_monthly: 1100 }] })
+    const w = (today: string) => { const r = planLeaseExtension(s, i, today); if ('problem' in r) throw new Error(r.problem); return r.preview.warnings.join(' ') }
+    expect(w('2027-01-02')).toMatch(/term ends Jan 15, 2027.*before the 4th/)
+    expect(w('2027-01-05')).toMatch(/term ends Jan 15, 2027/)
+    expect(w('2027-01-05')).not.toMatch(/before the 4th/)
+    expect(w('2027-01-20')).toMatch(/term ended Jan 15, 2027/)
+    expect(w('2027-02-02')).not.toMatch(/before the 4th/)
+  })
+  it('cuts a rent row that ends on the day the new rent starts', () => {
+    const s: ExtensionState = { ...flat(), rent: [{ id: 'r', effective_start: '2022-01-01', effective_end: '2026-12-31', base_rent_monthly: 1000, superseded_at: null }] }
+    const i = input({ rent_steps: [{ effective_start: '2026-12-31', base_rent_monthly: 1100 }] })
+    expect(ok(s, i).plan.supersede_rent).toEqual(['r'])
+    expect(ok(s, i).plan.insert_rent[0]).toMatchObject({ copy_of: 'r', effective_end: '2026-12-30' })
+  })
+  it('ignores a lease on the suite that ended before this one began', () => {
+    expect(problem({ ...flat(), others: [{ tenant: 'Old Co', status: 'active', start_date: '2019-01-01', end_date: '2021-12-31' }] }, input())).toBeNull()
   })
   it('does not say an open-ended CPI rule stops', () => {
-    const w = ok({ ...flat(), cpiRules: [{ applies_until: null }] }, input()).preview.warnings.join(' ')
+    const w = ok({ ...flat(), cpiRules: [cpi()] }, input()).preview.warnings.join(' ')
     expect(w).toMatch(/continues/)
     expect(w).not.toMatch(/stops/)
   })

@@ -58,7 +58,7 @@ async function state(): Promise<ExtensionState> {
     lease,
     rent: await rows<Rent>(`SELECT id, effective_start::text, effective_end::text, base_rent_monthly::float8, superseded_at::text FROM lease_rent_schedule WHERE lease_id = '${L}'`),
     recurring: await rows<Rec>(`SELECT id, type, charge_code, description, amount_monthly::float8, effective_start::text, effective_end::text, superseded_at::text FROM lease_recurring_charges WHERE lease_id = '${L}'`),
-    concessions: [], others: [], openNotices: [], cpiRules: [], openCpi: [],
+    concessions: [], others: [], openNotices: [], cpiRules: [],
   }
 }
 const INPUT: ExtensionInput = {
@@ -180,6 +180,32 @@ describe('extend_lease (0042)', () => {
   it('leaves the lease showing the old CAM until a future change starts', async () => {
     await call(await payload({ cam_estimate_monthly: 130 }))
     expect(await rows(`SELECT cam_estimate_monthly::float8 AS cam FROM leases WHERE id = '${L}'`)).toEqual([{ cam: 100 }])
+  })
+  it('refuses to retire a row of another lease', async () => {
+    await db.exec(`INSERT INTO leases (id, tenant_id, unit_id, start_date, end_date, base_rent_monthly, status) VALUES ('${NEXT}', '${T2}', '${UNIT}', '2030-01-01', '2031-12-31', 1, 'pending');
+      INSERT INTO lease_recurring_charges (lease_id, type, description, amount_monthly, effective_start, effective_end, source) VALUES ('${NEXT}', 'cam_estimate', 'CAM Estimate', 5, '2030-01-01', '2031-12-31', 'manual')`)
+    const [other] = await rows<{ id: string }>(`SELECT id FROM lease_recurring_charges WHERE lease_id = '${NEXT}'`)
+    const p = await payload()
+    await expect(call({ ...p, supersede_recurring: [other.id] })).rejects.toThrow(/not an active row of this lease/)
+  })
+  // The planner works out which reminders disappear; the view decides. Compare the two through the real view.
+  it.each([['2025-07-01', 12], ['2026-10-31', 1], ['2027-01-15', 12], ['2026-12-31', 6]])('predicts the CPI reminders the view drops (first %s, every %i months)', async (first, cadence) => {
+    await db.exec(`INSERT INTO lease_escalation_rules (lease_id, kind, first_adjustment_date, cadence_months, applies_until, source, created_at)
+      VALUES ('${L}', 'cpi', '${first}', ${cadence}, NULL, 'manual', '2022-01-01T12:00:00Z')`)
+    await db.exec(SCHEDULE)
+    const [{ d: today }] = await rows<{ d: string }>(`SELECT CURRENT_DATE::text AS d`)
+    const seen = async () => (await rows<{ d: string }>(`SELECT critical_date::text AS d FROM critical_dates WHERE date_type = 'cpi_adjustment' ORDER BY 1`)).map((r) => r.d)
+    const had = await seen()
+    const s = { ...(await state()), cpiRules: [{ first_adjustment_date: first, cadence_months: cadence, applies_until: null, entered: '2022-01-01' }] }
+    const r = planLeaseExtension(s, INPUT, today)
+    if ('problem' in r) throw new Error(r.problem)
+    await call(await payload())
+    const left = await seen()
+    const said = r.preview.warnings.find((w) => w.includes('switches off')) ?? ''
+    const starts = INPUT.rent_steps.map((x) => x.effective_start)
+    for (const d of had.filter((x) => !left.includes(x) && !starts.includes(x))) {
+      expect(said).toContain(new Date(`${d}T00:00:00Z`).toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric', timeZone: 'UTC' }))
+    }
   })
   it('raises when the plan leaves a day without rent', async () => {
     const p = await payload()

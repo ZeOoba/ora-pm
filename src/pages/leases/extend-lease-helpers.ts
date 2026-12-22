@@ -1,11 +1,12 @@
 // Pure helpers for ExtendLease.tsx. The server (server/lib/lease-extension.ts) checks everything that matters.
 export interface ExtensionLease { id: string; start_date: string; end_date: string; base_rent_monthly: number; cam_estimate_monthly: number }
-export interface ExtensionForm { newEnd: string; steps: { start: string; rent: string }[]; cam: string; noticeDate: string; noticeText: string }
+export interface ExtensionForm { newEnd: string; steps: { start: string; rent: string }[]; cam: string; camStart: string; noticeDate: string; noticeText: string }
 export interface ExtensionBody {
   expected_end_date: string
   new_end_date: string
   rent_steps: { effective_start: string; base_rent_monthly: number }[]
   cam_estimate_monthly: number | null
+  cam_start: string | null
   option_notice_date: string | null
   option_notice_description: string | null
 }
@@ -23,7 +24,7 @@ export function monthLabel(period: string): string {
 
 /** The rent is left blank on purpose: a prefilled old rent is easy to save by mistake. */
 export function emptyExtensionForm(lease: ExtensionLease): ExtensionForm {
-  return { newEnd: '', steps: [{ start: dayAfter(lease.end_date), rent: '' }], cam: '', noticeDate: '', noticeText: '' }
+  return { newEnd: '', steps: [{ start: dayAfter(lease.end_date), rent: '' }], cam: '', camStart: '', noticeDate: '', noticeText: '' }
 }
 
 export function buildExtensionBody(lease: ExtensionLease, f: ExtensionForm): { body: ExtensionBody } | { error: string } {
@@ -38,7 +39,7 @@ export function buildExtensionBody(lease: ExtensionLease, f: ExtensionForm): { b
   if (cam !== null && !Number.isFinite(cam)) return { error: 'CAM must be an amount.' }
   return {
     body: {
-      expected_end_date: lease.end_date, new_end_date: f.newEnd, rent_steps: steps, cam_estimate_monthly: cam,
+      expected_end_date: lease.end_date, new_end_date: f.newEnd, rent_steps: steps, cam_estimate_monthly: cam, cam_start: cam !== null && f.camStart ? f.camStart : null,
       option_notice_date: f.noticeDate || null, option_notice_description: f.noticeDate ? f.noticeText.trim() || null : null,
     },
   }

@@ -340,6 +340,7 @@ export const LeaseExtensionSchema = z.object({
     base_rent_monthly: monthlyLeaseAmount(positiveAmount),
   }).strict()).min(1, 'Enter the rent for the extension').max(60),
   cam_estimate_monthly: monthlyLeaseAmount(nonNegativeAmount).nullish(),
+  cam_start: isoDate.nullish(),
   option_notice_date: isoDate.nullish(),
   option_notice_description: z.string().max(300).nullish(),
   /** The review_id the preview returned; required to save. */
