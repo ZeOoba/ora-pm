@@ -4,6 +4,7 @@
 // server figures.
 import type { RentRollRow } from '../../types'
 import { daysBetween, over30, pastDue, type ArAgingLeaseRow } from '../today/today-queue'
+import { isOpenEnd } from '../../../server/lib/open-end'
 
 const YEAR_DAYS = 365.25
 
@@ -17,7 +18,7 @@ function annualBase(r: RentRollRow): number {
 
 /**
  * ABR-weighted average remaining lease term, in years, over active leases with an end date.
- * Holdovers (end date passed) count as 0 remaining. null when no lease carries ABR.
+ * Holdovers (end date passed) and month-to-month leases count as 0 remaining. null when no lease carries ABR.
  */
 export function walt(rows: RentRollRow[], today: string): number | null {
   let w = 0
@@ -25,7 +26,7 @@ export function walt(rows: RentRollRow[], today: string): number | null {
   for (const r of rows) {
     const abr = annualBase(r)
     if (abr <= 0 || !r.end_date) continue
-    w += abr * Math.max(0, daysBetween(today, r.end_date)) / YEAR_DAYS
+    w += isOpenEnd(r.end_date) ? 0 : abr * Math.max(0, daysBetween(today, r.end_date)) / YEAR_DAYS
     total += abr
   }
   return total > 0 ? w / total : null
@@ -75,7 +76,7 @@ export function summarizeProperties(rr: RentRollRow[], ar: ArAgingLeaseRow[], to
       if (r.unit_status !== 'unavailable') totalSf += r.sf ?? 0
       if (isLeased(r)) leasedSf += r.sf ?? 0
       abr += annualBase(r)
-      if (r.lease_status === 'active' && r.end_date && r.end_date >= today && (!next || r.end_date < (next.end_date as string))) next = r
+      if (r.lease_status === 'active' && r.end_date && !isOpenEnd(r.end_date) && r.end_date >= today && (!next || r.end_date < (next.end_date as string))) next = r
     }
     const a = arByProp.get(pid)
     return {
@@ -105,7 +106,7 @@ export interface QuarterBucket {
 
 /**
  * Annual base rent of active leases expiring in each of the next `n` calendar quarters, starting
- * with the quarter containing today. Leases already past their end date (holdovers) land in the
+ * with the quarter containing today. Leases already past their end date (holdovers) or month to month land in the
  * first quarter: that rent is at risk now.
  */
 export function rentAtRiskByQuarter(rr: RentRollRow[], today: string, n = 12): QuarterBucket[] {
@@ -119,7 +120,7 @@ export function rentAtRiskByQuarter(rr: RentRollRow[], today: string, n = 12): Q
   for (const r of rr) {
     const abr = annualBase(r)
     if (abr <= 0 || !r.end_date) continue
-    const idx = Math.max(0, (+r.end_date.slice(0, 4) - y0) * 4 + Math.floor((+r.end_date.slice(5, 7) - 1) / 3) - q0)
+    const idx = isOpenEnd(r.end_date) ? 0 : Math.max(0, (+r.end_date.slice(0, 4) - y0) * 4 + Math.floor((+r.end_date.slice(5, 7) - 1) / 3) - q0)
     if (idx >= n) continue
     buckets[idx].abr += abr
     buckets[idx].leases += 1
@@ -154,7 +155,7 @@ export function stackingPlan(rr: RentRollRow[], ar: ArAgingLeaseRow[], today: st
       if (!r.lease_id || r.unit_status === 'vacant') return { ...base, state: 'vacant' as const, tenant: 'Vacant', detail: '' }
       const owed = late.get(r.lease_id) ?? 0
       const days = r.end_date ? daysBetween(today, r.end_date) : null
-      const thru = r.end_date ? `thru ${monthYear(r.end_date)}` : 'no end date'
+      const thru = isOpenEnd(r.end_date) ? 'month to month' : r.end_date ? `thru ${monthYear(r.end_date)}` : 'no end date'
       if (owed > 0) {
         return { ...base, state: 'delinquent' as const, tenant: r.tenant_name ?? '—',
           detail: `${new Intl.NumberFormat('en-US', { style: 'currency', currency: 'USD', maximumFractionDigits: 0 }).format(owed)} past due · ${thru}` }

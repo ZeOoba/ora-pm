@@ -10,6 +10,7 @@ import { Card } from '../../components/ui/Card'
 import { LeaseForm } from './LeaseForm'
 import { AbstractReview, type AbstractResponse, type OccupantLease } from './AbstractReview'
 import type { Tenant, Unit, Property, Lease } from '../../types'
+import { isOpenEnd } from '../../../server/lib/open-end'
 
 type Stage = 'pick' | 'extracting' | 'review' | 'abstract'
 type Mode = 'abstract' | 'quick'
@@ -138,7 +139,7 @@ export function LeaseIntake() {
         </div>
         {unitId && occupants.length > 0 && (
           <p className="text-xs text-status-neutral mb-4">
-            Current: {occupants.map(o => `${o.tenant_name} (${o.status}, to ${o.end_date})`).join('; ')}. You can replace them on the review screen.
+            Current: {occupants.map(o => `${o.tenant_name} (${o.status}, ${isOpenEnd(o.end_date) ? 'month to month' : `to ${o.end_date}`})`).join('; ')}. You can replace them on the review screen.
           </p>
         )}
         <FileDropZone onFile={handleFile} />

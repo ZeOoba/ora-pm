@@ -1,6 +1,7 @@
 import { formatDate } from '../../lib/format'
 import { termGeometry } from './lease-term'
 import type { LeaseOption } from '../../types'
+import { isOpenEnd } from '../../../server/lib/open-end'
 
 /** Lease term bar (prototype screen 2c): elapsed term, today, and each option's notice deadline. */
 export function LeaseTermTimeline({ start, end, options, today = new Date().toISOString().slice(0, 10) }: {
@@ -9,6 +10,7 @@ export function LeaseTermTimeline({ start, end, options, today = new Date().toIS
   options: LeaseOption[] | null
   today?: string
 }) {
+  if (isOpenEnd(end)) return <p className="text-xs text-muted-foreground">Month to month since {formatDate(start)}. It bills until someone enters an end date.</p>
   const g = termGeometry(start, end, today, options)
   const ended = today > end
   return (

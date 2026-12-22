@@ -16,6 +16,8 @@ import { TextInput, DateInput, Select } from '../../components/form/inputs'
 import { formatCurrency, formatDate, formatSF, formatPSF } from '../../lib/format'
 import { CamTermsEditor } from './CamTermsEditor'
 import { ExtendLease } from './ExtendLease'
+import { EndMonthToMonth } from './EndMonthToMonth'
+import { isOpenEnd } from '../../../server/lib/open-end'
 import { LeaseTermTimeline } from './LeaseTermTimeline'
 import type { Lease, Tenant, Unit, Property, LeaseAmendment, BrokerCommission, LeaseDocument, TenantNotice } from '../../types'
 
@@ -258,7 +260,7 @@ export function LeaseDetail() {
           status={<StatusBadge status={data.status} />}
           actions={
             <div className="flex gap-2">
-              {data.status === 'active' && <ExtendLease lease={data} />}
+              {data.status === 'active' && (isOpenEnd(data.end_date) ? <EndMonthToMonth leaseId={data.id} /> : <ExtendLease lease={data} />)}
               <Button asChild variant="ghost" className="border border-border">
                 <Link to="/leases">← Back to leases</Link>
               </Button>

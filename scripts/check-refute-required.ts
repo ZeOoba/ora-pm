@@ -57,6 +57,8 @@ export const FINANCIAL_SOURCE_PATHS: ReadonlySet<string> = new Set([
   'server/routes/charges.ts',
   // Monthly charge builder: rent / cam_estimate amounts, proration, due dates, idempotency keys.
   'server/lib/billing.ts',
+  // The far date that keeps a month-to-month lease in term.
+  'server/lib/open-end.ts',
   // Rent-schedule engine (lease abstraction Phase 2): per-day rent steps, concessions/waivers,
   // recurring lines and the CAM source rule that billing.ts posts from; escalation expansion.
   'server/lib/rent-schedule.ts',
