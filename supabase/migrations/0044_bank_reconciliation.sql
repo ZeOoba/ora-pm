@@ -14,7 +14,7 @@
 --       Undeposited Funds, or posting a fee, interest, loan payment or owner transfer. Entry, document
 --       and match commit together or not at all; gl_verify_doc_bank_item recomputes every line.
 --       A payment is deposited once: the amounts taken from a ledger line never exceed that line.
---   K5. Control accounts kept by another module (receivables, prepaid rent, deposits held, payables)
+--   K5. Control accounts kept by another module (receivables, prepaid rent, security deposits, payables)
 --       cannot be posted from a bank line; record the payment or bill, then match it.
 --   K6. A reconciliation freezes only when opening balance + lines = closing balance, every line
 --       through its date is matched, and book balance - outstanding items = closing balance. Frozen, it
@@ -22,6 +22,8 @@
 --       unlocked. Every freeze and reopen is logged.
 --   K7. Every writer holds the bank_accounts row FOR UPDATE at READ COMMITTED, so an import, a match and
 --       a freeze on one account happen one at a time.
+--   K8. Every writer first takes the company's gl_entities row FOR SHARE, and every table close_check_bank
+--       reads carries a foreign key to it, so nothing here changes while a month-end close is being signed.
 --
 -- ORDERING: requires 0023, 0025, 0027-0029, 0032, 0042. Independent of 0043. Re-runnable.
 
@@ -48,6 +50,7 @@ CREATE INDEX IF NOT EXISTS bank_accounts_entity_idx ON bank_accounts (entity_id)
 -- Checks and deposits still outstanding at opening_date: they are inside the opening book balance.
 CREATE TABLE IF NOT EXISTS bank_opening_items (
   id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  entity_id UUID NOT NULL REFERENCES gl_entities(id),  -- set by trigger from the bank account (K8)
   bank_account_id UUID NOT NULL REFERENCES bank_accounts(id),
   item_date DATE NOT NULL,
   description TEXT NOT NULL CONSTRAINT bank_opening_items_text CHECK (btrim(description) <> '' AND description !~ '[0-9]{8,}'),
@@ -75,6 +78,7 @@ CREATE INDEX IF NOT EXISTS bank_imports_account_idx ON bank_imports (bank_accoun
 
 CREATE TABLE IF NOT EXISTS bank_transactions (
   id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  entity_id UUID NOT NULL REFERENCES gl_entities(id),  -- set by trigger from the bank account (K8)
   bank_account_id UUID NOT NULL REFERENCES bank_accounts(id),
   import_id UUID NOT NULL REFERENCES bank_imports(id),
   posted_date DATE NOT NULL,
@@ -138,6 +142,7 @@ CREATE INDEX IF NOT EXISTS bank_item_sources_line_idx ON bank_item_sources (jour
 
 CREATE TABLE IF NOT EXISTS bank_matches (
   id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  entity_id UUID NOT NULL REFERENCES gl_entities(id),  -- set by trigger from the bank account (K8)
   bank_account_id UUID NOT NULL REFERENCES bank_accounts(id),
   -- ledger: existing ledger lines. deposit / posting: made from the bank line (item_id).
   -- offset: ledger lines that cancel each other and will never reach the bank.
@@ -161,6 +166,7 @@ CREATE INDEX IF NOT EXISTS bank_matches_account_idx ON bank_matches (bank_accoun
 
 CREATE TABLE IF NOT EXISTS bank_match_lines (
   id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  entity_id UUID NOT NULL REFERENCES gl_entities(id),  -- set by trigger from the bank account (K8)
   match_id UUID NOT NULL REFERENCES bank_matches(id),
   bank_transaction_id UUID REFERENCES bank_transactions(id),
   journal_line_id UUID,  -- gl_journal_lines.id (checked by trigger; journal lines are never deleted)
@@ -190,6 +196,7 @@ CREATE INDEX IF NOT EXISTS bank_rules_account_idx ON bank_rules (bank_account_id
 
 CREATE TABLE IF NOT EXISTS bank_reconciliations (
   id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  entity_id UUID NOT NULL REFERENCES gl_entities(id),  -- set by trigger from the bank account (K8)
   bank_account_id UUID NOT NULL REFERENCES bank_accounts(id),
   statement_date DATE NOT NULL,
   closing_balance_cents BIGINT NOT NULL,
@@ -228,6 +235,8 @@ BEGIN
   IF pg_catalog.current_setting('transaction_isolation') <> 'read committed' THEN
     RAISE EXCEPTION 'gl: change bank records only at READ COMMITTED isolation' USING ERRCODE = 'restrict_violation';
   END IF;
+  -- K8, before the account row, in the order every other writer takes them.
+  PERFORM 1 FROM gl_entities WHERE id = (SELECT entity_id FROM bank_accounts WHERE id = p_bank_account_id) FOR SHARE;
   SELECT * INTO v FROM bank_accounts WHERE id = p_bank_account_id FOR UPDATE;
   IF NOT FOUND THEN
     RAISE EXCEPTION 'gl: bank account not found' USING ERRCODE = 'no_data_found';
@@ -251,6 +260,7 @@ DECLARE
   v_type TEXT;
   v_start DATE;
 BEGIN
+  PERFORM 1 FROM gl_entities WHERE id = CASE WHEN TG_OP = 'DELETE' THEN OLD.entity_id ELSE NEW.entity_id END FOR SHARE;
   IF TG_OP = 'DELETE' THEN
     IF EXISTS (SELECT 1 FROM bank_imports WHERE bank_account_id = OLD.id) OR EXISTS (SELECT 1 FROM bank_reconciliations WHERE bank_account_id = OLD.id) THEN
       RAISE EXCEPTION 'gl: this bank account has statements; make it inactive instead' USING ERRCODE = 'restrict_violation';
@@ -327,6 +337,7 @@ BEGIN
   IF NEW.item_date > v_acct.opening_date THEN
     RAISE EXCEPTION 'gl: an item outstanding at the start is dated on or before %', v_acct.opening_date USING ERRCODE = 'check_violation';
   END IF;
+  NEW.entity_id := v_acct.entity_id;
   RETURN NEW;
 END;
 $$;
@@ -358,12 +369,13 @@ BEGIN
     IF NOT EXISTS (SELECT 1 FROM bank_imports WHERE id = NEW.import_id AND bank_account_id = NEW.bank_account_id) THEN
       RAISE EXCEPTION 'gl: that import belongs to another bank account' USING ERRCODE = 'check_violation';
     END IF;
+    NEW.entity_id := v_acct.entity_id;
     RETURN NEW;
   END IF;
   IF OLD.removed_at IS NOT NULL OR NEW.removed_at IS NULL
-     OR (NEW.id, NEW.bank_account_id, NEW.import_id, NEW.posted_date, NEW.amount_cents, NEW.description, NEW.check_number, NEW.bank_ref, NEW.occurrence, NEW.created_at)
+     OR (NEW.id, NEW.entity_id, NEW.bank_account_id, NEW.import_id, NEW.posted_date, NEW.amount_cents, NEW.description, NEW.check_number, NEW.bank_ref, NEW.occurrence, NEW.created_at)
         IS DISTINCT FROM
-        (OLD.id, OLD.bank_account_id, OLD.import_id, OLD.posted_date, OLD.amount_cents, OLD.description, OLD.check_number, OLD.bank_ref, OLD.occurrence, OLD.created_at) THEN
+        (OLD.id, OLD.entity_id, OLD.bank_account_id, OLD.import_id, OLD.posted_date, OLD.amount_cents, OLD.description, OLD.check_number, OLD.bank_ref, OLD.occurrence, OLD.created_at) THEN
     RAISE EXCEPTION 'gl: a statement line cannot be edited' USING ERRCODE = 'restrict_violation';
   END IF;
   IF EXISTS (SELECT 1 FROM bank_match_lines WHERE bank_transaction_id = OLD.id AND live) THEN
@@ -381,6 +393,20 @@ CREATE OR REPLACE FUNCTION bank_undeposited_account(p_entity_id UUID) RETURNS UU
 LANGUAGE sql STABLE
 SET search_path = public, pg_temp
 AS $$ SELECT account_id FROM gl_ar_accounts WHERE entity_id = p_entity_id AND role = 'undeposited_funds' $$;
+
+-- A security deposit applied to rent (0045) passes through Undeposited Funds without touching a bank: a
+-- payments row keyed 'deposit-apply:<deposit event>' puts it in, and the deposit's own entry takes it out.
+-- Neither side is ever part of a bank deposit.
+CREATE OR REPLACE FUNCTION bank_never_deposited(p_entry_id UUID) RETURNS BOOLEAN
+LANGUAGE sql STABLE
+SET search_path = public, pg_temp
+AS $$
+  SELECT EXISTS (SELECT 1 FROM gl_ar_postings x JOIN payments p ON p.id = x.source_id WHERE x.entry_id = p_entry_id AND x.kind LIKE 'payment%' AND p.idempotency_key LIKE 'deposit-apply:%')
+      OR EXISTS (SELECT 1 FROM gl_ar_cash_entries c JOIN gl_ar_cash_events v ON v.id = c.event_id JOIN payments p ON p.id = v.source_id
+                  WHERE c.entry_id = p_entry_id AND v.kind LIKE 'payment%' AND p.idempotency_key LIKE 'deposit-apply:%')
+      OR EXISTS (SELECT 1 FROM gl_document_postings d JOIN payments p ON p.idempotency_key = 'deposit-apply:' || d.doc_id::text
+                  WHERE d.entry_id = p_entry_id AND d.doc_type = 'deposit_event')
+$$;
 
 CREATE OR REPLACE FUNCTION bank_guard_item() RETURNS trigger
 LANGUAGE plpgsql
@@ -461,8 +487,10 @@ BEGIN
     UNION ALL
     SELECT role FROM gl_account_roles WHERE entity_id = v_item.entity_id AND account_id = NEW.account_id AND role IN ('accounts_payable', 'deposits_held')) x LIMIT 1;
   IF v_role IS NOT NULL THEN
-    RAISE EXCEPTION 'gl: % is kept by its own page; record the payment, bill or deposit there, then match this line to it',
-      (SELECT qb_name FROM gl_accounts WHERE id = NEW.account_id) USING ERRCODE = 'check_violation';
+    RAISE EXCEPTION 'gl: % is kept by its own page. Record this under %, then match the bank line to it',
+      (SELECT qb_name FROM gl_accounts WHERE id = NEW.account_id),
+      CASE WHEN v_role IN ('security_deposit', 'deposits_held') THEN 'Books, Security deposits' WHEN v_role = 'accounts_payable' THEN 'Bills' ELSE 'Payments' END
+      USING ERRCODE = 'check_violation';
   END IF;
   RETURN NEW;
 END;
@@ -548,7 +576,7 @@ BEGIN
   FOR r IN
     SELECT s.journal_line_id, l.account_id, l.entity_id, e.source, l.debit_cents - l.credit_cents AS net,
            (SELECT coalesce(sum(o.amount_cents), 0) FROM bank_item_sources o WHERE o.journal_line_id = s.journal_line_id AND o.live) AS used,
-           s.amount_cents, EXISTS (SELECT 1 FROM gl_document_postings p WHERE p.entry_id = l.entry_id AND p.doc_type = 'bank_item') AS own
+           s.amount_cents, EXISTS (SELECT 1 FROM gl_document_postings p WHERE p.entry_id = l.entry_id AND p.doc_type = 'bank_item') OR bank_never_deposited(l.entry_id) AS own
       FROM bank_item_sources s JOIN gl_journal_lines l ON l.id = s.journal_line_id JOIN gl_journal_entries e ON e.id = l.entry_id
      WHERE s.item_id = p_item_id AND s.live
   LOOP
@@ -570,23 +598,26 @@ CREATE OR REPLACE FUNCTION bank_guard_match() RETURNS trigger
 LANGUAGE plpgsql
 SET search_path = public, pg_temp
 AS $$
+DECLARE
+  v_acct bank_accounts%ROWTYPE;
 BEGIN
   IF TG_OP = 'DELETE' THEN
     RAISE EXCEPTION 'gl: matches are kept; undo the match instead' USING ERRCODE = 'restrict_violation';
   END IF;
-  PERFORM bank_lock_account(NEW.bank_account_id);
+  v_acct := bank_lock_account(NEW.bank_account_id);
   IF TG_OP = 'INSERT' THEN
     IF NEW.undone_at IS NOT NULL THEN
       RAISE EXCEPTION 'gl: a new match cannot already be undone' USING ERRCODE = 'check_violation';
     END IF;
+    NEW.entity_id := v_acct.entity_id;
     NEW.matched_at := now();
     NEW.created_txid := pg_current_xact_id()::text::bigint;
     RETURN NEW;
   END IF;
   IF OLD.undone_at IS NOT NULL OR NEW.undone_at IS NULL
-     OR (NEW.id, NEW.bank_account_id, NEW.kind, NEW.item_id, NEW.automatic, NEW.confidence, NEW.reason, NEW.matched_by, NEW.matched_at, NEW.created_txid)
+     OR (NEW.id, NEW.entity_id, NEW.bank_account_id, NEW.kind, NEW.item_id, NEW.automatic, NEW.confidence, NEW.reason, NEW.matched_by, NEW.matched_at, NEW.created_txid)
         IS DISTINCT FROM
-        (OLD.id, OLD.bank_account_id, OLD.kind, OLD.item_id, OLD.automatic, OLD.confidence, OLD.reason, OLD.matched_by, OLD.matched_at, OLD.created_txid) THEN
+        (OLD.id, OLD.entity_id, OLD.bank_account_id, OLD.kind, OLD.item_id, OLD.automatic, OLD.confidence, OLD.reason, OLD.matched_by, OLD.matched_at, OLD.created_txid) THEN
     RAISE EXCEPTION 'gl: a match cannot be edited; undo it and match again' USING ERRCODE = 'restrict_violation';
   END IF;
   NEW.undone_at := now();
@@ -605,8 +636,8 @@ DECLARE
   v_date DATE;
 BEGIN
   IF TG_OP = 'DELETE' OR (TG_OP = 'UPDATE' AND (NOT OLD.live OR NEW.live
-      OR (NEW.id, NEW.match_id, NEW.bank_transaction_id, NEW.journal_line_id, NEW.opening_item_id)
-         IS DISTINCT FROM (OLD.id, OLD.match_id, OLD.bank_transaction_id, OLD.journal_line_id, OLD.opening_item_id))) THEN
+      OR (NEW.id, NEW.entity_id, NEW.match_id, NEW.bank_transaction_id, NEW.journal_line_id, NEW.opening_item_id)
+         IS DISTINCT FROM (OLD.id, OLD.entity_id, OLD.match_id, OLD.bank_transaction_id, OLD.journal_line_id, OLD.opening_item_id))) THEN
     RAISE EXCEPTION 'gl: a match cannot be edited; undo it and match again' USING ERRCODE = 'restrict_violation';
   END IF;
   SELECT * INTO v_match FROM bank_matches WHERE id = NEW.match_id;
@@ -614,6 +645,7 @@ BEGIN
   IF TG_OP = 'INSERT' AND (NOT NEW.live OR v_match.created_txid IS DISTINCT FROM pg_current_xact_id()::text::bigint) THEN
     RAISE EXCEPTION 'gl: a match cannot be edited; undo it and match again' USING ERRCODE = 'restrict_violation';
   END IF;
+  NEW.entity_id := v_match.entity_id;
   IF NEW.journal_line_id IS NOT NULL AND NOT EXISTS (SELECT 1 FROM gl_journal_lines WHERE id = NEW.journal_line_id) THEN
     RAISE EXCEPTION 'gl: ledger line not found' USING ERRCODE = 'no_data_found';
   END IF;
@@ -920,10 +952,11 @@ BEGIN
     IF NEW.statement_date <= bank_frozen_through(v_acct.id) THEN
       RAISE EXCEPTION 'gl: this account is already reconciled through %', bank_frozen_through(v_acct.id) USING ERRCODE = 'check_violation';
     END IF;
+    NEW.entity_id := v_acct.entity_id;
     NEW.saved_at := now();
     RETURN NEW;
   END IF;
-  IF NEW.id <> OLD.id OR NEW.bank_account_id <> OLD.bank_account_id OR NEW.statement_date <> OLD.statement_date THEN
+  IF NEW.id <> OLD.id OR NEW.entity_id <> OLD.entity_id OR NEW.bank_account_id <> OLD.bank_account_id OR NEW.statement_date <> OLD.statement_date THEN
     RAISE EXCEPTION 'gl: a reconciliation''s account and date cannot change' USING ERRCODE = 'restrict_violation';
   END IF;
 
@@ -1254,7 +1287,7 @@ AS $$
     SELECT l.id, l.entry_id, l.line_no, e.entry_date, e.reverses_entry_id, e.source, e.memo,
            l.debit_cents - l.credit_cents - coalesce((SELECT sum(s.amount_cents) FROM bank_item_sources s WHERE s.journal_line_id = l.id AND s.live), 0)::bigint AS net
       FROM a JOIN gl_journal_lines l ON l.entity_id = a.entity_id AND l.account_id = a.uf JOIN gl_journal_entries e ON e.id = l.entry_id
-     WHERE NOT EXISTS (SELECT 1 FROM gl_document_postings p WHERE p.entry_id = l.entry_id AND p.doc_type = 'bank_item')
+     WHERE NOT EXISTS (SELECT 1 FROM gl_document_postings p WHERE p.entry_id = l.entry_id AND p.doc_type = 'bank_item') AND NOT bank_never_deposited(l.entry_id)
   ), ufo AS (
     SELECT * FROM uf WHERE net <> 0
   )
@@ -1278,6 +1311,23 @@ AS $$
    WHERE NOT EXISTS (SELECT 1 FROM ufo r WHERE r.line_no = u.line_no AND (r.reverses_entry_id = u.entry_id OR r.entry_id = u.reverses_entry_id))
 $$;
 
+-- Statement lines with what each is matched to. NULL dates mean no limit.
+CREATE OR REPLACE FUNCTION bank_lines(p_bank_account_id UUID, p_from DATE, p_to DATE)
+RETURNS TABLE (id UUID, import_id UUID, posted_date DATE, amount_cents BIGINT, description TEXT, check_number TEXT, bank_ref TEXT,
+               match_id UUID, match_kind TEXT, match_reason TEXT, automatic BOOLEAN, matched_by TEXT, matched_to TEXT)
+LANGUAGE sql STABLE
+SET search_path = public, pg_temp
+AS $$
+  SELECT t.id, t.import_id, t.posted_date, t.amount_cents, t.description, t.check_number, t.bank_ref, m.id, m.kind, m.reason, m.automatic, m.matched_by,
+         (SELECT string_agg(DISTINCT coalesce(e.memo, o.description), '; ') FROM bank_match_lines y
+            LEFT JOIN gl_journal_lines l ON l.id = y.journal_line_id LEFT JOIN gl_journal_entries e ON e.id = l.entry_id
+            LEFT JOIN bank_opening_items o ON o.id = y.opening_item_id
+           WHERE y.match_id = m.id AND y.bank_transaction_id IS NULL)
+    FROM bank_transactions t LEFT JOIN bank_match_lines x ON x.bank_transaction_id = t.id AND x.live LEFT JOIN bank_matches m ON m.id = x.match_id
+   WHERE t.bank_account_id = p_bank_account_id AND t.removed_at IS NULL
+     AND (p_from IS NULL OR t.posted_date >= p_from) AND (p_to IS NULL OR t.posted_date <= p_to)
+$$;
+
 -- ── Access (0023's pattern) ────────────────────────────────────────────────────────────────────
 DO $$
 DECLARE
@@ -1296,13 +1346,13 @@ BEGIN
   REVOKE UPDATE, DELETE ON bank_imports, bank_item_lines, bank_reconciliation_log FROM service_role;
   REVOKE DELETE ON bank_transactions, bank_items, bank_item_sources, bank_matches, bank_match_lines FROM service_role;
   FOREACH f IN ARRAY ARRAY[
-    'bank_lock_account(uuid)', 'bank_frozen_through(uuid)', 'bank_undeposited_account(uuid)', 'bank_item_expected(uuid)',
+    'bank_lock_account(uuid)', 'bank_frozen_through(uuid)', 'bank_undeposited_account(uuid)', 'bank_item_expected(uuid)', 'bank_never_deposited(uuid)',
     'gl_verify_doc_bank_item(uuid)', 'bank_check_item(uuid)', 'bank_check_match(uuid)',
     'bank_outstanding(uuid, date)', 'bank_statement_summary(uuid, date, bigint)', 'bank_month_end(uuid, date)', 'close_check_bank(uuid, date)',
     'bank_import_statement(uuid, text, text, text, jsonb, bigint, bigint, date, jsonb, text)', 'bank_remove_import(uuid, text, text)',
     'bank_apply_matches(uuid, jsonb, boolean, text)', 'bank_undo_match(uuid, text, text)',
     'bank_save_statement(uuid, date, bigint, text)', 'bank_freeze_reconciliation(uuid, bigint, text)', 'bank_reopen_reconciliation(uuid, text, text)',
-    'bank_open_items(uuid)'] LOOP
+    'bank_open_items(uuid)', 'bank_lines(uuid, date, date)'] LOOP
     EXECUTE 'REVOKE EXECUTE ON FUNCTION ' || f || ' FROM PUBLIC, anon, authenticated';
     EXECUTE 'GRANT EXECUTE ON FUNCTION ' || f || ' TO service_role';
   END LOOP;

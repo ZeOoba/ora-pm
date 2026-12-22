@@ -218,6 +218,29 @@ BEGIN ISOLATION LEVEL REPEATABLE READ;
 SELECT pg_temp.must_fail('K7 a write from an old snapshot', format($q$SELECT bank_lock_account(%L)$q$, pg_temp.bk('ba', 1)), '%READ COMMITTED%');
 ROLLBACK;
 
+-- ── K8: nothing the close check reads can change while a close holds the company row ──
+DO $$
+DECLARE t TEXT; v TEXT;
+BEGIN
+  FOREACH t IN ARRAY ARRAY['bank_accounts', 'bank_opening_items', 'bank_transactions', 'bank_matches', 'bank_match_lines', 'bank_reconciliations'] LOOP
+    IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conrelid = t::regclass AND contype = 'f' AND confrelid = 'gl_entities'::regclass) THEN
+      RAISE EXCEPTION 'wrong: % has no foreign key to gl_entities', t;
+    END IF;
+    EXECUTE format('SELECT string_agg(DISTINCT x.entity_id::text, '','') FROM %I x WHERE x.entity_id IS DISTINCT FROM $1', t) INTO v USING pg_temp.bk('e', 1);
+    IF v IS NOT NULL THEN RAISE EXCEPTION 'wrong: % names another company: %', t, v; END IF;
+  END LOOP;
+  IF (SELECT provolatile FROM pg_proc WHERE oid = 'close_check_bank(uuid, date)'::regprocedure) <> 's' THEN RAISE EXCEPTION 'wrong: close_check_bank is not STABLE'; END IF;
+END $$;
+-- A row locked by this transaction carries its id in xmax.
+CREATE OR REPLACE FUNCTION pg_temp.locks_company(p_label TEXT, p_sql TEXT) RETURNS void LANGUAGE plpgsql AS $$
+BEGIN
+  EXECUTE p_sql;
+  IF (SELECT xmax::text FROM gl_entities WHERE id = pg_temp.bk('e', 1)) <> (pg_current_xact_id()::xid)::text THEN RAISE EXCEPTION 'wrong: % does not hold the company row', p_label; END IF;
+END $$;
+SELECT pg_temp.locks_company('saving a balance', format($q$UPDATE bank_reconciliations SET closing_balance_cents = closing_balance_cents WHERE id = %L$q$, :'rec9'));
+SELECT pg_temp.locks_company('making an account inactive', format($q$UPDATE bank_accounts SET is_active = TRUE WHERE id = %L$q$, pg_temp.bk('ba', 1)));
+SELECT pg_temp.locks_company('removing a line', format($q$SELECT bank_remove_import(%L, 'again', 't')$q$, :'import4'));
+
 -- ── Random activity: the outstanding list always explains book minus bank, on every day ──
 DO $$
 DECLARE
