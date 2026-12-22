@@ -1,4 +1,5 @@
 import { formatCurrency } from '../../lib/format'
+import { decodeIif } from '../books/iif-file'
 
 export type BankAccount = { id: string; entity_id: string; account_id: string; name: string; last4: string; opening_date: string; opening_balance_cents: number; is_active: boolean }
 export type OpenItem = { id: string; source: 'ledger' | 'opening' | 'undeposited'; date: string; amount_cents: number; description: string; party: string | null; method: string | null; check_number: string | null; can_split: boolean }
@@ -69,3 +70,11 @@ export function toRuleLines(rows: SplitRow[], loanAccountId: string | null): Rul
 export const MAX_FILE_BYTES = 5 * 1024 * 1024
 export const fileProblem = (f: { name: string; size: number }) =>
   !/\.(csv|txt|ofx|qfx)$/i.test(f.name) ? 'Choose a CSV, OFX or QFX file from the bank.' : f.size > MAX_FILE_BYTES ? 'That file is larger than 5 MB; export a shorter period.' : null
+
+/** Bank files are UTF-8, Windows text or, from some portals, UTF-16 with or without its byte order mark. */
+export function decodeStatement(bytes: ArrayBuffer): string {
+  const b = new Uint8Array(bytes)
+  const utf16 = b[0] === 0xff && b[1] === 0xfe ? 'utf-16le' : b[0] === 0xfe && b[1] === 0xff ? 'utf-16be'
+    : b.length > 3 && b[0] !== 0 && b[1] === 0 && b[3] === 0 ? 'utf-16le' : b.length > 3 && b[0] === 0 && b[1] !== 0 && b[2] === 0 ? 'utf-16be' : null
+  return utf16 ? new TextDecoder(utf16).decode(bytes) : decodeIif(bytes)
+}

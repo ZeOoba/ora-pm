@@ -65,6 +65,7 @@ export function parseBankAmount(raw: string): number | null {
   const suffix = /^(.*?)\s*(CR|DR)$/i.exec(s)
   if (suffix) {
     s = suffix[1]
+    if (/^[-(]|-$/.test(s)) return null // a minus sign and a CR or DR can contradict each other
     if (suffix[2].toUpperCase() === 'DR') sign = -1
   }
   if (/^\(.*\)$/.test(s)) { sign = -sign; s = s.slice(1, -1).trim() }
@@ -98,9 +99,13 @@ export function parseBankDate(raw: string, format: DateFormat): string | null {
   return format === 'MDY' ? iso(m[3], m[1], m[2]) : iso(m[3], m[2], m[1])
 }
 
-/** Keeps only the last four digits of anything long enough to be an account number. */
+/**
+ * Keeps only the last four digits of anything long enough to be an account or card number, written with
+ * spaces or hyphens or not, and of anything shorter that is labelled as an account.
+ */
 export function maskNumbers(text: string): string {
-  return text.replace(/\d(?:-?\d){11,}|\d{8,}/g, (run) => `x${run.replace(/-/g, '').slice(-4)}`)
+  return text.replace(/\d(?:[ -]?\d){11,}|\d(?:-?\d){8,}|\d{8,}/g, (run) => `x${run.replace(/[ -]/g, '').slice(-4)}`)
+    .replace(/(\b(?:acct|account|a\/c)\b[^0-9a-z]{0,3}(?:(?:number|num|no|ending(?: in)?)\b[^0-9a-z]{0,3})?)\d{1,3}(\d{4})(?!\d)/gi, '$1x$2')
 }
 const cleanText = (s: string) => maskNumbers(s.replace(/\s+/g, ' ').trim()).slice(0, 300).trim() || 'No description'
 
@@ -148,15 +153,32 @@ const NAMES = {
   direction: /^(type|transaction type|trans\.? type|credit\/debit|debit\/credit|dr\/cr|cr\/dr|credit or debit|credit debit indicator|details|indicator)$/,
   balance: /^(balance|running balance|running bal\.?|ledger balance|available balance|account balance)$/,
   check_number: /^(check( or slip)? ?(#|number|no\.?|num)?|cheque number|serial( number)?|check\/serial.*)$/,
-  status: /^(status|posting status)$/,
+  status: /^(status|posting status|transaction status)$/,
+  account: /^(account|account (number|no\.?|#|num)|acct\.?( (number|no\.?|#))?)$/,
   description: /^(description|transaction description|payee|name|memo|details|narrative|extended description|bank description|original description|statement description|text|particulars)$/,
 } as const
 const norm = (s: string) => s.toLowerCase().replace(/[\s_]+/g, ' ').trim()
-const DIRECTION_IN = /^(credit|cr|c|deposit|dep|in|\+)(?![a-z])/i
-const DIRECTION_OUT = /^(debit|dr|d|withdrawal|wd|check|payment|out|fee|-)(?![a-z])/i
+/** Money in (1) or out (-1) from a type word; null when the words say both, neither or a reversal. */
+function directionOf(cell: string): 1 | -1 | null {
+  const s = norm(cell)
+  if (s === '+') return 1
+  if (s === '-') return -1
+  if (/\b(return(ed)?|reversal|reversed|refund|correction|adjust\w*|card|received)\b/.test(s)) return null
+  const isIn = /\b(credit|cr|c|deposit|dep|dslip|in)\b/.test(s)
+  const isOut = /\b(debit|dr|d|withdrawal|wd|payment|out|fee)\b/.test(s) || (/\bcheck\b/.test(s) && !/\b(deposit|dep)\b/.test(s))
+  return isIn === isOut ? null : isIn ? 1 : -1
+}
+/** Which way a description says the money went, when it plainly says. */
+function saysDirection(text: string): 1 | -1 | null {
+  const isIn = /\b(deposit|credit|interest (paid|earned)|payment (from|received))\b/i.test(text)
+  const isOut = /\b(check|debit|fee|withdrawal|purchase|bill ?pay|bill payment|payment to|service charge)\b/i.test(text) && !/\b(refund|reversal)\b/i.test(text)
+  return isIn === isOut ? null : isIn ? 1 : -1
+}
+const NOT_POSTED = /pending|processing|failed|declined|cancell?ed|scheduled|authori[sz]ed/i
 const isDateCell = (s: string) => (['MDY', 'DMY', 'YMD'] as const).some((f) => parseBankDate(s, f) !== null)
 
-type Detected = { mapping: CsvMapping | null; signature: string; questions: string[]; columns: string[] }
+/** account: the column naming the account. cells: how many cells a row may fill. */
+type Detected = { mapping: CsvMapping | null; signature: string; questions: string[]; columns: string[]; account: number | null; cells: number }
 const EMPTY_MAPPING: CsvMapping = {
   skip_rows: 1, date: 0, date_format: 'MDY', description: [], amount: null, positive_is: 'in', debit: null, credit: null,
   direction: null, check_number: null, balance: null, status: null,
@@ -173,10 +195,13 @@ function detectLayout(rows: string[][]): Detected {
   const m: CsvMapping = { ...EMPTY_MAPPING, skip_rows: 0, date: -1 }
   let columns: string[]
   let signature: string
+  let account: number | null = null
+  let cells = width
   if (h >= 0) {
     const head = rows[h].map(norm)
-    columns = rows[h].map((c, i) => c || `Column ${i + 1}`)
-    signature = head.join('|')
+    columns = rows[h].map((c, i) => maskNumbers(c) || `Column ${i + 1}`)
+    signature = maskNumbers(head.join('|'))
+    cells = head.length
     m.skip_rows = h + 1
     const find = (key: keyof typeof NAMES) => head.flatMap((c, i) => (NAMES[key].test(c) ? [i] : []))
     const dates = find('date')
@@ -189,9 +214,10 @@ function detectLayout(rows: string[][]): Detected {
     m.balance = find('balance')[0] ?? null
     m.check_number = find('check_number')[0] ?? null
     m.status = find('status')[0] ?? null
+    account = find('account')[0] ?? null
     const body = rows.slice(h + 1).filter((r) => isDateCell(r[m.date] ?? ''))
     if (m.amount !== null) {
-      m.direction = find('direction').find((i) => body.length > 0 && body.every((r) => DIRECTION_IN.test(r[i] ?? '') || DIRECTION_OUT.test(r[i] ?? ''))) ?? null
+      m.direction = find('direction').find((i) => body.length > 0 && body.filter((r) => directionOf(r[i] ?? '') !== null).length * 2 >= body.length) ?? null
       // A type word is only needed, and only trusted, when the amounts carry no sign of their own.
       if (m.direction !== null && body.some((r) => (parseBankAmount(r[m.amount as number] ?? '') ?? 0) < 0)) m.direction = null
     }
@@ -213,13 +239,14 @@ function detectLayout(rows: string[][]): Detected {
     m.skip_rows = Math.max(0, rows.findIndex((r) => isDateCell(r[m.date] ?? '')))
     columns = idx.map((i) => `Column ${i + 1}`)
     signature = `none|${width}|${m.date}|${m.amount}|${m.description.join('+')}`
+    cells = body[0]?.length ?? width
     questions.push('The file has no column names, so the columns were worked out from their contents.')
   }
-  if (m.date < 0 || (m.amount === null && m.debit === null && m.credit === null)) return { mapping: null, signature, questions, columns }
+  if (m.date < 0 || (m.amount === null && m.debit === null && m.credit === null)) return { mapping: null, signature, questions, columns, account, cells }
 
   // Date order.
-  const cells = rows.slice(m.skip_rows).map((r) => r[m.date] ?? '').filter(isDateCell)
-  const read = (f: DateFormat) => { const d = cells.map((c) => parseBankDate(c, f)); return d.length && d.every((x) => x !== null) ? (d as string[]) : null }
+  const days = rows.slice(m.skip_rows).map((r) => r[m.date] ?? '').filter(isDateCell)
+  const read = (f: DateFormat) => { const d = days.map((c) => parseBankDate(c, f)); return d.length && d.every((x) => x !== null) ? (d as string[]) : null }
   const [mdy, dmy, ymd] = [read('MDY'), read('DMY'), read('YMD')]
   const span = (d: string[]) => { let lo = Infinity, hi = -Infinity; for (const x of d) { const n = dayNo(x); lo = Math.min(lo, n); hi = Math.max(hi, n) } return hi - lo }
   if (ymd) m.date_format = 'YMD'
@@ -227,20 +254,23 @@ function detectLayout(rows: string[][]): Detected {
     // Read the wrong way, a month of days turns into a year of months.
     if (span(dmy) > 3 * Math.max(span(mdy), 10)) m.date_format = 'MDY'
     else if (span(mdy) > 3 * Math.max(span(dmy), 10)) m.date_format = 'DMY'
-    else questions.push(`Dates like ${cells[0]} could be month first or day first.`)
+    else questions.push(`Dates like ${days[0]} could be month first or day first.`)
   } else if (dmy && !mdy) m.date_format = 'DMY'
-  else if (!mdy && !dmy && cells.length) questions.push('The dates are not all in one format.')
+  else if (!mdy && !dmy && days.length) questions.push('The dates are not all in one format.')
 
-  // Sign of a single amount column: a running balance proves it, mixed signs suggest it, anything else is a question.
+  // Sign of a single amount column: a running balance proves it, words such as deposit and check support it, anything else is a question.
   if (m.amount !== null && m.direction === null) {
     const chain = balanceChain(rows, m)
     if (chain === 'flipped') m.positive_is = 'out'
     else if (chain !== 'ok') {
-      const signs = new Set(rows.slice(m.skip_rows).map((r) => Math.sign(parseBankAmount(r[m.amount as number] ?? '') ?? 0)).filter((n) => n !== 0))
-      if (signs.size < 2) questions.push('Every amount has the same sign, so the file does not show which lines are money in and which are money out.')
+      const body = rows.slice(m.skip_rows).map((r) => ({ sign: Math.sign(parseBankAmount(r[m.amount as number] ?? '') ?? 0), says: saysDirection(m.description.map((i) => r[i] ?? '').join(' ')) })).filter((x) => x.sign !== 0)
+      const agree = body.filter((x) => x.says === x.sign).length
+      const against = body.filter((x) => x.says === -x.sign).length
+      if (new Set(body.map((x) => x.sign)).size < 2) questions.push('Every amount has the same sign, so the file does not show which lines are money in and which are money out.')
+      else if (agree <= against) questions.push('The file does not show whether a positive amount is money in or money out.')
     }
   }
-  return { mapping: m, signature, questions, columns }
+  return { mapping: m, signature, questions, columns, account, cells }
 }
 
 type Movement = { cents: number } | { error: string } | null
@@ -250,11 +280,11 @@ function movement(r: string[], m: CsvMapping): Movement {
     const raw = cell(m.amount)
     if (!raw) return null
     const n = parseBankAmount(raw)
-    if (n === null) return { error: `"${raw.slice(0, 40)}" is not an amount` }
+    if (n === null) return { error: `"${maskNumbers(raw).slice(0, 40)}" is not an amount` }
     if (m.direction !== null) {
       const d = cell(m.direction)
-      if (DIRECTION_IN.test(d)) return { cents: Math.abs(n) }
-      if (DIRECTION_OUT.test(d)) return { cents: -Math.abs(n) }
+      const way = directionOf(d)
+      if (way !== null) return { cents: way * Math.abs(n) }
       return { error: `"${maskNumbers(d).slice(0, 40)}" does not say money in or money out` }
     }
     return { cents: m.positive_is === 'in' ? n : -n }
@@ -263,7 +293,7 @@ function movement(r: string[], m: CsvMapping): Movement {
   if (!dRaw && !cRaw) return null
   const d = dRaw ? parseBankAmount(dRaw) : 0
   const c = cRaw ? parseBankAmount(cRaw) : 0
-  if (d === null || c === null) return { error: `"${(d === null ? dRaw : cRaw).slice(0, 40)}" is not an amount` }
+  if (d === null || c === null) return { error: `"${maskNumbers(d === null ? dRaw : cRaw).slice(0, 40)}" is not an amount` }
   if (d !== 0 && c !== 0) return { error: 'the line has both money in and money out' }
   if (c < 0) return { error: 'the money in column holds a negative amount' }
   // Some banks print withdrawals as negatives in their own column; the column already says "out".
@@ -276,10 +306,11 @@ function balanceChain(rows: string[][], m: CsvMapping): 'ok' | 'flipped' | 'brok
   const pts: { b: number; a: number }[] = []
   for (const r of rows.slice(m.skip_rows)) {
     if (!isDateCell(r[m.date] ?? '')) continue
+    if (m.status !== null && NOT_POSTED.test(r[m.status] ?? '')) continue
     const mv = movement(r, m)
     const b = parseBankAmount(r[m.balance] ?? '')
-    if (!mv || 'error' in mv || b === null) return 'none'
-    pts.push({ b, a: mv.cents })
+    if ((mv && 'error' in mv) || b === null) return 'none'
+    pts.push({ b, a: mv?.cents ?? 0 }) // a "Beginning balance" row has a balance and no amount
   }
   if (pts.length < 2) return 'none'
   const holds = (sign: 1 | -1, dir: 1 | -1) => pts.every((p, i) => {
@@ -297,14 +328,15 @@ const emptyFile = (format: 'csv' | 'ofx'): StatementFile => ({
 })
 const TOO_LONG = `The file has more than ${MAX_STATEMENT_LINES.toLocaleString('en-US')} lines; export a shorter period.`
 
-export function readCsvStatement(text: string, opts: { mapping?: CsvMapping; saved?: SavedLayout | null } = {}): StatementFile {
+export function readCsvStatement(text: string, opts: { last4?: string; mapping?: CsvMapping; saved?: SavedLayout | null } = {}): StatementFile {
   const out = emptyFile('csv')
   const { rows: all, unterminated } = parseDelimited(text)
   if (unterminated) { out.errors.push('A quotation mark is never closed, so part of the file cannot be read.'); return out }
   const rows = all.filter((r) => r.some((c) => c !== ''))
   if (rows.length > MAX_STATEMENT_LINES + 50) { out.errors.push(TOO_LONG); return out }
   const det = detectLayout(rows)
-  const saved = opts.saved && opts.saved.signature === det.signature ? opts.saved.mapping : null
+  // The columns are remembered; how many title rows come first is this file's own.
+  const saved = opts.saved && opts.saved.signature === det.signature ? { ...opts.saved.mapping, skip_rows: det.mapping?.skip_rows ?? opts.saved.mapping.skip_rows } : null
   const m = opts.mapping ?? saved ?? det.mapping
   if (!opts.mapping && !saved) out.questions = det.questions
   const width = Math.max(0, ...rows.slice(0, 200).map((r) => r.length))
@@ -316,16 +348,36 @@ export function readCsvStatement(text: string, opts: { mapping?: CsvMapping; sav
   }
   out.csv = { mapping: m, signature: det.signature, columns: det.columns, sample: rows.slice(m.skip_rows, m.skip_rows + 5).map((r) => r.map(maskNumbers)) }
 
+  // One download can hold another company's account, or several accounts.
+  if (opts.last4) {
+    const ends = new Set<string>()
+    const note = (v: string) => { const d = v.replace(/\D/g, ''); if (d.length >= 4) ends.add(d.slice(-4)) }
+    if (det.account !== null) for (const r of rows.slice(m.skip_rows)) note(r[det.account] ?? '')
+    for (const r of rows.slice(0, m.skip_rows)) {
+      const t = /\b(?:account|acct)\.?\s*(?:number|num|no|#|ending(?: in)?)[^0-9a-z]*([\dx*][\dx* -]{3,})/i.exec(r.join(' '))
+      if (t) note(t[1])
+    }
+    ends.delete(opts.last4)
+    if (ends.size) out.errors.push(`The file has lines for the account ending ${[...ends].slice(0, 5).join(', ')}, not only ${opts.last4}. Export one account at a time.`)
+  }
+
+  const outSigns = new Set(m.debit === null ? [] : rows.slice(m.skip_rows).filter((r) => isDateCell(r[m.date] ?? '')).map((r) => Math.sign(parseBankAmount(r[m.debit as number] ?? '') ?? 0)).filter((n) => n !== 0))
+  if (outSigns.size > 1) fail(out, 'The money out column holds both positive and negative amounts, so the file does not show which were refunds. Export the file as OFX, or put the refunds in the money in column.')
+
+  let undated = 0
   const balances: { date: string; cents: number | null }[] = []
   rows.slice(m.skip_rows).forEach((r, i) => {
     const row = i + m.skip_rows + 1
     const rawDate = (r[m.date] ?? '').trim()
     const mv = movement(r, m)
-    if (m.status !== null && /pending|processing/i.test(r[m.status] ?? '')) { out.skipped.push({ row, reason: 'still pending at the bank' }); return }
+    if (m.status !== null && NOT_POSTED.test(r[m.status] ?? '')) { out.skipped.push({ row, reason: /pending|processing/i.test(r[m.status] ?? '') ? 'still pending at the bank' : 'the bank did not complete it' }); return }
+    if (/^(pending|processing)$/i.test(rawDate)) { out.skipped.push({ row, reason: 'still pending at the bank' }); return }
+    if (!rawDate && mv && !/\b(total|totals|balance)\b/i.test(r.join(' '))) undated++
     if (!rawDate) { out.skipped.push({ row, reason: mv ? 'no date (a total or a note)' : 'no date or amount' }); return }
     if (!mv) { out.skipped.push({ row, reason: 'no amount' }); return }
     const date = parseBankDate(rawDate, m.date_format)
     if (!date) { fail(out, `Row ${row}: "${maskNumbers(rawDate).slice(0, 40)}" is not a date in the chosen format.`); return }
+    if (r.slice(det.cells).some((c) => c !== '')) { fail(out, `Row ${row}: there are more cells than columns, so a comma is probably missing its quotation marks and the amount cannot be trusted.`); return }
     if ('error' in mv) { fail(out, `Row ${row}: ${mv.error}.`); return }
     if (mv.cents === 0) { out.skipped.push({ row, reason: 'zero amount' }); return }
     const rawText = m.description.map((c) => r[c] ?? '').filter((t, k, a) => t !== '' && a.indexOf(t) === k).join(' ')
@@ -335,6 +387,7 @@ export function readCsvStatement(text: string, opts: { mapping?: CsvMapping; sav
     })
     balances.push({ date, cents: m.balance === null ? null : parseBankAmount(r[m.balance] ?? '') })
   })
+  if (undated) out.warnings.push(`${undated} row${undated === 1 ? ' has' : 's have'} an amount but no date and ${undated === 1 ? 'was' : 'were'} left out. Check ${undated === 1 ? 'it' : 'them'} against the statement.`)
   if (!out.lines.length && !out.errors.length) out.errors.push('No transactions were found in the file.')
   const chain = balanceChain(rows, m)
   if (chain === 'flipped') fail(out, 'The running balance shows money in and money out are swapped. Change what a positive amount means.')
@@ -380,6 +433,7 @@ export function readOfxStatement(text: string, last4: string): StatementFile {
     const cents = ofxAmount(tag(b, 'TRNAMT'))
     if (!date || cents === null) { fail(out, `Transaction ${row}: the date or amount cannot be read.`); return }
     if (cents === 0) { out.skipped.push({ row, reason: 'zero amount' }); return }
+    if (tag(b, 'CORRECTFITID')) { fail(out, `Transaction ${row}: the bank is correcting an earlier transaction. Export the period as CSV, which shows only the corrected line.`); return }
     const type = (tag(b, 'TRNTYPE') ?? '').toUpperCase()
     if (cents > 0 && /^(DEBIT|CHECK|FEE|SRVCHG|PAYMENT)$/.test(type)) out.warnings.push(`Transaction ${row} is called ${type.toLowerCase()} but is money in; check it against the statement.`)
     const name = tag(b, 'NAME') ?? ''
@@ -424,7 +478,7 @@ export type ImportPlan = { lines: PlannedLine[]; to_import: StatementLine[]; und
  * A statement export lists every transaction of its days, so the account's lines and the file's lines
  * are compared as counts, not as a set: two identical fees on one day are two lines, and seeing both
  * again adds neither.
- *   1. Same bank id and amount: the same line.
+ *   1. Same bank id and amount within a few days: the same line. Further apart, a person decides.
  *   2. Same date, amount, text and check number, one for one: the same line. If both carry different
  *      bank ids, a person decides.
  *   3. What is left on both sides with the same amount within a few days is probably one line the
@@ -445,24 +499,36 @@ export function planImport(
   const open = (l: StatementLine) => (byAmount.get(l.amount_cents) ?? []).filter((e) => free.has(e))
   const pass = (fn: (l: StatementLine) => void) => { for (const l of lines) if (!like.has(l.index)) fn(l) }
 
+  // Some banks number the lines of each file from 1, or put one id on every line. Such an id says nothing.
+  const uses = new Map<string, Set<string>>()
+  const note = (side: string, l: Omit<StatementLine, 'index'>) => {
+    if (!l.bank_ref) return
+    const k = side + l.bank_ref
+    const v = JSON.stringify([l.posted_date, l.amount_cents, l.description])
+    const u = uses.get(k); if (u) u.add(v); else uses.set(k, new Set([v]))
+  }
+  for (const l of lines) note('file:', l)
+  for (const e of existing) note('here:', e)
+  const names = (ref: string | null) => ref !== null && (uses.get(`file:${ref}`)?.size ?? 0) <= 1 && (uses.get(`here:${ref}`)?.size ?? 0) <= 1
+  pass((l) => {
+    const e = names(l.bank_ref) ? nearest(l, open(l).filter((x) => x.bank_ref === l.bank_ref)) : undefined
+    // The same id weeks apart is as likely a number used again as a line the bank redated.
+    if (e) take(l, e, Math.abs(daysBetween(l.posted_date, e.posted_date)) <= DATE_SHIFT_DAYS)
+  })
+  pass((l) => {
+    const c = open(l).filter((x) => x.posted_date === l.posted_date && x.description === l.description && x.check_number === l.check_number)
+    const same = (x: ExistingLine) => !x.bank_ref || !l.bank_ref || x.bank_ref === l.bank_ref
+    const e = c.find(same) ?? c[0]
+    if (e) take(l, e, same(e))
+  })
   // The file repeating one bank id for one identical line is the file's own duplicate.
   const seen = new Map<string, StatementLine>()
   for (const l of lines) {
     if (!l.bank_ref) continue
     const k = JSON.stringify([l.bank_ref, l.posted_date, l.amount_cents, l.description])
     const first = seen.get(k)
-    if (first) like.set(l.index, { e: first, sure: false })
-    else seen.set(k, l)
+    if (first) { if (!like.has(l.index)) like.set(l.index, { e: first, sure: false }) } else seen.set(k, l)
   }
-  pass((l) => {
-    const e = l.bank_ref ? nearest(l, open(l).filter((x) => x.bank_ref === l.bank_ref)) : undefined
-    if (e) take(l, e, true)
-  })
-  pass((l) => {
-    const c = open(l).filter((x) => x.posted_date === l.posted_date && x.description === l.description && x.check_number === l.check_number)
-    const e = c.find((x) => !x.bank_ref || !l.bank_ref) ?? c[0]
-    if (e) take(l, e, !e.bank_ref || !l.bank_ref)
-  })
   const dates = lines.map((l) => l.posted_date).sort()
   const [from, to] = [dates[0], dates[dates.length - 1]]
   pass((l) => {

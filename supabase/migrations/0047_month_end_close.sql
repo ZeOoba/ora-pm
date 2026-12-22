@@ -52,7 +52,7 @@
 --       prepaid rent, deposits, payables, due to/from).
 --
 -- ORDERING: requires 0023, 0027–0029, 0032, 0042. Does not require 0043–0045 or 0048 (their checks fail
--- until they exist). Re-runnable. Functions are SECURITY INVOKER, search_path = public, pg_temp.
+-- until they exist); with 0044 the undeposited funds check names each receipt. Re-runnable. Functions are SECURITY INVOKER, search_path = public, pg_temp.
 
 -- ── Settings and adoption (M4) ─────────────────────────────────────────────────────────────────
 CREATE TABLE IF NOT EXISTS gl_close_settings (
@@ -489,7 +489,6 @@ BEGIN
     RETURN QUERY
     WITH c AS (
       SELECT c.id, c.charge_date, gl_exact_cents(c.amount) AS amt, gl_central_date(c.voided_at) AS void_on,
-             gl_first_open_date(p_entity_id, c.charge_date) AS natural_on,
              CASE WHEN c.charge_date < v_start THEN CASE WHEN i.counted THEN v_start END
                   ELSE (SELECT g.alloc_date FROM gl_ar_cash_events g WHERE g.kind = 'charge' AND g.source_id = c.id) END AS live_on,
              EXISTS (SELECT 1 FROM gl_ar_cash_events g WHERE g.kind = 'charge_void' AND g.source_id = c.id) AS void_posted
@@ -505,8 +504,11 @@ BEGIN
         FROM payments p LEFT JOIN gl_ar_tieout_items i ON i.kind = 'payment' AND i.source_id = p.id
        WHERE p.lease_id IN (SELECT x.lease_id FROM gl_close_entity_leases(p_entity_id) x) AND p.payment_date <= p_month_end
     ), due AS (
-      SELECT 'charge'::text AS k, c.id, c.natural_on AS d, c.amt FROM c
-       WHERE c.charge_date >= v_start AND c.live_on IS NULL AND c.amt > 0 AND (c.void_on IS NULL OR c.void_on > c.natural_on)
+      -- The open date is looked up only for charges not posted yet: once for each of years of them was slow.
+      SELECT 'charge'::text AS k, n.id, n.natural_on AS d, n.amt FROM (
+        SELECT q.*, gl_first_open_date(p_entity_id, q.charge_date) AS natural_on
+          FROM (SELECT * FROM c WHERE c.charge_date >= v_start AND c.live_on IS NULL AND c.amt > 0 OFFSET 0) q) n
+       WHERE n.void_on IS NULL OR n.void_on > n.natural_on
       UNION ALL
       SELECT 'charge_void', c.id, gl_first_open_date(p_entity_id, GREATEST(c.void_on, c.live_on)), c.amt FROM c
        WHERE c.live_on IS NOT NULL AND c.void_on IS NOT NULL AND NOT c.void_posted
@@ -769,6 +771,41 @@ BEGIN
 END;
 $$;
 
+-- Receipts still in Undeposited Funds at a date, exactly, from what bank matching (0044) says each deposit
+-- held. A receipt and its return cancel. NULL when it cannot be exact: no bank matching installed, or
+-- someone credited the account by hand, and which receipts that covered is not recorded.
+CREATE OR REPLACE FUNCTION gl_close_receipts_waiting(p_entity_id UUID, p_account_id UUID, p_as_of DATE) RETURNS JSONB
+LANGUAGE plpgsql STABLE
+SET search_path = public, pg_temp
+AS $$
+DECLARE
+  v_items JSONB;
+  v_by_hand BOOLEAN;
+BEGIN
+  IF to_regclass('public.bank_item_sources') IS NULL THEN
+    RETURN NULL;
+  END IF;
+  -- Deposited amounts are added up once for the company, not looked up receipt by receipt.
+  WITH deposited AS MATERIALIZED (
+    SELECT s.journal_line_id, sum(s.amount_cents) AS cents FROM bank_items i JOIN bank_item_sources s ON s.item_id = i.id
+     WHERE i.entity_id = p_entity_id AND i.entry_date <= p_as_of AND (i.void_date IS NULL OR i.void_date > p_as_of) GROUP BY s.journal_line_id
+  ), uf AS (
+    SELECT l.id, l.entry_id, l.line_no, e.entry_date, e.reverses_entry_id, e.source, e.memo, (l.debit_cents - l.credit_cents - COALESCE(x.cents, 0))::bigint AS net
+      FROM gl_journal_lines l JOIN gl_journal_entries e ON e.id = l.entry_id LEFT JOIN deposited x ON x.journal_line_id = l.id
+     WHERE l.entity_id = p_entity_id AND l.account_id = p_account_id AND e.entry_date <= p_as_of
+       AND NOT EXISTS (SELECT 1 FROM gl_document_postings d WHERE d.entry_id = l.entry_id AND d.doc_type = 'bank_item')
+  ), waiting AS (
+    SELECT u.* FROM uf u WHERE u.net <> 0
+       AND NOT EXISTS (SELECT 1 FROM uf r WHERE r.line_no = u.line_no AND r.net = -u.net AND (r.reverses_entry_id = u.entry_id OR r.entry_id = u.reverses_entry_id))
+       AND NOT bank_never_deposited(u.entry_id)
+  )
+  SELECT COALESCE(jsonb_agg(jsonb_build_object('id', w.id, 'name', w.memo, 'date', w.entry_date, 'cents', w.net) ORDER BY w.entry_date, w.id), '[]'::jsonb),
+         COALESCE(bool_or(w.net < 0 AND w.source = 'manual'), false)
+    INTO v_items, v_by_hand FROM waiting w;
+  RETURN CASE WHEN v_by_hand THEN NULL ELSE v_items END;
+END;
+$$;
+
 CREATE OR REPLACE FUNCTION gl_close_check_undeposited_funds(p_entity_id UUID, p_month_end DATE)
 RETURNS TABLE (ok BOOLEAN, difference_cents BIGINT, detail TEXT, items JSONB)
 LANGUAGE plpgsql STABLE
@@ -782,6 +819,8 @@ DECLARE
   v_recent BIGINT[];
   v_sums BIGINT[] := ARRAY[0::bigint];
   v_x BIGINT;
+  v_waiting JSONB;
+  v_items JSONB;
 BEGIN
   SELECT account_id INTO v_acct FROM gl_ar_accounts WHERE entity_id = p_entity_id AND role = 'undeposited_funds';
   IF v_acct IS NULL THEN
@@ -790,20 +829,37 @@ BEGIN
   END IF;
   v_days := COALESCE((SELECT s.undeposited_days FROM gl_close_settings s WHERE s.entity_id = p_entity_id), 7);
   v_bal := gl_account_balance(p_entity_id, v_acct, p_month_end);
+  v_waiting := gl_close_receipts_waiting(p_entity_id, v_acct, p_month_end);
+  IF v_waiting IS NOT NULL THEN
+    -- Exact: each old receipt by name, so a reason covers those receipts and no others.
+    SELECT jsonb_agg(w.value ORDER BY w.ordinality), COALESCE(sum((w.value ->> 'cents'::text)::bigint), 0)::bigint INTO v_items, v_old
+      FROM jsonb_array_elements(v_waiting) WITH ORDINALITY w WHERE (w.value ->> 'date'::text)::date <= p_month_end - v_days;
+    IF v_items IS NOT NULL THEN
+      RETURN QUERY SELECT false, v_old, gl_close_money(v_old) || ' received more than ' || v_days || ' days before month end is not deposited (' || jsonb_array_length(v_items)
+        || CASE WHEN jsonb_array_length(v_items) = 1 THEN ' receipt' ELSE ' receipts' END || '). Match the deposit, or say where the money is.', v_items;
+      RETURN;
+    END IF;
+    RETURN QUERY SELECT true, 0::bigint, CASE WHEN v_bal = 0 THEN 'Every receipt has been deposited.' ELSE gl_close_money(v_bal) || ' received in the last ' || v_days || ' days is waiting for deposit.' END, NULL::jsonb;
+    RETURN;
+  END IF;
   IF v_bal = 0 THEN
     RETURN QUERY SELECT true, 0::bigint, 'Every receipt has been deposited.'::text, NULL::jsonb;
     RETURN;
   END IF;
-  -- Deposits do not say which receipts they held. What is certain: whatever recent receipts cannot
-  -- explain is old. Then, unless some set of recent receipts adds to the balance exactly, say so.
+  -- Deposits entered by hand do not say which receipts they held. What is certain: whatever recent receipts
+  -- cannot explain is old. Then, unless some set of recent receipts adds to the balance exactly, say so.
+  -- items: the account's latest movements, so a reason does not carry over once anything moves.
   SELECT GREATEST(0, v_bal - COALESCE(sum(l.debit_cents) FILTER (WHERE l.entry_date > p_month_end - v_days), 0))::bigint,
          (array_agg(l.debit_cents ORDER BY l.entry_date DESC, l.debit_cents) FILTER (WHERE l.entry_date > p_month_end - v_days AND l.debit_cents > 0))[1:14]
     INTO v_old, v_recent
     FROM gl_close_live_lines(p_entity_id, DATE '2000-01-01', p_month_end) l WHERE l.account_id = v_acct;
+  SELECT jsonb_agg(jsonb_build_object('id', x.id, 'name', x.memo, 'date', x.entry_date, 'cents', x.net) ORDER BY x.entry_date DESC, x.id) INTO v_items FROM (
+    SELECT l.id, e.memo, e.entry_date, l.debit_cents - l.credit_cents AS net FROM gl_journal_lines l JOIN gl_journal_entries e ON e.id = l.entry_id
+     WHERE l.entity_id = p_entity_id AND l.account_id = v_acct AND e.entry_date <= p_month_end ORDER BY e.entry_date DESC, l.id LIMIT 20) x;
   IF v_old > 0 OR v_bal < 0 THEN
     RETURN QUERY SELECT false, CASE WHEN v_bal < 0 THEN v_bal ELSE v_old END,
       CASE WHEN v_bal < 0 THEN 'More was deposited than received: undeposited funds is ' || gl_close_money(v_bal) || '. Check the matched deposits.'
-           ELSE gl_close_money(v_old) || ' received more than ' || v_days || ' days before month end is not deposited. Match the deposit, or say where the money is.' END, NULL::jsonb;
+           ELSE gl_close_money(v_old) || ' received more than ' || v_days || ' days before month end is not deposited. Match the deposit, or say where the money is.' END, v_items;
     RETURN;
   END IF;
   FOREACH v_x IN ARRAY COALESCE(v_recent, '{}'::bigint[]) LOOP
@@ -812,7 +868,7 @@ BEGIN
   IF v_bal = ANY (v_sums) THEN
     RETURN QUERY SELECT true, 0::bigint, gl_close_money(v_bal) || ' received in the last ' || v_days || ' days is waiting for deposit.', NULL::jsonb;
   ELSE
-    RETURN QUERY SELECT false, v_bal, gl_close_money(v_bal) || ' is undeposited and does not match the last ' || v_days || ' days of receipts, so part of it may be older. Check which receipts are waiting.', NULL::jsonb;
+    RETURN QUERY SELECT false, v_bal, gl_close_money(v_bal) || ' is undeposited and does not match the last ' || v_days || ' days of receipts, so part of it may be older. Check which receipts are waiting.', v_items;
   END IF;
 END;
 $$;
@@ -1296,12 +1352,29 @@ BEGIN
 END;
 $$;
 
--- Every company for a month, without the trial balances.
-CREATE OR REPLACE FUNCTION gl_close_board(p_month DATE) RETURNS JSONB
+-- These companies (NULL: every one) for a month, without the trial balances. The page asks for a few at a
+-- time: one statement over every company took longer than the API lets a statement run.
+DROP FUNCTION IF EXISTS gl_close_board(DATE);
+CREATE OR REPLACE FUNCTION gl_close_board(p_month DATE, p_entity_ids UUID[] DEFAULT NULL) RETURNS JSONB
 LANGUAGE sql STABLE
 SET search_path = public, pg_temp
 AS $$
   SELECT COALESCE(jsonb_agg(gl_close_package(e.id, p_month) - 'trial_balance'::text ORDER BY e.name, e.id), '[]'::jsonb) FROM gl_entities e
+   WHERE p_entity_ids IS NULL OR e.id = ANY (p_entity_ids)
+$$;
+
+-- Properties with tenant activity in the month that belong to no company. No company's checks can see them.
+CREATE OR REPLACE FUNCTION gl_close_unassigned(p_month DATE) RETURNS JSONB
+LANGUAGE sql STABLE
+SET search_path = public, pg_temp
+AS $$
+  SELECT COALESCE(jsonb_agg(jsonb_build_object('id', p.id, 'name', p.name) ORDER BY p.name, p.id), '[]'::jsonb)
+    FROM properties p
+   WHERE p.gl_entity_id IS NULL AND EXISTS (
+     SELECT 1 FROM units u JOIN leases l ON l.unit_id = u.id
+      WHERE u.property_id = p.id
+        AND (EXISTS (SELECT 1 FROM charges c WHERE c.lease_id = l.id AND c.voided_at IS NULL AND c.amount > 0 AND c.charge_date >= p_month AND c.charge_date < (p_month + interval '1 month')::date)
+          OR EXISTS (SELECT 1 FROM payments y WHERE y.lease_id = l.id AND y.payment_date >= p_month AND y.payment_date < (p_month + interval '1 month')::date)))
 $$;
 
 -- Days from month end to the lock, per company and month. how: closed (signed) or locked (no close).

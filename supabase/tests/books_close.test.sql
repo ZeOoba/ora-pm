@@ -258,7 +258,7 @@ ROLLBACK;
 RESET ROLE;
 
 DO $$ BEGIN
-  IF has_function_privilege('anon', 'gl_close_sign(uuid, date, text, text)', 'EXECUTE') OR has_function_privilege('authenticated', 'gl_close_board(date)', 'EXECUTE')
+  IF has_function_privilege('anon', 'gl_close_sign(uuid, date, text, text)', 'EXECUTE') OR has_function_privilege('authenticated', 'gl_close_board(date, uuid[])', 'EXECUTE')
      OR has_table_privilege('authenticated', 'gl_close_signoffs', 'SELECT') OR has_table_privilege('service_role', 'gl_close_signoffs', 'TRIGGER') THEN
     RAISE EXCEPTION 'wrong: close access is too open';
   END IF;

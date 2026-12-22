@@ -27,9 +27,8 @@ describe('matching a generated year', () => {
       if (process.env.BANK_MATCH_REPORT) {
         process.stderr.write(`${name} | ${mode} | ${t.lines} lines, ${t.matchable} with an entry | automatic ${t.auto}, wrong ${wrong.length}, precision ${(t.right / t.auto).toFixed(5)}, recall ${(t.right / t.matchable).toFixed(3)} | suggestions right ${(t.suggestedRight / t.suggested).toFixed(3)}, recall with them ${((t.right + t.suggestedRight) / t.matchable).toFixed(3)}\n${wrong.join('\n')}${wrong.length ? '\n' : ''}`)
       }
-      // The two errors known to slip through need two mistakes that cancel to the cent (1 in tens of thousands).
-      if (SEEDS <= 12) expect(wrong.filter((w) => !KNOWN.some((k) => w.startsWith(k)))).toEqual([])
-      expect(t.right / t.auto).toBeGreaterThan(0.999)
+      expect(wrong).toEqual([]) // no exceptions: deposits that name nobody, the one source of errors, are never automatic
+      expect(t.right).toBe(t.auto)
       expect(t.right / t.matchable).toBeGreaterThan(least)
     }, 600_000)
   }
@@ -40,6 +39,3 @@ describe('matching a generated year', () => {
     expect(naive.autoWrong.length).toBeGreaterThan(5)
   })
 })
-
-/** Books say 364.71 and 520.00 (hundreds) for 634.71 and 250.00: both mistyped or missing, same total. */
-const KNOWN = ['seed 5: 2026-09-07 884710 STRIPE TRANSFER']

@@ -285,6 +285,57 @@ BEGIN
   RAISE NOTICE 'books_banking: random activity explained on % of % days', v_checked, v_checked;
 END $$;
 
+-- ── Independent review: what the close must not call reconciled ──
+CREATE OR REPLACE FUNCTION pg_temp.ent(p_date DATE, p_memo TEXT, p_acct UUID, p_net BIGINT, p_other UUID) RETURNS UUID LANGUAGE sql AS $$
+  SELECT gl_post_entry(pg_temp.bk('e', 5), p_date, p_memo, 'manual', 'tester', jsonb_build_array(
+    jsonb_build_object('account_id', p_acct, 'debit_cents', greatest(p_net, 0), 'credit_cents', greatest(-p_net, 0)),
+    jsonb_build_object('account_id', p_other, 'debit_cents', greatest(-p_net, 0), 'credit_cents', greatest(p_net, 0)))) $$;
+INSERT INTO gl_entities (id, name, accounting_basis, ledger_start_date) VALUES (pg_temp.bk('e', 5), 'Close Attack LLC', 'accrual', '2026-07-01');
+INSERT INTO gl_accounts (id, entity_id, qb_name, account_type, qb_account_type) VALUES
+  (pg_temp.bk('a', 51), pg_temp.bk('e', 5), 'Checking', 'asset', 'BANK'), (pg_temp.bk('a', 52), pg_temp.bk('e', 5), 'Repairs', 'expense', 'EXP'),
+  (pg_temp.bk('a', 53), pg_temp.bk('e', 5), 'Money Market Savings', 'asset', NULL);
+INSERT INTO bank_accounts (id, entity_id, account_id, name, last4, opening_date, opening_balance_cents, created_by) VALUES (pg_temp.bk('ba', 5), pg_temp.bk('e', 5), pg_temp.bk('a', 51), 'Operating', '5555', '2026-06-30', 0, 't');
+SELECT pg_temp.ent('2026-07-02', 'Paid Volt', pg_temp.bk('a', 51), -50000, pg_temp.bk('a', 52)) AS volt \gset
+SELECT bank_import_statement(pg_temp.bk('ba', 5), 'j.csv', 'csv', repeat('c', 64), '[{"posted_date":"2026-07-06","amount_cents":-50000,"description":"CHECK 7"}]', 0, NULL, NULL, NULL, 't');
+SELECT bank_apply_matches(pg_temp.bk('ba', 5), jsonb_build_array(jsonb_build_object('transaction_ids', (SELECT jsonb_agg(id) FROM bank_transactions WHERE bank_account_id = pg_temp.bk('ba', 5)),
+  'journal_line_ids', (SELECT jsonb_agg(id) FROM gl_journal_lines WHERE entry_id = :'volt' AND account_id = pg_temp.bk('a', 51)))), FALSE, 't');
+SELECT bank_save_statement(pg_temp.bk('ba', 5), '2026-07-31', -50000, 't') AS rj \gset
+SELECT bank_freeze_reconciliation(:'rj', -50000, 't');
+SELECT pg_temp.eq('a clean month passes', (SELECT ok::text FROM close_check_bank(pg_temp.bk('e', 5), '2026-07-31')), 'true');
+-- The bank paid this check in July. Voiding it afterwards, dated July, makes cash 500.00 too high; it is not a deposit on its way.
+SELECT gl_reverse_entry(:'volt', '2026-07-08', 'Void of a check that cleared', 't') AS rv \gset
+SELECT pg_temp.eq('a cleared payment voided afterwards fails the close', (SELECT ok::text || '|' || difference_cents || '|' || (detail LIKE '%Void of a check that cleared%') FROM close_check_bank(pg_temp.bk('e', 5), '2026-07-31')), 'false|50000|true');
+SELECT pg_temp.ent('2026-07-08', 'Check 7 as the bank paid it', pg_temp.bk('a', 51), -50000, pg_temp.bk('a', 52)) AS again \gset
+SELECT bank_apply_matches(pg_temp.bk('ba', 5), jsonb_build_array(jsonb_build_object('journal_line_ids', (SELECT jsonb_agg(id) FROM gl_journal_lines WHERE entry_id IN (:'rv', :'again') AND account_id = pg_temp.bk('a', 51)))), FALSE, 't');
+SELECT pg_temp.eq('put right, it passes again', (SELECT ok::text || '|' || difference_cents FROM close_check_bank(pg_temp.bk('e', 5), '2026-07-31')), 'true|0');
+-- A deposit written on July 30 may be on its way; one from July 9 is not.
+SELECT pg_temp.ent('2026-07-30', 'Refund due in', pg_temp.bk('a', 51), 1000, pg_temp.bk('a', 52));
+SELECT pg_temp.eq('a deposit of the last days is in transit', (SELECT ok::text FROM close_check_bank(pg_temp.bk('e', 5), '2026-07-31')), 'true');
+SELECT pg_temp.ent('2026-07-09', 'Refund that never came', pg_temp.bk('a', 51), 2000, pg_temp.bk('a', 52)) AS never \gset
+SELECT pg_temp.eq('a deposit that never arrived fails the close', (SELECT ok::text || '|' || difference_cents FROM close_check_bank(pg_temp.bk('e', 5), '2026-07-31')), 'false|2000');
+SELECT gl_reverse_entry(:'never', '2026-07-09', 'x', 't');
+-- A bank account typed in by hand has no QuickBooks type; it still needs statements.
+SELECT pg_temp.ent('2026-07-12', 'To savings', pg_temp.bk('a', 53), 900, pg_temp.bk('a', 52));
+SELECT pg_temp.eq('an unregistered bank account without a type fails the close', (SELECT ok::text || '|' || (detail LIKE '%Money Market Savings has activity%') FROM close_check_bank(pg_temp.bk('e', 5), '2026-07-31')), 'false|true');
+-- Statements that end mid-month.
+SELECT bank_import_statement(pg_temp.bk('ba', 5), 'k.csv', 'csv', repeat('c', 64), '[{"posted_date":"2026-08-03","amount_cents":1000,"description":"REFUND"},{"posted_date":"2026-09-02","amount_cents":-300,"description":"FEE"}]', 1, NULL, NULL, NULL, 't');
+SELECT bank_apply_matches(pg_temp.bk('ba', 5), jsonb_build_array(jsonb_build_object('transaction_ids', (SELECT jsonb_agg(id) FROM bank_transactions WHERE bank_account_id = pg_temp.bk('ba', 5) AND amount_cents = 1000),
+  'journal_line_ids', (SELECT jsonb_agg(l.id) FROM gl_journal_lines l JOIN gl_journal_entries e ON e.id = l.entry_id WHERE e.memo = 'Refund due in' AND l.account_id = pg_temp.bk('a', 51)))), FALSE, 't');
+SELECT bank_apply_matches(pg_temp.bk('ba', 5), jsonb_build_array(jsonb_build_object('transaction_ids', (SELECT jsonb_agg(id) FROM bank_transactions WHERE bank_account_id = pg_temp.bk('ba', 5) AND amount_cents = -300),
+  'lines', jsonb_build_array(jsonb_build_object('account_id', pg_temp.bk('a', 52), 'net_cents', 300)))), FALSE, 't');
+SELECT bank_save_statement(pg_temp.bk('ba', 5), '2026-09-15', -49300, 't') AS rmid \gset
+SELECT bank_freeze_reconciliation(:'rmid', -49300, 't');
+SELECT pg_temp.eq('a statement that runs past the month end does not close the month', (SELECT ok::text || '|' || (detail LIKE '%reconciled through 2026-09-15 without stopping at 2026-08-31%') FROM close_check_bank(pg_temp.bk('e', 5), '2026-08-31')), 'false|true');
+SELECT bank_reopen_reconciliation(:'rmid', 'month end first', 't');
+SELECT bank_save_statement(pg_temp.bk('ba', 5), '2026-08-31', -49000, 't') AS raug \gset
+SELECT bank_freeze_reconciliation(:'raug', -49000, 't');
+SELECT bank_freeze_reconciliation(:'rmid', -49300, 't');
+SELECT pg_temp.eq('both dates stand', (SELECT string_agg(statement_date || ' ' || opening_balance_cents, ',' ORDER BY statement_date) FROM bank_reconciliations WHERE bank_account_id = pg_temp.bk('ba', 5) AND status = 'frozen'), '2026-07-31 0,2026-08-31 -50000,2026-09-15 -49000');
+-- In place of a foreign key to gl_journal_lines: a journal line can never go away under a match.
+SELECT pg_temp.must_fail('a matched journal line deleted', format($q$DELETE FROM gl_journal_lines WHERE entry_id = %L$q$, :'volt'), '%');
+SELECT pg_temp.must_fail('a matched journal line renumbered', format($q$UPDATE gl_journal_lines SET id = gen_random_uuid() WHERE entry_id = %L$q$, :'volt'), '%');
+SELECT pg_temp.eq('every bank reference points at a journal line', (SELECT count(*)::text FROM (SELECT journal_line_id FROM bank_match_lines UNION ALL SELECT journal_line_id FROM bank_item_sources) x WHERE journal_line_id IS NOT NULL AND NOT EXISTS (SELECT 1 FROM gl_journal_lines l WHERE l.id = x.journal_line_id)), '0');
+
 -- Access: the API roles see nothing and cannot run anything.
 RESET ROLE;
 DO $$

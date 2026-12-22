@@ -9,8 +9,7 @@ import { Card } from '../../components/ui/Card'
 import { FileDropZone } from '../../components/ui/FileDropZone'
 import { Field } from '../../components/form/Field'
 import { Select } from '../../components/form/inputs'
-import { decodeIif } from '../books/iif-file'
-import { MAX_FILE_BYTES, dollars, errorText, fileProblem } from './banking-helpers'
+import { MAX_FILE_BYTES, decodeStatement, dollars, errorText, fileProblem } from './banking-helpers'
 
 type Mapping = {
   skip_rows: number; date: number; date_format: 'MDY' | 'DMY' | 'YMD'; description: number[]; amount: number | null; positive_is: 'in' | 'out'
@@ -56,7 +55,7 @@ export function ImportStatement({ accountId, onImported }: { accountId: string; 
   const pick = async (raw: File) => {
     const problem = fileProblem(raw)
     if (problem) { toast.error(problem); return }
-    const f = { name: raw.name, text: decodeIif(await raw.arrayBuffer()) }
+    const f = { name: raw.name, text: decodeStatement(await raw.arrayBuffer()) }
     setFile(f); setPlan(null); setConfirmed(null); setDecisions({})
     run.mutate({ f, mapping: null, decisions: {}, apply: false })
   }

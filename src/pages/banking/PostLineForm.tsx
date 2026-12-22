@@ -16,6 +16,7 @@ export function PostLineForm({ bankAccountId, line, accounts, rule, onDone, onCa
   const [memo, setMemo] = useState(rule?.memo ?? line.description.slice(0, 200))
   const [rows, setRows] = useState<SplitRow[]>(rule?.lines?.map((l) => row({ account_id: l.account_id, amount: centsText(line.amount_cents < 0 ? l.net_cents : -l.net_cents) })) ?? [row({ amount: centsText(total), method: 'remainder' })])
   const [remember, setRemember] = useState(false)
+  const [inBooks, setInBooks] = useState<string | null>(null)
   const [text, setText] = useState(ruleText(line.description))
   const set = (i: number, over: Partial<SplitRow>) => setRows(rows.map((r, k) => (k === i ? { ...r, ...over } : r)))
   const typeOf = (id: string) => accounts.find((a) => a.id === id)?.account_type
@@ -23,23 +24,26 @@ export function PostLineForm({ bankAccountId, line, accounts, rule, onDone, onCa
   const complete = rows.every((r) => r.account_id && typedCents(r.amount)) && left === 0 && memo.trim() !== ''
 
   const save = useMutation({
-    mutationFn: async () => {
+    mutationFn: async (different: boolean) => {
       const loan = rows.find((r) => r.method !== 'interest' && typeOf(r.account_id) === 'liability')?.account_id ?? null
       const lines = remember ? toRuleLines(rows, loan) : null
       if (typeof lines === 'string') throw new Error(lines)
       if (lines && text.trim().length < 3) throw new Error('Enter at least three letters of the bank\'s text to look for')
-      await api.post(`/banking/accounts/${bankAccountId}/post`, { transaction_id: line.id, memo: memo.trim(), lines: rows.map((r) => ({ account_id: r.account_id, amount: centsText(typedCents(r.amount) ?? 0) })) })
+      await api.post(`/banking/accounts/${bankAccountId}/post`, { transaction_id: line.id, memo: memo.trim(), lines: rows.map((r) => ({ account_id: r.account_id, amount: centsText(typedCents(r.amount) ?? 0) })), ...(different ? { not_in_books: true } : {}) })
       if (!lines) return
       // The line is posted by now; a split that does not save only costs typing next month.
       await api.post(`/banking/accounts/${bankAccountId}/rules`, { name: memo.trim().slice(0, 80), match_text: text.trim(), direction: line.amount_cents < 0 ? 'out' : 'in', memo: memo.trim(), lines })
         .catch((e: unknown) => { toast.error(`Posted, but the suggestion was not saved: ${errorText(e)}`) })
     },
     onSuccess: () => { toast.success('Posted'); onDone() },
-    onError: (e) => toast.error(errorText(e)),
+    onError: (e) => {
+      if ((e as { body?: { data?: { in_books?: unknown[] } } }).body?.data?.in_books?.length) setInBooks(errorText(e))
+      else toast.error(errorText(e))
+    },
   })
 
   return (
-    <form className="space-y-3 rounded-md border border-border p-3 sm:p-4" onSubmit={(e) => { e.preventDefault(); if (complete && !save.isPending) save.mutate() }}>
+    <form className="space-y-3 rounded-md border border-border p-3 sm:p-4" onSubmit={(e) => { e.preventDefault(); if (complete && !save.isPending) save.mutate(false) }}>
       <p className="text-sm text-foreground">Where did this {dollars(total)} {line.amount_cents < 0 ? 'go' : 'come from'}?</p>
       {rows.map((r, i) => (
         <div key={i} className="grid gap-2 sm:grid-cols-[1fr_9rem_auto]">
@@ -75,6 +79,12 @@ export function PostLineForm({ bankAccountId, line, accounts, rule, onDone, onCa
       <Checkbox label="Suggest this for lines like it" checked={remember} onChange={(e) => setRemember(e.target.checked)} />
       {remember && <TextInput aria-label="When the bank's text contains" value={text} maxLength={100} onChange={(e) => setText(e.target.value)} />}
       <p className="text-xs text-muted-foreground">Money from a tenant does not go here: record it under Payments, then match it.</p>
+      {inBooks && (
+        <div role="alert" className="space-y-2 rounded-md border border-border p-3 text-sm text-status-warning">
+          <p>{inBooks}</p>
+          <Button type="button" variant="ghost" disabled={!complete || save.isPending} onClick={() => save.mutate(true)}>It is a different payment, post it</Button>
+        </div>
+      )}
       <div className="flex gap-2">
         <Button type="submit" disabled={!complete || save.isPending}>{save.isPending ? 'Posting…' : 'Post'}</Button>
         <Button type="button" variant="ghost" onClick={onCancel}>Cancel</Button>
