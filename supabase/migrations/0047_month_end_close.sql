@@ -831,8 +831,8 @@ BEGIN
     SELECT jsonb_agg(w.value ORDER BY w.ordinality), COALESCE(sum((w.value ->> 'cents'::text)::bigint), 0)::bigint INTO v_items, v_old
       FROM jsonb_array_elements(v_waiting) WITH ORDINALITY w WHERE (w.value ->> 'date'::text)::date <= p_month_end - v_days;
     IF v_items IS NOT NULL THEN
-      RETURN QUERY SELECT false, v_old, gl_close_money(v_old) || ' in ' || jsonb_array_length(v_items) || CASE WHEN jsonb_array_length(v_items) = 1 THEN ' receipt' ELSE ' receipts' END
-        || ' from more than ' || v_days || ' days before month end is not deposited. Match the deposit, or say where the money is.', v_items;
+      RETURN QUERY SELECT false, v_old, gl_close_money(v_old) || ' received more than ' || v_days || ' days before month end is not deposited (' || jsonb_array_length(v_items)
+        || CASE WHEN jsonb_array_length(v_items) = 1 THEN ' receipt' ELSE ' receipts' END || '). Match the deposit, or say where the money is.', v_items;
       RETURN;
     END IF;
     RETURN QUERY SELECT true, 0::bigint, CASE WHEN v_bal = 0 THEN 'Every receipt has been deposited.' ELSE gl_close_money(v_bal) || ' received in the last ' || v_days || ' days is waiting for deposit.' END, NULL::jsonb;
