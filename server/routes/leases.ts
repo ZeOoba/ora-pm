@@ -1,10 +1,11 @@
-import { Hono } from 'hono'
+import { Hono, type Context } from 'hono'
 import { getDb } from '../db/client'
 import {
-  LeaseInsertSchema, LeaseUpdateSchema, LeaseAmendmentInsertSchema, LeaseNoticeInsertSchema,
+  LeaseInsertSchema, LeaseUpdateSchema, LeaseAmendmentInsertSchema, LeaseExtensionSchema, LeaseNoticeInsertSchema,
 } from '../lib/schemas'
 import { dbError } from '../lib/api-error'
 import { scheduledLeaseEditProblem, type LeaseMoneyFields, type LeaseScheduleShape } from '../lib/lease-edit-guard'
+import { planLeaseExtension, type ExtensionInput, type ExtensionState } from '../lib/lease-extension'
 import { parseListQuery, listErrorResponse } from '../lib/list-query'
 
 type Env = { SUPABASE_URL: string; SUPABASE_SERVICE_ROLE_KEY: string }
@@ -118,6 +119,88 @@ leasesRouter.post('/:id/amendments', async (c) => {
   if (error) return dbError(c, error, 'Failed to create amendment')
   return c.json({ data }, 201)
 })
+
+// ── Lease extension (docs/plans/2026-12-22-lease-extension-plan.md) ───────────
+// preview and save read the same rows and run the same planner, so what was reviewed is what is saved.
+async function loadExtensionState(db: ReturnType<typeof getDb>, id: string, today: string): Promise<{ state: ExtensionState } | { error: { message: string; code?: string } } | { missing: true }> {
+  const { data: lease, error } = await db.from('leases')
+    .select('id, status, unit_id, start_date, end_date, base_rent_monthly, cam_estimate_monthly').eq('id', id).maybeSingle()
+  if (error) return { error }
+  if (!lease) return { missing: true }
+  const [rent, recurring, concessions, others, notices, cpi] = await Promise.all([
+    db.from('lease_rent_schedule').select('id, effective_start, effective_end, base_rent_monthly, superseded_at').eq('lease_id', id),
+    db.from('lease_recurring_charges').select('id, type, charge_code, description, amount_monthly, effective_start, effective_end, superseded_at').eq('lease_id', id),
+    db.from('lease_concessions').select('charge_type, period_start, period_end, kind, value, reason, clause_ref, superseded_at').eq('lease_id', id),
+    db.from('leases').select('id, status, start_date, end_date, tenants(name)').eq('unit_id', lease.unit_id).neq('id', id).in('status', ['active', 'pending']),
+    db.from('lease_critical_dates').select('critical_date').eq('lease_id', id).in('kind', ['option_notice', 'termination_notice']).gte('critical_date', today).order('critical_date'),
+    db.from('lease_escalation_rules').select('applies_until').eq('lease_id', id).eq('kind', 'cpi').is('superseded_at', null),
+  ])
+  const readErr = rent.error ?? recurring.error ?? concessions.error ?? others.error ?? notices.error ?? cpi.error
+  if (readErr) return { error: readErr }
+  // PostgREST may return NUMERIC as a string; the engine refuses anything but a finite number.
+  const state: ExtensionState = {
+    lease: { ...lease, base_rent_monthly: Number(lease.base_rent_monthly), cam_estimate_monthly: Number(lease.cam_estimate_monthly) },
+    rent: (rent.data ?? []).map((r) => ({ ...r, base_rent_monthly: Number(r.base_rent_monthly) })),
+    recurring: (recurring.data ?? []).map((r) => ({ ...r, amount_monthly: Number(r.amount_monthly) })),
+    concessions: (concessions.data ?? []).map((r) => ({ ...r, value: r.value === null ? null : Number(r.value) })),
+    others: (others.data ?? []).map((o) => ({
+      status: o.status, start_date: o.start_date, end_date: o.end_date,
+      tenant: (o.tenants as unknown as { name: string } | null)?.name ?? 'Another tenant',
+    })),
+    openNotices: (notices.data ?? []).map((n) => n.critical_date as string),
+    cpiUntil: (cpi.data ?? []).map((r) => (r.applies_until as string | null) ?? lease.end_date).sort().at(-1) ?? null,
+  }
+  return { state }
+}
+
+const EXTEND_REFUSALS: Record<string, { status: 404 | 409; error: string }> = {
+  lease_not_found: { status: 404, error: 'Lease not found' },
+  not_active: { status: 409, error: 'Only an active lease can be extended.' },
+  changed: { status: 409, error: 'This lease was changed since you opened it. Reload and check it before extending.' },
+  unit_occupied: { status: 409, error: 'Another active or pending lease on this suite overlaps the new term.' },
+}
+
+async function handleExtension(c: Context<{ Bindings: Env }>, save: boolean) {
+  const parsed = LeaseExtensionSchema.safeParse(await c.req.json().catch(() => null))
+  if (!parsed.success) return c.json({ error: parsed.error.flatten().fieldErrors }, 422)
+  const id = c.req.param('id') as string
+  if (!/^[0-9a-f-]{36}$/i.test(id)) return c.json({ error: 'Lease not found' }, 404)
+  const db = getDb(c.env)
+  const input: ExtensionInput = parsed.data
+  const today = new Intl.DateTimeFormat('en-CA', { timeZone: 'America/New_York' }).format(new Date())
+  const loaded = await loadExtensionState(db, id, today)
+  if ('error' in loaded) return dbError(c, loaded.error, 'Failed to read the lease')
+  if ('missing' in loaded) return c.json({ error: 'Lease not found' }, 404)
+  const { state } = loaded
+  const result = planLeaseExtension(state, input, today)
+  if ('problem' in result) return c.json({ error: result.problem }, 409)
+  if (!save) return c.json({ data: result.preview })
+
+  const active = (rows: { id: string; superseded_at?: string | null }[]) => rows.filter((r) => !r.superseded_at).map((r) => r.id)
+  const { data, error } = await db.rpc('extend_lease', {
+    p: {
+      lease_id: id,
+      expected_end_date: state.lease.end_date,
+      expected_base_rent: state.lease.base_rent_monthly,
+      expected_cam: state.lease.cam_estimate_monthly,
+      expected_rent_ids: active(state.rent),
+      expected_recurring_ids: active(state.recurring),
+      new_end_date: input.new_end_date,
+      effective_date: input.rent_steps[0].effective_start,
+      ...result.plan,
+      option_notice_date: input.option_notice_date ?? null,
+      option_notice_description: input.option_notice_description ?? null,
+    },
+  })
+  if (error) return dbError(c, error, 'Failed to extend the lease; nothing was saved')
+  const outcome = String((data as { outcome?: string } | null)?.outcome ?? '')
+  if (outcome === 'extended') return c.json({ data: { ...(data as object), preview: result.preview } })
+  const refusal = EXTEND_REFUSALS[outcome]
+  if (refusal) return c.json({ error: refusal.error }, refusal.status)
+  return c.json({ error: 'Failed to extend the lease; nothing was saved' }, 500)
+}
+leasesRouter.post('/:id/extension/preview', (c) => handleExtension(c, false))
+leasesRouter.post('/:id/extension', (c) => handleExtension(c, true))
 
 // GET /api/leases/:id/notices
 leasesRouter.get('/:id/notices', async (c) => {

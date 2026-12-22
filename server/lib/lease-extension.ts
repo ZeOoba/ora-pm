@@ -1,0 +1,199 @@
+// Lease extension planner (docs/plans/2026-12-22-lease-extension-plan.md). PURE: no I/O.
+//
+// Turns "the lease now runs to X at these rents" into the exact schedule rows to retire and add, which
+// extend_lease() (migration 0042) applies in one transaction. The billing engine is run over every affected
+// month first: an extension that could not bill is refused here, before anything is written.
+import { computeScheduledLines, hasSchedule, isoDayNumber, type ConcessionRow, type LeaseSchedule, type RecurringChargeRow, type RentScheduleRow } from './rent-schedule'
+
+export interface ExtensionInput {
+  /** The end date the person was looking at; a different one now means the lease changed underneath them. */
+  expected_end_date: string
+  new_end_date: string
+  /** Each rent runs until the day before the next one; the last runs to the new end date. */
+  rent_steps: { effective_start: string; base_rent_monthly: number }[]
+  /** CAM per month from the first new rent date; null/undefined leaves CAM as it is. */
+  cam_estimate_monthly?: number | null
+  option_notice_date?: string | null
+  option_notice_description?: string | null
+}
+
+type StoredRent = RentScheduleRow & { id: string }
+
+export interface ExtensionState {
+  lease: { id: string; status: string; start_date: string; end_date: string; base_rent_monthly: number; cam_estimate_monthly: number }
+  /** Every row, superseded or not: any row at all puts the lease on schedule billing. */
+  rent: StoredRent[]
+  recurring: RecurringChargeRow[]
+  concessions: ConcessionRow[]
+  /** Active and pending leases on the same suite, this one excluded. */
+  others: { tenant: string; status: string; start_date: string; end_date: string }[]
+  /** Option and termination notice dates still ahead. */
+  openNotices: string[]
+  /** Last day an active CPI rule applies, or null when there is none. */
+  cpiUntil: string | null
+}
+
+/** copy_of: the retired row this one continues (keeps its source, type, description and charge code). */
+export interface RentInsert { copy_of: string | null; effective_start: string; effective_end: string; base_rent_monthly: number }
+export interface RecurringInsert { copy_of: string | null; effective_start: string; effective_end: string; amount_monthly: number }
+export interface ExtensionPlan {
+  supersede_rent: string[]
+  insert_rent: RentInsert[]
+  supersede_recurring: string[]
+  insert_recurring: RecurringInsert[]
+  /** What the lease record should show as of today; billing reads the schedule. */
+  base_rent_today: number
+  cam_today: number
+}
+export interface MonthTotal { period: string; total: number }
+export interface ExtensionPreview {
+  rent: { effective_start: string; effective_end: string; base_rent_monthly: number }[]
+  /** Months in the added term that have already passed: nothing posts them automatically. */
+  past_months: MonthTotal[]
+  next_month: MonthTotal | null
+  warnings: string[]
+}
+export type ExtensionResult =
+  | { problem: string }
+  | { plan: ExtensionPlan; preview: ExtensionPreview; after: LeaseSchedule; legacyCam: number }
+
+const DAY_MS = 86_400_000
+const isoOf = (n: number) => new Date(n * DAY_MS).toISOString().slice(0, 10)
+const day = (iso: string) => isoDayNumber(iso) as number
+const addDays = (iso: string, n: number) => isoOf(day(iso) + n)
+const isActive = (r: { superseded_at?: string | null }) => r.superseded_at === null || r.superseded_at === undefined
+const cents = (n: number) => Math.round(n * 100)
+const monthIndex = (iso: string) => Number(iso.slice(0, 4)) * 12 + Number(iso.slice(5, 7)) - 1
+const periodOf = (m: number) => `${Math.floor(m / 12)}-${String((m % 12) + 1).padStart(2, '0')}`
+const MAX_YEARS = 30
+/** 2027-03-01 -> Mar 1, 2027: these messages are read by a person. */
+const say = (iso: string) => new Date(`${iso}T00:00:00Z`).toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric', timeZone: 'UTC' })
+
+export function planLeaseExtension(s: ExtensionState, inp: ExtensionInput, today: string): ExtensionResult {
+  const no = (problem: string): ExtensionResult => ({ problem })
+  const { lease } = s
+  const steps = inp.rent_steps
+
+  if (lease.end_date !== inp.expected_end_date) return no(`This lease was changed since you opened it: it now ends ${lease.end_date}. Reload and check it.`)
+  if (lease.status !== 'active') return no(`Only an active lease can be extended; this one is ${lease.status}.`)
+  if ([inp.new_end_date, ...steps.map((r) => r.effective_start)].some((d) => isoDayNumber(d) === null)) return no('One of the dates is not a real calendar date.')
+  if (inp.new_end_date <= lease.end_date) return no(`The new end date must be after the current one (${lease.end_date}).`)
+  if (monthIndex(inp.new_end_date) - monthIndex(lease.end_date) > MAX_YEARS * 12) return no(`The new end date is more than ${MAX_YEARS} years out. Check the year.`)
+  if (steps.length === 0) return no('Enter the rent for the extension.')
+  const from = steps[0].effective_start
+  const latestStart = addDays(lease.end_date, 1)
+  if (from <= lease.start_date) return no(`The first new rent must start after the lease start (${lease.start_date}).`)
+  if (from > latestStart) return no(`The first new rent must start by ${latestStart}, the day after the current end date, or the days between would not bill.`)
+  if (steps.some((r, i) => i > 0 && r.effective_start <= steps[i - 1].effective_start)) return no('Put the rent steps in date order, one per date.')
+  if (steps.some((r) => r.effective_start > inp.new_end_date)) return no(`Every rent step must start on or before the new end date (${inp.new_end_date}).`)
+  if (steps.some((r) => !Number.isFinite(r.base_rent_monthly) || r.base_rent_monthly < 0)) return no('Every rent step needs an amount.')
+  if (inp.option_notice_date) {
+    if (isoDayNumber(inp.option_notice_date) === null) return no('The option notice date is not a real calendar date.')
+    if (inp.option_notice_date > inp.new_end_date) return no('The option notice date must be on or before the new end date.')
+  }
+  const clash = s.others.find((o) => o.start_date <= inp.new_end_date && o.end_date >= lease.start_date)
+  if (clash) return no(`${clash.tenant} has a ${clash.status} lease on this suite from ${clash.start_date} to ${clash.end_date}, which overlaps this one.`)
+
+  const before = addDays(from, -1)
+  const plan: ExtensionPlan = { supersede_rent: [], insert_rent: [], supersede_recurring: [], insert_recurring: [], base_rent_today: lease.base_rent_monthly, cam_today: lease.cam_estimate_monthly }
+
+  // Rent: keep what ends before the first new rent, cut the row it falls in, retire the rest.
+  const scheduled = hasSchedule({ rent: s.rent, recurring: s.recurring, concessions: s.concessions })
+  const activeRent = s.rent.filter(isActive)
+  if (scheduled && activeRent.length === 0) return no('This lease has a rent schedule with no active rent in it, so it cannot bill. Fix the schedule first.')
+  if (!scheduled) {
+    plan.insert_rent.push({ copy_of: null, effective_start: lease.start_date, effective_end: before, base_rent_monthly: lease.base_rent_monthly })
+  }
+  const cut = <T extends { id: string; effective_start: string; effective_end: string }>(rows: T[], retire: string[], keep: (r: T) => void) => {
+    for (const r of rows) {
+      if (r.effective_end < from) continue
+      retire.push(r.id)
+      if (r.effective_start < from) keep(r)
+    }
+  }
+  cut(activeRent, plan.supersede_rent, (r) => plan.insert_rent.push({ copy_of: r.id, effective_start: r.effective_start, effective_end: before, base_rent_monthly: r.base_rent_monthly }))
+  steps.forEach((r, i) => plan.insert_rent.push({
+    copy_of: null, effective_start: r.effective_start,
+    effective_end: i + 1 < steps.length ? addDays(steps[i + 1].effective_start, -1) : inp.new_end_date, base_rent_monthly: r.base_rent_monthly,
+  }))
+
+  // CAM: either the lease's flat amount or cam_estimate rows govern every month, never both (rent-schedule.ts).
+  const activeRec = s.recurring.filter(isActive)
+  const camRows = activeRec.filter((r) => r.type === 'cam_estimate')
+  const newCam = inp.cam_estimate_monthly ?? null
+  const camChanges = newCam !== null && (camRows.length > 0 || cents(newCam) !== cents(lease.cam_estimate_monthly))
+  if (camChanges) {
+    if (camRows.length === 0 && lease.cam_estimate_monthly > 0) {
+      plan.insert_recurring.push({ copy_of: null, effective_start: lease.start_date, effective_end: before, amount_monthly: lease.cam_estimate_monthly })
+    }
+    cut(camRows, plan.supersede_recurring, (r) => plan.insert_recurring.push({ copy_of: r.id, effective_start: r.effective_start, effective_end: before, amount_monthly: r.amount_monthly }))
+    if (newCam > 0) plan.insert_recurring.push({ copy_of: null, effective_start: from, effective_end: inp.new_end_date, amount_monthly: newCam })
+  }
+  // Everything else that ran to the old end keeps running. A row that ended earlier was ended on purpose.
+  for (const r of activeRec) {
+    if (camChanges && r.type === 'cam_estimate') continue
+    if (r.effective_end < lease.end_date || r.effective_end >= inp.new_end_date) continue
+    plan.supersede_recurring.push(r.id)
+    plan.insert_recurring.push({ copy_of: r.id, effective_start: r.effective_start, effective_end: inp.new_end_date, amount_monthly: r.amount_monthly })
+  }
+
+  const byId = new Map(activeRec.map((r) => [r.id, r]))
+  const after: LeaseSchedule = {
+    rent: [...activeRent.filter((r) => !plan.supersede_rent.includes(r.id)), ...plan.insert_rent],
+    recurring: [
+      ...activeRec.filter((r) => !plan.supersede_recurring.includes(r.id)),
+      ...plan.insert_recurring.map((r, i) => {
+        const src = r.copy_of ? byId.get(r.copy_of)! : { type: 'cam_estimate' as const, charge_code: null, description: 'CAM Estimate' }
+        return { id: `new-${i}`, type: src.type, charge_code: src.charge_code, description: src.description, amount_monthly: r.amount_monthly, effective_start: r.effective_start, effective_end: r.effective_end }
+      }),
+    ],
+    concessions: s.concessions.filter(isActive),
+  }
+
+  const covering = <T extends { effective_start: string; effective_end: string }>(rows: T[], d: string) => rows.find((r) => r.effective_start <= d && d <= r.effective_end)
+  plan.base_rent_today = covering(after.rent, today)?.base_rent_monthly ?? lease.base_rent_monthly
+  const camAfter = after.recurring.filter((r) => r.type === 'cam_estimate')
+  if (camAfter.length > 0) plan.cam_today = covering(camAfter, today)?.amount_monthly ?? 0
+  else if (camChanges) plan.cam_today = newCam
+
+  // The same engine that posts charges, over the month before the change through the new end.
+  const totals = new Map<string, number>()
+  for (let m = monthIndex(before); m <= monthIndex(inp.new_end_date); m++) {
+    const out = computeScheduledLines({ schedule: after, leaseStartDate: lease.start_date, leaseEndDate: inp.new_end_date,
+      legacyCamMonthly: plan.cam_today, periodYear: Math.floor(m / 12), periodMonth: (m % 12) + 1 })
+    if ('exception' in out) return no(`The rent schedule would not bill for ${periodOf(m)}: ${out.exception.detail}.`)
+    totals.set(periodOf(m), out.lines.reduce((n, l) => n + cents(l.amount), 0) / 100)
+  }
+  const month = (m: number): MonthTotal => ({ period: periodOf(m), total: totals.get(periodOf(m)) ?? 0 })
+  const thisMonth = monthIndex(today)
+  const past: MonthTotal[] = []
+  // A month the old term ended inside may already be billed in part; it gets its own warning below.
+  const splitMonth = monthIndex(latestStart) === monthIndex(lease.end_date) && monthIndex(lease.end_date) <= thisMonth
+  for (let m = monthIndex(latestStart) + (splitMonth ? 1 : 0); m <= Math.min(thisMonth, monthIndex(inp.new_end_date)); m++) past.push(month(m))
+
+  const warnings: string[] = []
+  if (splitMonth) {
+    warnings.push(`The old term ended ${say(lease.end_date)}, partway through a month. If that month was already billed, its remaining days will not bill by themselves.`)
+  }
+  if (from <= lease.end_date && monthIndex(from) <= thisMonth) {
+    warnings.push(`The new rent starts ${say(from)}, inside the current term. Months already billed keep the amount that was billed.`)
+  }
+  for (const c of after.concessions) {
+    if (c.period_end >= from) warnings.push(`A concession still applies from ${say(c.period_start)} to ${say(c.period_end)}: ${c.reason}.`)
+  }
+  if (s.cpiUntil !== null && s.cpiUntil < inp.new_end_date) {
+    warnings.push(`This lease has a CPI increase that stops ${say(s.cpiUntil)}. If it continues, enter each new rent when it is known.`)
+  }
+  if (s.openNotices.length > 0) warnings.push(`Notice dates from the old term stay on file: ${s.openNotices.map(say).join('; ')}.`)
+
+  return {
+    plan, after, legacyCam: plan.cam_today,
+    preview: {
+      rent: after.rent.filter((r) => r.effective_end >= from).map(({ effective_start, effective_end, base_rent_monthly }) => ({ effective_start, effective_end, base_rent_monthly }))
+        .sort((a, b) => a.effective_start.localeCompare(b.effective_start)),
+      past_months: past,
+      next_month: thisMonth + 1 <= monthIndex(inp.new_end_date) && totals.has(periodOf(thisMonth + 1)) ? month(thisMonth + 1) : null,
+      warnings,
+    },
+  }
+}
