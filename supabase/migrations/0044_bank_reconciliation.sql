@@ -1319,10 +1319,19 @@ LANGUAGE sql STABLE
 SET search_path = public, pg_temp
 AS $$
   SELECT t.id, t.import_id, t.posted_date, t.amount_cents, t.description, t.check_number, t.bank_ref, m.id, m.kind, m.reason, m.automatic, m.matched_by,
-         (SELECT string_agg(DISTINCT coalesce(e.memo, o.description), '; ') FROM bank_match_lines y
+         -- A deposit names its payers, a posting its accounts, any other match its ledger entries.
+         CASE WHEN m.item_id IS NOT NULL THEN concat_ws('; ',
+           (SELECT string_agg(coalesce(tn.name, e.memo), '; ' ORDER BY coalesce(tn.name, e.memo)) FROM bank_item_sources s
+              JOIN gl_journal_lines l ON l.id = s.journal_line_id JOIN gl_journal_entries e ON e.id = l.entry_id
+              LEFT JOIN payments p ON p.id = coalesce((SELECT g.source_id FROM gl_ar_postings g WHERE g.entry_id = e.id AND g.kind LIKE 'payment%' LIMIT 1),
+                (SELECT v.source_id FROM gl_ar_cash_entries c JOIN gl_ar_cash_events v ON v.id = c.event_id WHERE c.entry_id = e.id AND v.kind LIKE 'payment%' LIMIT 1))
+              LEFT JOIN leases ls ON ls.id = p.lease_id LEFT JOIN tenants tn ON tn.id = ls.tenant_id
+             WHERE s.item_id = m.item_id),
+           (SELECT string_agg(g.qb_name, '; ' ORDER BY i.line_no) FROM bank_item_lines i JOIN gl_accounts g ON g.id = i.account_id WHERE i.item_id = m.item_id))
+         ELSE (SELECT string_agg(DISTINCT coalesce(e.memo, o.description), '; ') FROM bank_match_lines y
             LEFT JOIN gl_journal_lines l ON l.id = y.journal_line_id LEFT JOIN gl_journal_entries e ON e.id = l.entry_id
             LEFT JOIN bank_opening_items o ON o.id = y.opening_item_id
-           WHERE y.match_id = m.id AND y.bank_transaction_id IS NULL)
+           WHERE y.match_id = m.id AND y.bank_transaction_id IS NULL) END
     FROM bank_transactions t LEFT JOIN bank_match_lines x ON x.bank_transaction_id = t.id AND x.live LEFT JOIN bank_matches m ON m.id = x.match_id
    WHERE t.bank_account_id = p_bank_account_id AND t.removed_at IS NULL
      AND (p_from IS NULL OR t.posted_date >= p_from) AND (p_to IS NULL OR t.posted_date <= p_to)

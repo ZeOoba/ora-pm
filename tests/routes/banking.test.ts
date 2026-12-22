@@ -120,7 +120,8 @@ describe('bank matching on the real schema', () => {
   it('a finished statement holds until it is reopened with a reason; undoing a deposit puts the payments back', async () => {
     const lines = await call(`/accounts/${bankId}/lines?month=2026-07`)
     const dep = lines.data.find((l: { amount_cents: number }) => l.amount_cents === 560150)
-    expect(dep).toMatchObject({ match_kind: 'deposit', automatic: true })
+    expect(dep).toMatchObject({ match_kind: 'deposit', automatic: true, matched_to: 'Elm Coffee; Harbor Tile' })
+    expect(lines.data.find((l: { amount_cents: number }) => l.amount_cents === -741822).matched_to).toBe('Interest Expense; Tax Escrow; Mortgage')
     expect(await call(`/matches/${dep.match_id}/undo`, { reason: 'wrong payments' })).toMatchObject({ status: 422, error: expect.stringContaining('reopen that reconciliation') })
     const rec = (await call(`/accounts/${bankId}`)).data.reconciliations[0]
     expect((await call(`/reconciliations/${rec.id}/reopen`, { reason: '' })).status).toBe(422)

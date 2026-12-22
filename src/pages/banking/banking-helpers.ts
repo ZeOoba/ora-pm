@@ -13,7 +13,8 @@ export type RuleLine =
   | { method: 'remainder'; account_id: string }
   | { method: 'interest'; account_id: string; annual_rate_ppm: number; day_count: '30/360' | 'actual/360' | 'actual/365'; loan_account_id: string }
 
-export const dollars = (cents: number) => formatCurrency(cents / 100)
+/** `|| 0` keeps a negated zero from showing as -$0.00. */
+export const dollars = (cents: number) => formatCurrency((cents || 0) / 100)
 /** Cents to the plain text the API reads back exactly. */
 export function centsText(cents: number): string {
   const a = Math.abs(cents)
