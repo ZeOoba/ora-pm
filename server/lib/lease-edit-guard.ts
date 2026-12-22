@@ -36,7 +36,7 @@ export function scheduledLeaseEditProblem(current: LeaseMoneyFields, patch: Leas
   const first = active.reduce((m, r) => (r.effective_start < m ? r.effective_start : m), active[0].effective_start)
   const last = active.reduce((m, r) => (r.effective_end > m ? r.effective_end : m), active[0].effective_end)
   if ('end_date' in patch && patch.end_date && patch.end_date !== current.end_date && patch.end_date > last) {
-    return `The rent schedule ends ${last}; extending the lease past it would stop billing. Add the renewal rent through a lease amendment.`
+    return `The rent schedule ends ${last}; extending the lease past it would stop billing. Use Extend lease on the lease page.`
   }
   if ('start_date' in patch && patch.start_date && patch.start_date !== current.start_date && patch.start_date < first) {
     return `The rent schedule starts ${first}; moving the lease start earlier would stop billing for those days. Change it through a lease amendment.`
