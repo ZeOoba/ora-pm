@@ -7,6 +7,10 @@ import { loadFiles, type TrialFile } from './data'
 
 const EXTENSION_URL = 'https://trial-files.invalid/btree_gist.tar.gz'
 
+/** Whether anything was entered since the page opened. */
+let entered = false
+export const hasEntries = () => entered
+
 export class WasmBlocked extends Error {}
 
 /** The smallest valid module. Compiling it says whether this page may run WebAssembly at all. */
@@ -47,7 +51,11 @@ export async function startEngine(files: TrialFile[], status: (text: string, fra
     if (address === '/api/intake/lease') {
       return Response.json({ error: 'Reading a lease file uses an outside service, so it is not part of the trial version. Use Add Lease instead.' }, { status: 501 })
     }
-    if (address.startsWith('/api/')) return app.request(`https://trial.invalid${address}`, init, env)
+    if (address.startsWith('/api/')) {
+      const res = await app.request(`https://trial.invalid${address}`, init, env)
+      if (res.ok && (init?.method ?? 'GET') !== 'GET') entered = true
+      return res
+    }
     return supabase.fetch(input, init) // refuses every address but its own
   }) as typeof fetch
 

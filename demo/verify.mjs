@@ -15,15 +15,13 @@ if (shots) mkdirSync(shots, { recursive: true })
 
 // No fetch, workers, frames, eval or outside hosts. `sandbox` without allow-same-origin gives the page an opaque origin.
 const policy = (wasm) => ["default-src 'none'", `script-src 'self' 'unsafe-inline'${wasm ? " 'wasm-unsafe-eval'" : ''}`, "style-src 'unsafe-inline'", 'font-src data:', 'img-src data: blob:', "connect-src 'none'"].join('; ')
-const SKELETON = ['<!doctype html><html><head><meta charset=utf8><meta name=viewport content="width=device-width,initial-scale=1,viewport-fit=cover"><style>:root{color-scheme:light;padding:env(safe-area-inset-top,0px) env(safe-area-inset-right,0px) env(safe-area-inset-bottom,0px) env(safe-area-inset-left,0px)}body{margin:0;font:14px system-ui}img{max-width:100%}[hidden]{display:none!important}</style></head><body>', '</body></html>']
-
 const server = createServer((req, res) => {
   const url = new URL(req.url, 'http://x')
   const [, mode, file = ''] = url.pathname.split('/')
   const name = file || 'index.html'
   try {
-    let body = readFileSync(join(dist, name))
-    if (name === 'index.html' && mode !== 'raw') body = SKELETON[0] + body + SKELETON[1]
+    // The cover page is not part of this build; a stand-in shows that the link back to it works.
+    const body = name === 'index.html' ? '<!doctype html><title>Cover</title><h1>Cover page</h1><a href="trial.html">Open the trial</a>' : readFileSync(join(dist, name))
     const csp = policy(mode !== 'nowasm') + (mode === 'sandbox' ? '; sandbox allow-scripts allow-forms' : '')
     res.writeHead(200, { 'Content-Type': `${name.endsWith('.js') ? 'text/javascript' : 'text/html'}; charset=utf-8`, 'Content-Security-Policy': csp })
     res.end(body)
@@ -33,7 +31,7 @@ await new Promise((r) => server.listen(0, '127.0.0.1', r))
 const base = `http://127.0.0.1:${server.address().port}`
 const browser = await chromium.launch()
 const problems = []
-const headingOnly = new Set() // modules whose screens are not merged yet
+const unbuilt = new Set()
 
 async function open(mode, width) {
   const context = await browser.newContext({ viewport: { width, height: width < 600 ? 780 : 900 }, deviceScaleFactor: 1 })
@@ -45,7 +43,7 @@ async function open(mode, width) {
   // The host's save dialog, as the page sees it: window.claude.use('downloads').
   await page.addInitScript(() => { window.saved = []; window.claude = { use: async (n) => (n === 'downloads' ? { save: async ({ filename, data }) => { window.saved.push([filename, data.size]) } } : null) } })
   const t = Date.now()
-  await page.goto(`${base}/${mode}/`)
+  await page.goto(`${base}/${mode}/trial.html`)
   return { page, context, started: async () => { await page.getByRole('note').waitFor({ timeout: 60_000 }); console.log(`${where()}: ready in ${((Date.now() - t) / 1000).toFixed(1)} s`) } }
 }
 
@@ -77,10 +75,11 @@ async function walk(mode, width) {
     }))
     if (/Something went wrong|Failed to|Couldn.t load|Unexpected Application Error/i.test(s.text)) problems.push(`${width}px ${path}: shows an error: ${s.text.match(/.{0,60}(Something went wrong|Failed to|Couldn.t load|Unexpected Application Error).{0,80}/i)?.[0]}`)
     if (!s.text.trim()) problems.push(`${width}px ${path}: blank`)
-    else if (s.text.trim().length < 20) headingOnly.add(path)
+    else if (s.text.trim().length < 20) problems.push(`${width}px ${path}: heading only`)
+    if (/Not built yet/.test(s.text)) unbuilt.add(path)
     if (s.label !== 0) problems.push(`${width}px ${path}: the sample label is not at the top`)
     if (s.wide > 0) problems.push(`${width}px ${path}: page scrolls sideways by ${s.wide}px`)
-    if (shots && mode === 'wrapped') await page.screenshot({ path: join(shots, `${width}-${path === '/' ? 'today' : path.slice(1).replaceAll('/', '-')}.png`) })
+    if (shots && mode === 'page') await page.screenshot({ path: join(shots, `${width}-${path === '/' ? 'today' : path.slice(1).replaceAll('/', '-')}.png`) })
   }
   console.log(`${mode} ${width}px: ${paths.length} pages`)
   return { page, context, menu, nav }
@@ -88,7 +87,7 @@ async function walk(mode, width) {
 
 // Every page at both widths, then a real entry: record a payment, see it in the list, reset, see it gone.
 for (const width of [1280, 375]) {
-  const { page, context, menu, nav } = await walk('wrapped', width)
+  const { page, context, menu, nav } = await walk('page', width)
   const go = async (path) => { await menu(); await nav().locator(`nav a[href="${path}"]`).click(); await settle(page) }
   const main = page.getByRole('main')
   const picture = async (name) => { if (shots) await page.screenshot({ path: join(shots, `${width}-${name}.png`) }) }
@@ -130,6 +129,18 @@ for (const width of [1280, 375]) {
   await expect('confirmation of the posting', page.getByText('Posted 1 item'))
   await picture('ar-posted')
 
+  // Approve the bill that waits, then try to leave: the page warns before entries are lost.
+  await go('/books/bills')
+  await main.getByRole('button', { name: 'Needs approval' }).first().click()
+  await main.getByText('PP-5521').first().waitFor()
+  await main.getByRole('button', { name: 'Placeholder Plumbing' }).first().click()
+  await main.getByRole('button', { name: /^Approve/ }).click()
+  await expect('the approved bill', main.getByText('Approved by'))
+  await picture('bill-approved')
+  await page.getByRole('note').getByRole('link', { name: 'Start page' }).click()
+  await page.getByRole('dialog').getByRole('button', { name: 'Stay' }).click()
+  await page.getByRole('dialog').waitFor({ state: 'detached' })
+
   // Saving a file goes through the host; signing out has nowhere to go.
   await go('/tenants')
   await main.getByRole('button', { name: 'Export CSV' }).click()
@@ -151,11 +162,16 @@ for (const width of [1280, 375]) {
   await expect('the payment list', main.getByText('Paper Lantern Test Prints'))
   if (await main.getByText('$1,234.56').count()) problems.push(`${width}px: the payment survived a reset`)
 
+  await page.getByRole('note').getByRole('link', { name: 'Start page' }).click()
+  await page.getByRole('heading', { name: 'Cover page' }).waitFor()
+  await page.getByRole('link', { name: 'Open the trial' }).click()
+  await page.getByRole('note').waitFor({ timeout: 60_000 })
+
   const status = await page.evaluate(async () => (await fetch('/api/leases')).status)
   if (status !== 401) problems.push(`the API answered ${status} without a sign-in`)
   await context.close()
 }
-for (const mode of ['raw', 'sandbox']) {
+for (const mode of ['sandbox']) {
   const { page, context, started } = await open(mode, 1280)
   await started(); await settle(page)
   if (shots) await page.screenshot({ path: join(shots, `${mode}.png`) })
@@ -175,5 +191,5 @@ for (const mode of ['raw', 'sandbox']) {
 await browser.close()
 server.close()
 if (problems.length) { console.error(`\n${problems.length} problem(s):\n${[...new Set(problems)].join('\n')}`); process.exit(1) }
-if (headingOnly.size) console.log(`heading only (module not merged yet): ${[...headingOnly].join(', ')}`)
+if (unbuilt.size) console.log(`not built yet: ${[...unbuilt].join(', ')}`)
 console.log('trial version: every page opened, no console errors, no outside requests')
