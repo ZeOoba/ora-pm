@@ -151,7 +151,8 @@ for (const width of [1280, 375]) {
   await applyCertain()
   await picture('bank-to-settle')
   const settled = (n) => expect(`${n} lines left to settle`, main.getByText(new RegExp(`^${n} lines? for you to settle`)))
-  await settled(5)
+  await settled(6)
+  await press('Yes, post this deposit'); await settled(5) // three checks in one deposit: always a person's click
   await press('Review and post'); await press('Post'); await settled(4) // the loan, by its saved split
   await press('Post it to an account')
   await main.getByLabel('Account 1').selectOption({ label: '5200 Repairs and Maintenance' })
