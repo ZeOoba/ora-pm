@@ -11,7 +11,7 @@ import {
   MAX_STATEMENT_CHARS, hashRefs, maskNumbers, parseBankAmount, planImport, readStatement, sha256Hex,
   type ExistingLine, type SavedLayout,
 } from '../lib/bank-import'
-import { applyRule, matchBank, matchingRule, type BankLine, type BankRule, type OpenItem, type PostingLine, type RuleSuggestion } from '../lib/bank-match'
+import { alreadyInBooks, applyRule, matchBank, matchingRule, type BankLine, type BankRule, type OpenItem, type PostingLine, type RuleSuggestion } from '../lib/bank-match'
 
 type Env = { SUPABASE_URL: string; SUPABASE_SERVICE_ROLE_KEY: string }
 type Ctx = Context<{ Bindings: Env }>
@@ -23,7 +23,7 @@ export const bankingRouter = new Hono<{ Bindings: Env }>()
 // ── Shared ────────────────────────────────────────────────────────────────────────────────────
 const uuid = z.string().refine(isUuid, 'Must be a uuid')
 const isoDate = z.string().refine(isRealIsoDate, 'Must be a real date (YYYY-MM-DD)')
-const reason = z.string().trim().min(3, 'Give a reason').max(300)
+const reason = z.string().trim().min(3, 'Give a reason').max(300).transform(maskNumbers)
 /** Dollars as text, signed, at most two decimals; to exact cents. */
 const money = z.string().max(24).transform((s, ctx) => {
   const n = parseBankAmount(s)
@@ -42,6 +42,7 @@ const NAMED: Record<string, string> = {
   bank_match_lines_ledger_once: 'One of these ledger lines is already matched; refresh the page.',
   bank_match_lines_opening_once: 'One of these starting items is already matched; refresh the page.',
   bank_opening_items_text: 'Leave account numbers out of the description.',
+  bank_items_memo_nonempty: 'Leave account numbers out of the memo.',
   bank_rules_text_check: 'Use at least three characters, and leave account numbers out.',
 }
 /** A rule the database states in plain words is the caller's to fix; anything else is a generic 500. */
@@ -323,7 +324,8 @@ function toMatch(lines: BankLine[], items: OpenItem[], adjustments: PostingLine[
   return { m: { transaction_ids, sources, lines: adjustments, memo: `Deposit: ${lines[0].description}`.slice(0, 200) } }
 }
 
-const PostLine = z.object({ account_id: uuid, amount: nonzero, memo: z.string().trim().max(200).nullish() }).strict()
+const noteText = z.string().trim().max(200).transform(maskNumbers).nullish()
+const PostLine = z.object({ account_id: uuid, amount: nonzero, memo: noteText }).strict()
 
 /** Apply every certain match: preview first, then exactly that list. */
 bankingRouter.post('/accounts/:id/matches/auto', async (c) => {
@@ -378,18 +380,30 @@ bankingRouter.post('/accounts/:id/matches', async (c) => {
   return c.json({ data: { match_ids: data as string[] } }, 201)
 })
 
-const Post = z.object({ transaction_id: uuid, memo: z.string().trim().min(1).max(200), lines: z.array(PostLine).min(1).max(20) }).strict()
+const Post = z.object({
+  transaction_id: uuid, memo: z.string().trim().min(1).max(200).transform(maskNumbers), lines: z.array(PostLine).min(1).max(20),
+  /** A person looked at the open entries of the same amount and says this is a different payment. */
+  not_in_books: z.boolean().default(false),
+}).strict()
 /** Post a bank line the books do not have. Amounts are parts of the bank line and add up to it. */
 bankingRouter.post('/accounts/:id/post', async (c) => {
   const b = await body(c, Post); if ('res' in b) return b.res
   const who = admin(c); if ('res' in who) return who.res
   const db = getDb(c.env)
   const acc = await account(c, db); if ('res' in acc) return acc.res
-  const line = await db.from('bank_transactions').select('id, amount_cents').eq('id', b.data.transaction_id).eq('bank_account_id', acc.a.id).is('removed_at', null).maybeSingle()
+  const line = await db.from('bank_transactions').select('id, posted_date, amount_cents').eq('id', b.data.transaction_id).eq('bank_account_id', acc.a.id).is('removed_at', null).maybeSingle()
   if (line.error) return dbError(c, line.error, 'Failed to load the bank line')
   if (!line.data) return c.json({ error: 'Bank line not found' }, 404)
   const total = line.data.amount_cents as number
   if (sum(b.data.lines.map((l) => l.amount)) !== Math.abs(total)) return c.json({ error: 'The amounts must add up to the bank line' }, 422)
+  if (!b.data.not_in_books) {
+    const open = await loadOpen(db, acc.a.id)
+    if ('error' in open) return dbError(c, open.error, 'Failed to load the bank lines')
+    const same = open.lines.some((l) => l.id === line.data?.id) ? alreadyInBooks({ posted_date: line.data.posted_date as string, amount_cents: total }, open.items) : []
+    if (same.length) {
+      return c.json({ error: `This amount is already in the books: ${same[0].party ?? same[0].description}, ${same[0].date}. Match the line to it, or say it is a different payment.`, data: { in_books: same.slice(0, 5) } }, 409)
+    }
+  }
   const sign = total < 0 ? 1 : -1 // money out debits the chosen accounts; money in credits them
   const { data, error } = await db.rpc('bank_apply_matches', {
     p_bank_account_id: acc.a.id, p_automatic: false, p_matched_by: who.by,
@@ -410,14 +424,13 @@ bankingRouter.post('/matches/:matchId/undo', async (c) => {
 })
 
 // ── Saved splits ──────────────────────────────────────────────────────────────────────────────
-const ruleMemo = z.string().trim().max(200).nullish()
 const RuleLineSchema = z.discriminatedUnion('method', [
-  z.object({ method: z.literal('fixed'), account_id: uuid, cents: z.number().int().min(1).max(1e12), memo: ruleMemo }).strict(),
-  z.object({ method: z.literal('remainder'), account_id: uuid, memo: ruleMemo }).strict(),
-  z.object({ method: z.literal('interest'), account_id: uuid, annual_rate_ppm: z.number().int().min(1).max(500_000), day_count: z.enum(['30/360', 'actual/360', 'actual/365']), loan_account_id: uuid, memo: ruleMemo }).strict(),
+  z.object({ method: z.literal('fixed'), account_id: uuid, cents: z.number().int().min(1).max(1e12), memo: noteText }).strict(),
+  z.object({ method: z.literal('remainder'), account_id: uuid, memo: noteText }).strict(),
+  z.object({ method: z.literal('interest'), account_id: uuid, annual_rate_ppm: z.number().int().min(1).max(500_000), day_count: z.enum(['30/360', 'actual/360', 'actual/365']), loan_account_id: uuid, memo: noteText }).strict(),
 ])
 const Rule = z.object({
-  name: z.string().trim().min(1).max(80), match_text: z.string().trim().min(3).max(100), direction: z.enum(['in', 'out']), memo: z.string().trim().min(1).max(200),
+  name: z.string().trim().min(1).max(80).transform(maskNumbers), match_text: z.string().trim().min(3).max(100), direction: z.enum(['in', 'out']), memo: z.string().trim().min(1).max(200).transform(maskNumbers),
   lines: z.array(RuleLineSchema).min(1).max(20), is_active: z.boolean().default(true),
 }).strict().refine((r) => r.lines.filter((l) => l.method === 'remainder').length <= 1, 'Only one account can take what is left')
 

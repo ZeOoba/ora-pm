@@ -74,10 +74,15 @@ describe('bank matching on the real schema', () => {
 
   it('applies the certain matches after a preview; deposits leave Undeposited Funds', async () => {
     const p = await call(`/accounts/${bankId}/matches/auto`, {})
-    expect(p.data.matches.map((m: { line: { description: string }; items: unknown[]; posts_deposit: boolean }) => [m.line.description, m.items.length, m.posts_deposit]).sort()).toEqual([['CHECK 1002', 1, false], ['REMOTE DEPOSIT', 2, true], ['ZELLE FROM MAPLE AUDIO', 1, true]])
+    expect(p.data.matches.map((m: { line: { description: string }; items: unknown[]; posts_deposit: boolean }) => [m.line.description, m.items.length, m.posts_deposit]).sort()).toEqual([['CHECK 1002', 1, false], ['ZELLE FROM MAPLE AUDIO', 1, true]])
     expect(await balance(UF)).toBe(680150)
     expect(await call(`/accounts/${bankId}/matches/auto`, { apply: true, expected_plan_hash: 'b'.repeat(64) })).toMatchObject({ status: 409 })
     expect((await call(`/accounts/${bankId}/matches/auto`, { apply: true, expected_plan_hash: p.data.plan_hash })).status).toBe(201)
+    // The two checks behind REMOTE DEPOSIT wait for a person, already picked out.
+    expect(await balance(UF)).toBe(560150)
+    const s = (await call(`/accounts/${bankId}/suggestions`)).data.lines.find((l: { description: string }) => l.description === 'REMOTE DEPOSIT').suggestion
+    expect(s).toMatchObject({ certain: false, confidence: 85, item_ids: expect.arrayContaining([expect.any(String), expect.any(String)]) })
+    expect((await call(`/accounts/${bankId}/matches`, { transaction_ids: s.transaction_ids, item_ids: s.item_ids })).status).toBe(201)
     expect(await balance(UF)).toBe(0)
     expect(await call(`/accounts/${bankId}/matches/auto`, { apply: true, expected_plan_hash: p.data.plan_hash })).toMatchObject({ status: 409 })
   })
@@ -120,7 +125,7 @@ describe('bank matching on the real schema', () => {
   it('a finished statement holds until it is reopened with a reason; undoing a deposit puts the payments back', async () => {
     const lines = await call(`/accounts/${bankId}/lines?month=2026-07`)
     const dep = lines.data.find((l: { amount_cents: number }) => l.amount_cents === 560150)
-    expect(dep).toMatchObject({ match_kind: 'deposit', automatic: true, matched_to: 'Elm Coffee; Harbor Tile' })
+    expect(dep).toMatchObject({ match_kind: 'deposit', automatic: false, matched_to: 'Elm Coffee; Harbor Tile' })
     expect(lines.data.find((l: { amount_cents: number }) => l.amount_cents === -741822).matched_to).toBe('Interest Expense; Tax Escrow; Mortgage')
     expect(await call(`/matches/${dep.match_id}/undo`, { reason: 'wrong payments' })).toMatchObject({ status: 422, error: expect.stringContaining('reopen that reconciliation') })
     const rec = (await call(`/accounts/${bankId}`)).data.reconciliations[0]
