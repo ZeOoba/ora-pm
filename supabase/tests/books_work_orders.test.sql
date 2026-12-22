@@ -56,7 +56,7 @@ SELECT pg_temp.must_fail('W7 tenant B notes on tenant A''s request', $q$SELECT w
 SELECT pg_temp.must_fail('W7 tenant B cancels tenant A''s request', $q$SELECT wo_tenant_action(pg_temp.wo(1), '46200000-0000-4000-8000-00000000000b', 'cancel', NULL, NULL, 'B')$q$, 'gl: request not found');
 SELECT wo_tenant_action(pg_temp.wo(1), '46200000-0000-4000-8000-00000000000a', 'note', 'It is worse today', NULL, 'WO Tenant A');
 SELECT pg_temp.must_fail('W7 a tenant changes the urgency by direct SQL', $q$UPDATE work_orders SET urgency = 'emergency', version = version + 1, last_actor_kind = 'tenant', last_actor = 'A' WHERE id = pg_temp.wo(1)$q$, '%add a note instead%');
-SELECT pg_temp.must_fail('a tenant request cannot be hidden from the tenant', $q$SELECT pg_temp.up(1, '{"tenant_visible": false}')$q$, '%work_orders_tenant_opened%');
+SELECT pg_temp.must_fail('a tenant request cannot be hidden from the tenant', $q$SELECT pg_temp.up(1, '{"tenant_visible": false}')$q$, '%stays visible to them%');
 SELECT wo_create('46500000-0000-4000-8000-000000000002', '46000000-0000-4000-8000-000000000001', '46100000-0000-4000-8000-000000000001', '46300000-0000-4000-8000-00000000000a', 'Roof check', 'Look at the seams', NULL, 'roof', 'low', FALSE, NULL, 'admin@example.com', NULL);
 SELECT pg_temp.must_fail('W7 a tenant acts on an order that is not shared', $q$SELECT wo_tenant_action(pg_temp.wo(2), '46200000-0000-4000-8000-00000000000a', 'note', 'hi', NULL, 'A')$q$, 'gl: request not found');
 SELECT pg_temp.must_fail('a shared note on an order that is not shared', $q$SELECT wo_add_note(pg_temp.wo(2), 'hello', TRUE, NULL, 'admin@example.com')$q$, '%not shared%');

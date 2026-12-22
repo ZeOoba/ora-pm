@@ -306,6 +306,13 @@ BEGIN
     RAISE EXCEPTION 'gl: this request is already being worked on; add a note instead' USING ERRCODE = 'restrict_violation';
   END IF;
 
+  IF NEW.opened_by_kind = 'tenant' AND NOT NEW.tenant_visible THEN
+    RAISE EXCEPTION 'gl: the tenant opened this request, so it stays visible to them' USING ERRCODE = 'check_violation';
+  END IF;
+  IF NEW.tenant_visible AND NEW.tenant_id IS NULL THEN
+    RAISE EXCEPTION 'gl: this work order has no tenant to share it with' USING ERRCODE = 'check_violation';
+  END IF;
+
   -- Derived columns: whatever the caller sent is replaced.
   SELECT COALESCE(sum(amount_cents), 0)::bigint INTO NEW.cost_cents FROM work_order_costs WHERE work_order_id = NEW.id AND voided_at IS NULL;
   NEW.respond_by := OLD.respond_by;
