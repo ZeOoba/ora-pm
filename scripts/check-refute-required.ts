@@ -155,6 +155,8 @@ export const FINANCIAL_SOURCE_PATHS: ReadonlySet<string> = new Set([
   'server/lib/rebuild/ledger.ts',
   'server/lib/rebuild/engine.ts',
   'server/lib/rebuild/coverage.ts',
+  'server/lib/rebuild/controls.ts',
+  'server/lib/rebuild/proof.ts',
   'server/lib/rebuild/gaps.ts',
   'server/lib/rebuild/books.ts',
   'server/lib/rebuild/detectors.ts',
