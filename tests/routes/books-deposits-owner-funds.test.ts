@@ -62,6 +62,16 @@ describe('security deposits', () => {
     expect(one.data).toMatchObject({ tenant_owes_cents: 0, movements: [{ what: 'transferred_in', balance_cents: 75000 }, { what: 'applied_rent', balance_cents: 45000 }] })
     const pay = await sb.client.from('payments').select('amount, method, notes').eq('lease_id', L(13))
     expect(pay.data).toEqual([{ amount: 300, method: 'other', notes: 'Security deposit applied' }])
+    // Once posted, receivables and the tenant's own balance agree at month end, and the close checks read clean.
+    await sb.pg.exec('BEGIN')
+    try {
+      await sb.pg.exec(`SELECT gl_post_ar_batch('${E(1)}', '2026-11-30', (SELECT jsonb_agg(x.j ORDER BY x.n) FROM (
+        SELECT 1 AS n, jsonb_build_object('kind', 'charge', 'source_id', id) AS j FROM charges UNION ALL SELECT 2, jsonb_build_object('kind', 'payment', 'source_id', id) FROM payments) x), 't')`)
+      const ar = await sb.pg.query<{ gl: number; app: number }>(`SELECT gl_account_balance('${E(1)}', '${A(1, 2)}', '2026-11-30')::int AS gl, (SELECT sum(deposit_tenant_owes(id, '2026-11-30'))::int FROM leases) AS app`)
+      expect(ar.rows[0]).toEqual({ gl: 0, app: 0 })
+      expect((await sb.pg.query(`SELECT ok, difference_cents::int AS d FROM close_check_deposits('${E(1)}', '2026-11-30')`)).rows).toEqual([{ ok: true, d: 0 }])
+    } finally { await sb.pg.exec('ROLLBACK') }
+    expect((await sb.pg.query(`SELECT ok FROM close_check_deposits('${E(1)}', '2026-11-30')`)).rows).toEqual([{ ok: false }])
     // Voided: the payment goes, the balance returns.
     expect((await call(`/api/deposits/events/${id('f', 4)}/void`, { body: { void_date: '2026-11-06', reason: 'wrong lease' } })).status).toBe(200)
     expect((await call(`/api/deposits/leases/${L(13)}`)).data).toMatchObject({ tenant_owes_cents: 30000 })

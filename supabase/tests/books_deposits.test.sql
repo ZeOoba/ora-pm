@@ -156,6 +156,16 @@ END $$;
 SELECT gl_post_ar_batch(pg_temp.id('a', 'e', 1), '2026-11-30', jsonb_build_array(jsonb_build_object('kind', 'payment', 'source_id', (SELECT id FROM payments WHERE lease_id = pg_temp.id('a', 'b', 6)))), 't');
 SELECT pg_temp.eq('accrual: income is the rent billed, not billed plus applied', pg_temp.cr('a', 7), 100000);
 SELECT pg_temp.eq('AR in the ledger = AR in the app', -pg_temp.cr('a', 2), (SELECT sum(deposit_tenant_owes(l.id, NULL)) FROM leases l WHERE gl_lease_entity(l.id) = pg_temp.id('a', 'e', 1))::bigint);
+SELECT pg_temp.eq('no deposit record touches receivables itself', (SELECT count(*) FROM gl_document_postings p JOIN gl_journal_lines l ON l.entry_id = p.entry_id WHERE p.doc_type = 'deposit_event' AND l.account_id = pg_temp.id('a', 'c', 2)), 0);
+DO $$ DECLARE d DATE; app BIGINT; gl BIGINT; BEGIN
+  -- The close's tenant-balance check: receivables = the tenant ledger at every date from the application on.
+  FOR d IN SELECT x::date FROM generate_series(DATE '2026-11-15', gl_today(), '1 day') x LOOP
+    SELECT sum(deposit_tenant_owes(l.id, d)) INTO app FROM leases l WHERE gl_lease_entity(l.id) = pg_temp.id('a', 'e', 1);
+    gl := gl_account_balance(pg_temp.id('a', 'e', 1), pg_temp.id('a', 'c', 2), d);
+    IF app <> gl THEN RAISE EXCEPTION 'wrong: on % tenants owe %, receivables %', d, app, gl; END IF;
+  END LOOP;
+  RAISE NOTICE 'ok: an applied deposit lowers receivables and the tenant ledger together, every day';
+END $$;
 SELECT pg_temp.eq('undeposited funds holds only the two checks', -pg_temp.cr('a', 3), 200000);
 SELECT pg_temp.must_fail('S7 an application in the ledger is final', $q$SELECT deposit_void(pg_temp.id('a','3',17), '2026-11-20', 'x', 't')$q$, '%already posted in tenant activity%');
 SELECT pg_temp.must_fail('applying to rent while the billed deposit is unpaid', $q$SELECT deposit_record(gen_random_uuid(), pg_temp.id('a','b',4), 'applied_rent', '2026-11-15', 100, NULL, NULL, NULL, NULL, NULL, 't')$q$, '%still owes $1,500.00 of the billed deposit%');
@@ -192,6 +202,7 @@ SELECT pg_temp.must_fail('S8 a lease with a deposit record stays in its company'
 
 -- Locked month: nothing in, and a void of something there is dated in an open month.
 SELECT gl_lock_period(pg_temp.id('a', 'e', 1), '2026-10-01', 't');
+SELECT pg_temp.must_fail('the opening list stays once a month is locked', $q$SELECT deposit_void_opening(pg_temp.id('a','e',1), 'x', 't')$q$, '%opening deposit list stays%');
 SELECT pg_temp.must_fail('no record in a locked month', $q$SELECT deposit_record(gen_random_uuid(), pg_temp.id('a','b',5), 'received', '2026-10-15', 100, pg_temp.id('a','c',1), NULL, NULL, NULL, NULL, 't')$q$, '%is locked%');
 SELECT pg_temp.must_fail('no void in a locked month', $q$SELECT deposit_void(pg_temp.id('a','3',4), '2026-10-31', 'x', 't')$q$, '%is locked%');
 SELECT deposit_void(pg_temp.id('a', '3', 4), '2026-11-28', 'bounced', 't') IS NOT NULL AS voided;
@@ -310,6 +321,10 @@ DO $$ DECLARE r RECORD; BEGIN
   IF (SELECT count(*) FROM close_check_deposits(gen_random_uuid(), '2026-10-31') WHERE ok = false) <> 1 THEN RAISE EXCEPTION 'wrong close check for an unknown company'; END IF;
 END $$;
 RESET ROLE;
+SELECT pg_temp.eq('close contract: stable, and every table here that it reads has a key to gl_entities',
+  (SELECT count(*) FROM pg_proc WHERE proname IN ('close_check_deposits', 'close_check_affiliates') AND provolatile = 's')
+  + (SELECT count(DISTINCT conrelid) FROM pg_constraint WHERE contype = 'f' AND confrelid = 'gl_entities'::regclass
+      AND conrelid IN ('deposit_events'::regclass, 'owner_transfers'::regclass, 'owner_affiliate_openings'::regclass, 'gl_account_roles'::regclass, 'gl_ar_accounts'::regclass, 'gl_document_postings'::regclass)), 8);
 SELECT pg_temp.eq('no API role can read or call anything here', (SELECT count(*) FROM pg_proc p, unnest(ARRAY['anon', 'authenticated']) r
   WHERE p.pronamespace = 'public'::regnamespace AND (p.proname LIKE 'deposit\_%' OR p.proname LIKE 'close\_check\_%') AND has_function_privilege(r, p.oid, 'EXECUTE'))
   + (SELECT count(*) FROM unnest(ARRAY['anon', 'authenticated']) r WHERE has_table_privilege(r, 'deposit_events', 'SELECT')), 0);

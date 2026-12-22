@@ -72,7 +72,10 @@
 --       owner_affiliate_positions reads each company's own journal, so a pair nets to zero only if the
 --       two sets of books agree.
 --
--- close_check_deposits / close_check_affiliates: the month-end close contract.
+-- close_check_deposits / close_check_affiliates: the month-end close contract. Every table here that they read
+-- has its own key to gl_entities, and every update that can change their answer locks that company row, so
+-- nothing moves while someone signs a month (the close itself holds charges and payments). Lists behind an
+-- opening balance stay once a month is locked.
 -- ORDERING: requires 0023, 0027-0030, 0032, 0042. Independent of 0043 and 0044. Re-runnable.
 
 -- ── Table ──────────────────────────────────────────────────────────────────────────────────────
@@ -494,6 +497,8 @@ AS $$
 DECLARE
   v_free TEXT[] := ARRAY['voided_on', 'voided_by', 'void_reason', 'separate_reason'];
 BEGIN
+  -- An UPDATE does not touch the company row by itself, so wait here for anyone signing its month-end close.
+  PERFORM 1 FROM gl_entities WHERE id = OLD.entity_id FOR SHARE;
   IF TG_OP = 'DELETE' THEN
     RAISE EXCEPTION 'gl: a deposit record cannot be deleted; void it' USING ERRCODE = 'restrict_violation';
   END IF;
@@ -501,6 +506,9 @@ BEGIN
      OR OLD.voided_on IS NOT NULL
      OR (OLD.separate_reason IS NOT NULL AND NEW.separate_reason IS DISTINCT FROM OLD.separate_reason) THEN
     RAISE EXCEPTION 'gl: a deposit record cannot change once posted; void it and record it again' USING ERRCODE = 'restrict_violation';
+  END IF;
+  IF OLD.kind = 'opening' AND NEW.voided_on IS NOT NULL AND EXISTS (SELECT 1 FROM gl_periods WHERE entity_id = OLD.entity_id AND status = 'locked') THEN
+    RAISE EXCEPTION 'gl: a month of this company is locked, so its opening deposit list stays. To correct a lease, record the deposit as moved to another lease' USING ERRCODE = 'restrict_violation';
   END IF;
   RETURN NEW;
 END;
@@ -557,6 +565,8 @@ AS $$
 DECLARE
   v_other UUID;
 BEGIN
+  IF TG_OP <> 'DELETE' AND NEW.role NOT IN ('deposits_held', 'security_deposit', 'due_from_affiliates', 'due_to_affiliates') THEN RETURN NEW; END IF;
+  PERFORM 1 FROM gl_entities WHERE id = (CASE WHEN TG_OP = 'DELETE' THEN OLD.entity_id ELSE NEW.entity_id END) FOR UPDATE;
   IF TG_TABLE_NAME = 'gl_account_roles' THEN
     IF TG_OP <> 'INSERT' AND OLD.role = 'deposits_held' AND (TG_OP = 'DELETE' OR NEW.account_id <> OLD.account_id)
        AND EXISTS (SELECT 1 FROM deposit_events WHERE entity_id = OLD.entity_id) THEN
@@ -564,11 +574,10 @@ BEGIN
     END IF;
     IF TG_OP = 'DELETE' THEN RETURN OLD; END IF;
     IF NEW.role <> 'deposits_held' THEN RETURN NEW; END IF;
-    PERFORM 1 FROM gl_entities WHERE id = NEW.entity_id FOR UPDATE;
     SELECT account_id INTO v_other FROM gl_ar_accounts WHERE entity_id = NEW.entity_id AND role = 'security_deposit';
   ELSE
+    IF TG_OP = 'DELETE' THEN RETURN OLD; END IF;
     IF NEW.role <> 'security_deposit' THEN RETURN NEW; END IF;
-    PERFORM 1 FROM gl_entities WHERE id = NEW.entity_id FOR UPDATE;
     SELECT account_id INTO v_other FROM gl_account_roles WHERE entity_id = NEW.entity_id AND role = 'deposits_held';
   END IF;
   IF v_other IS NOT NULL AND v_other <> NEW.account_id THEN
@@ -580,7 +589,7 @@ $$;
 DROP TRIGGER IF EXISTS gl_account_roles_deposit_guard ON gl_account_roles;
 CREATE TRIGGER gl_account_roles_deposit_guard BEFORE INSERT OR UPDATE OR DELETE ON gl_account_roles FOR EACH ROW EXECUTE FUNCTION deposit_guard_account();
 DROP TRIGGER IF EXISTS gl_ar_accounts_deposit_guard ON gl_ar_accounts;
-CREATE TRIGGER gl_ar_accounts_deposit_guard BEFORE INSERT OR UPDATE ON gl_ar_accounts FOR EACH ROW EXECUTE FUNCTION deposit_guard_account();
+CREATE TRIGGER gl_ar_accounts_deposit_guard BEFORE INSERT OR UPDATE OR DELETE ON gl_ar_accounts FOR EACH ROW EXECUTE FUNCTION deposit_guard_account();
 
 -- The payment an application wrote cannot change or go while the application stands.
 CREATE OR REPLACE FUNCTION deposit_guard_payment() RETURNS trigger
@@ -598,6 +607,24 @@ END;
 $$;
 DROP TRIGGER IF EXISTS payments_deposit_guard ON payments;
 CREATE TRIGGER payments_deposit_guard BEFORE UPDATE OR DELETE ON payments FOR EACH ROW EXECUTE FUNCTION deposit_guard_payment();
+
+-- close_check_deposits reads whether a company's leases state a deposit, so a lease that starts to waits for a
+-- close being signed. (to_jsonb: the ledger's own test schema has no security_deposit column.)
+CREATE OR REPLACE FUNCTION deposit_lease_lock() RETURNS trigger
+LANGUAGE plpgsql
+SET search_path = public, pg_temp
+AS $$
+DECLARE
+  v_new TEXT := to_jsonb(NEW) OPERATOR(pg_catalog.->>) 'security_deposit'::text;
+BEGIN
+  IF v_new IS NOT NULL AND (TG_OP = 'INSERT' OR v_new IS DISTINCT FROM (to_jsonb(OLD) OPERATOR(pg_catalog.->>) 'security_deposit'::text)) THEN
+    PERFORM 1 FROM gl_entities WHERE id = (SELECT p.gl_entity_id FROM units u JOIN properties p ON p.id = u.property_id WHERE u.id = NEW.unit_id) FOR SHARE;
+  END IF;
+  RETURN NEW;
+END;
+$$;
+DROP TRIGGER IF EXISTS leases_deposit_lock ON leases;
+CREATE TRIGGER leases_deposit_lock BEFORE INSERT OR UPDATE ON leases FOR EACH ROW EXECUTE FUNCTION deposit_lease_lock();
 
 -- ── Write path ─────────────────────────────────────────────────────────────────────────────────
 -- p_id is the caller's request id: sending the same record twice records it once.
@@ -1330,6 +1357,15 @@ BEGIN
   END IF;
   IF TG_OP = 'DELETE' THEN
     RAISE EXCEPTION 'gl: this record cannot be deleted; void it' USING ERRCODE = 'restrict_violation';
+  END IF;
+  -- Wait for anyone signing a month-end close of either company (an UPDATE alone would not).
+  IF TG_TABLE_NAME = 'owner_transfers' THEN
+    PERFORM 1 FROM gl_entities WHERE id IN (OLD.from_entity_id, OLD.to_entity_id) ORDER BY id FOR SHARE;
+  ELSE
+    PERFORM 1 FROM gl_entities WHERE id IN (OLD.entity_id, OLD.counterparty_id) ORDER BY id FOR SHARE;
+    IF EXISTS (SELECT 1 FROM gl_periods WHERE entity_id IN (OLD.entity_id, OLD.counterparty_id) AND status = 'locked') THEN
+      RAISE EXCEPTION 'gl: a month of % or % is locked, so the opening balance between them stays', (SELECT name FROM gl_entities WHERE id = OLD.entity_id), (SELECT name FROM gl_entities WHERE id = OLD.counterparty_id) USING ERRCODE = 'restrict_violation';
+    END IF;
   END IF;
   IF (to_jsonb(NEW) OPERATOR(pg_catalog.-) v_free) IS DISTINCT FROM (to_jsonb(OLD) OPERATOR(pg_catalog.-) v_free)
      OR (to_jsonb(OLD) OPERATOR(pg_catalog.->>) 'voided_by'::text) IS NOT NULL THEN

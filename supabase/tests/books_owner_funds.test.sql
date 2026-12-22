@@ -182,6 +182,7 @@ SELECT pg_temp.must_fail('delete a transfer', $q$DELETE FROM owner_transfers$q$,
 
 -- Locked month on ONE side stops both.
 SELECT gl_lock_period(pg_temp.id('b', 'e', 1), '2026-10-01', 't');
+SELECT pg_temp.must_fail('an opening affiliate balance stays once either company has a locked month', $q$SELECT owner_set_affiliate_openings(pg_temp.id('a','e',1), '[]', 't')$q$, '%so the opening balance between them stays%');
 SELECT pg_temp.must_fail('W1 locked in one company', $q$SELECT pg_temp.ic(97, 'a', 'b', 'loan', '2026-10-28', 700)$q$, '%is locked%');
 SELECT pg_temp.eq('and the open company posted nothing', (SELECT count(*) FROM gl_document_postings WHERE doc_id = pg_temp.id('0', '2', 97)), 0);
 
