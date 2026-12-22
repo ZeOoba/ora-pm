@@ -972,7 +972,7 @@ AS $$
     'lines', (SELECT coalesce(jsonb_agg(to_jsonb(l) || jsonb_build_object('account_name', a.qb_name, 'property_name', p.name) ORDER BY l.line_no), '[]'::jsonb)
                 FROM bill_lines l JOIN gl_accounts a ON a.id = l.account_id LEFT JOIN properties p ON p.id = l.property_id WHERE l.bill_id = b.id),
     'payments', (SELECT coalesce(jsonb_agg(jsonb_build_object('payment_id', p.id, 'payment_date', p.payment_date, 'method', p.method, 'reference', p.reference, 'status', p.status,
-                   'applied_cents', x.amount_cents, 'payment_cents', p.amount_cents, 'void_date', p.void_date) ORDER BY p.payment_date, p.id), '[]'::jsonb)
+                   'applied_cents', x.amount_cents, 'payment_cents', p.amount_cents, 'void_date', p.void_date) ORDER BY p.payment_date, p.created_at, p.id), '[]'::jsonb)
                    FROM bill_payment_applications x JOIN bill_payments p ON p.id = x.payment_id WHERE x.bill_id = b.id),
     'warnings', (SELECT coalesce(jsonb_agg(to_jsonb(w)), '[]'::jsonb) FROM ap_bill_warnings(b.id) w))
     FROM bills b JOIN gl_entities e ON e.id = b.entity_id JOIN vendors v ON v.id = b.vendor_id WHERE b.id = p_bill_id
@@ -986,8 +986,8 @@ AS $$
   SELECT jsonb_build_object('total', (SELECT count(*) FROM f), 'rows', coalesce((
     SELECT jsonb_agg((to_jsonb(x) - 'posted_txid' - 'request_id') || jsonb_build_object('entity_name', e.name, 'vendor_name', v.name, 'account_name', a.qb_name,
              'bills', (SELECT jsonb_agg(jsonb_build_object('bill_id', b.id, 'bill_number', b.bill_number, 'kind', b.kind, 'amount_cents', y.amount_cents) ORDER BY b.bill_date, b.id)
-                         FROM bill_payment_applications y JOIN bills b ON b.id = y.bill_id WHERE y.payment_id = x.id)) ORDER BY x.payment_date DESC, x.id)
-      FROM (SELECT * FROM f ORDER BY payment_date DESC, id LIMIT LEAST(GREATEST(p_limit, 1), 500) OFFSET GREATEST(p_offset, 0)) x
+                         FROM bill_payment_applications y JOIN bills b ON b.id = y.bill_id WHERE y.payment_id = x.id)) ORDER BY x.payment_date DESC, x.created_at DESC, x.id)
+      FROM (SELECT * FROM f ORDER BY payment_date DESC, created_at DESC, id LIMIT LEAST(GREATEST(p_limit, 1), 500) OFFSET GREATEST(p_offset, 0)) x
       JOIN gl_entities e ON e.id = x.entity_id JOIN vendors v ON v.id = x.vendor_id LEFT JOIN gl_accounts a ON a.id = x.account_id), '[]'::jsonb))
 $$;
 
