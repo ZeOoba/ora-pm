@@ -43,7 +43,7 @@ type WoRow = {
 function writeError(c: Ctx, err: DbErr, publicMsg: string) {
   const rule = glRuleMessage(err)
   if (!rule) return dbError(c, err, publicMsg)
-  return c.json({ error: rule }, err.code === 'P0002' ? 404 : err.code === '23505' || err.code === '40001' ? 409 : 422)
+  return c.json({ error: rule }, err.code === 'P0002' ? 404 : err.code === '23505' ? 409 : 422)
 }
 
 async function parse<S extends z.ZodTypeAny>(c: Ctx, schema: S): Promise<{ ok: true; data: z.output<S> } | { ok: false; res: Response }> {

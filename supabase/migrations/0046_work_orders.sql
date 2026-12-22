@@ -286,7 +286,7 @@ BEGIN
   END IF;
 
   IF NEW.version <> OLD.version + 1 THEN
-    RAISE EXCEPTION 'gl: this work order changed while you were looking at it; reload and try again' USING ERRCODE = 'serialization_failure';
+    RAISE EXCEPTION 'gl: this work order changed while you were looking at it; reload and try again' USING ERRCODE = 'unique_violation';
   END IF;
   IF ROW(NEW.id, NEW.number, NEW.request_id, NEW.property_id, NEW.unit_id, NEW.lease_id, NEW.tenant_id, NEW.opened_by_kind, NEW.opened_by,
          NEW.title, NEW.description, NEW.access_notes, NEW.requested_urgency, NEW.schedule_id, NEW.schedule_due_on, NEW.created_at)
@@ -648,7 +648,7 @@ BEGIN
     v_count := v_count + 1;
   END LOOP;
   IF p_expected IS NOT NULL AND v_count <> p_expected THEN
-    RAISE EXCEPTION 'gl: the maintenance due has changed; preview it again' USING ERRCODE = 'serialization_failure';
+    RAISE EXCEPTION 'gl: the maintenance due has changed; preview it again' USING ERRCODE = 'unique_violation';
   END IF;
   RETURN v_count;
 END;
@@ -735,7 +735,7 @@ BEGIN
     RAISE EXCEPTION 'gl: work order not found' USING ERRCODE = 'no_data_found';
   END IF;
   IF v_old.version IS DISTINCT FROM p_version THEN
-    RAISE EXCEPTION 'gl: this work order changed while you were looking at it; reload and try again' USING ERRCODE = 'serialization_failure';
+    RAISE EXCEPTION 'gl: this work order changed while you were looking at it; reload and try again' USING ERRCODE = 'unique_violation';
   END IF;
   SELECT k INTO v_bad FROM jsonb_object_keys(p_patch) AS k WHERE k <> ALL (ARRAY['status', 'urgency', 'category', 'vendor_id', 'assignee',
     'scheduled_start', 'scheduled_end', 'estimate_cents', 'approved_cents', 'payer', 'payer_reason', 'tenant_visible']::text[]) LIMIT 1;
@@ -899,7 +899,7 @@ BEGIN
   END IF;
   SELECT count(*) INTO v_count FROM work_order_charges WHERE work_order_id = p_id;
   IF p_attempt IS DISTINCT FROM v_count + 1 THEN
-    RAISE EXCEPTION 'gl: the charges on this work order changed; reload and try again' USING ERRCODE = 'serialization_failure';
+    RAISE EXCEPTION 'gl: the charges on this work order changed; reload and try again' USING ERRCODE = 'unique_violation';
   END IF;
   IF p_amount_cents IS NULL OR p_amount_cents < 1 OR p_amount_cents > 1000000000 THEN
     RAISE EXCEPTION 'gl: enter the amount to charge' USING ERRCODE = 'check_violation';
