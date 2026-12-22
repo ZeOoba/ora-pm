@@ -181,6 +181,16 @@ describe('what is said about a missing amount', () => {
     const quiet = books([jan, mar, bank('01', 0, []), bank('02', 0, []), bank('03', 0, [])], op, [], '2023-03')
     expect(quiet.at('02').corrections.find((k) => k.account === 'Held by Pinecrest')).toBeUndefined()
   })
+  it('a tenant that keeps paying more than its lease says is a charge nobody read, and a tenant that pays ahead is not', () => {
+    const lease = sheet('l', 'lease', ['2023-01-01', '2023-12-31'], [{ type: 'lease_charge', tenant: 'Moss Tools', category: 'rent', from: '2023-01-01', to: '2023-12-31', monthly_cents: 100_00 }])
+    const pays = (each: number, months = 8) => { let open = 0; return Array.from({ length: 12 }, (_, i) => { const m = String(i + 1).padStart(2, '0'); const n = i < months ? each : 0; const end = new Date(Date.UTC(2023, i + 1, 0)).toISOString().slice(0, 10); const p = sheet(`b-${m}`, 'bank_statement', [`2023-${m}-01`, end], [{ type: 'bank_balance', when: 'opening', date: `2023-${m}-01`, amount_cents: open }, ...(n ? [{ type: 'bank_transaction', date: `2023-${m}-05`, amount_cents: n, description: 'ACH MOSS TOOLS' }] : []), { type: 'bank_balance', when: 'closing', date: end, amount_cents: open + n }], { subject: 'op' }); open += n; return p }) }
+    const accrual = { ...noManager, basis: 'accrual' as const }
+    const gap = (x: ReturnType<typeof books>) => x.gapList.find((g) => /a charge on the lease for Moss Tools/.test(g.paper))
+    const over = books([lease, ...pays(130_00, 12)], accrual, [], '2023-12')
+    expect(gap(over)?.paper).toMatch(/it paid \$1,560\.00 .* billed \$1,200\.00/)
+    expect(over.at('12').corrections.map((k) => k.account)).toContain('Rent')
+    expect(gap(books([lease, ...pays(100_00, 12)], accrual, [], '2023-12'))).toBeUndefined()
+  })
   it('a skipped monthly bill stays named while an earlier payment to the same vendor could be hiding its trace', () => {
     const ms = Array.from({ length: 12 }, (_, i) => String(i + 1).padStart(2, '0'))
     const end = (m: string) => new Date(Date.UTC(2023, Number(m), 0)).toISOString().slice(0, 10)

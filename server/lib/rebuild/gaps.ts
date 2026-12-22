@@ -107,7 +107,9 @@ export function gaps(setup: Setup, r: RebuildResult, months: CoverageMonth[]): {
     const rule = c.leasing_commissions
     const isCommission = (f: Fact) => (f.type === 'bill' || f.type === 'manager_payment') && !!rule?.categories.includes(f.category)
     const uncommissioned = rule ? facts.flatMap((f) => (f.type === 'lease_term' && !facts.some((x) => isCommission(x) && r.postedOn.has(x.id) && 'tenant' in x && !!x.tenant && nameKey(x.tenant) === nameKey(f.tenant)) ? [f] : [])) : []
-    const commissionNear = (date: string) => uncommissioned.some((f) => date >= addDays(f.from, -365) && date <= addDays(f.from, 180))
+    // A lease that could not be read, or whose dates were not, may have had one too.
+    const undatedLeases = rule ? mine.filter((p) => p.kind === 'lease' && !p.facts.some((f) => f.type === 'lease_term') && (p.status !== 'readable' || facts.some((f) => f.type === 'lease_term'))) : []
+    const commissionNear = (date: string) => [...uncommissioned.map((f) => f.from), ...undatedLeases.map((p) => p.period_start)].some((from) => date >= addDays(from, -365) && date <= addDays(from, 180))
     const commissionOpen = uncommissioned.length > 0 || facts.some((f) => isCommission(f) && !r.postedOn.has(f.id))
 
     // ── Accounts a kind of paper touches, learned from this company's other papers of that kind ──
@@ -377,9 +379,11 @@ export function gaps(setup: Setup, r: RebuildResult, months: CoverageMonth[]): {
       }
       // On the accrual basis the bill was owed before it was paid, perhaps in an earlier month. So was a tenant's rent, a month at most.
       const since = c.basis !== 'accrual' ? date : early ? addDays(date, -60) : !out && accounts.includes(c.roles.receivable) ? `${monthOf(addDays(`${monthOf(date)}-01`, -1))}-01` : date
+      // Not a payment the lender's statements show, so it may be a fee, billed the month before.
+      const feeEarlier = c.basis === 'accrual' && lender.length > 0 && out && !affiliate && !manager && !facts.some((x) => x.type === 'loan_payment' && x.total_cents === -f.amount_cents) ? unknown([c.roles.loan_fees, c.roles.payable], addDays(date, -60), date) : []
       const bank = c.bank_accounts.find((b) => mine.some((p) => p.subject === b.key && u.fact.startsWith(`${p.id}:`)))?.account
       together(`${sayNobody(text) || u.fact}|${out}|${needs}`, { month: u.month, status: 'not_posted', paper: `${cited} ("${text}"): ${u.reason}; needs ${needs}`, document: s.document,
-        effects: [...effect(bank, f.amount_cents, date), ...unknown(accounts, since, null, rule && accounts.includes(rule.expense) ? lastDay(setup.through) : early && accounts.includes(c.roles.prepaid) ? addDays(date, 366) : date), ...(early && since < date ? unknown([c.roles.payable], since, date) : [])], unplaced: [{ amount_cents: -f.amount_cents, from: since < start ? start : since, to: null }] }, u.amount_cents)
+        effects: [...feeEarlier, ...effect(bank, f.amount_cents, date), ...unknown(accounts, since, null, rule && accounts.includes(rule.expense) ? lastDay(setup.through) : early && accounts.includes(c.roles.prepaid) ? addDays(date, 366) : date), ...(early && since < date ? unknown([c.roles.payable], since, date) : [])], unplaced: [{ amount_cents: -f.amount_cents, from: since < start ? start : since, to: null }] }, u.amount_cents)
     }
     // An opening sheet or a CPA entry balances on paper. When the lines read do not, one was skipped or misread, and by how much is known.
     for (const p of mine) {
@@ -425,6 +429,35 @@ export function gaps(setup: Setup, r: RebuildResult, months: CoverageMonth[]): {
         const m = monthOf(f.date)
         if ([addDays(`${m}-01`, -1), `${m}-01`, addDays(`${m}-28`, 5)].some((d) => billed.has(`${nameKey(f.tenant!)}|${monthOf(d)}`))) continue
         together(`tenant|${nameKey(f.tenant)}`, { month: m, status: 'missing', paper: `the lease or charges for ${f.tenant}: ${usd(f.amount_cents)} received on ${f.source.document} ${placeOf(f.source)}, and nothing says what was billed`, document: null, effects: unknown([c.roles.receivable, ...accountsOf('lease', null).filter((a) => a !== c.roles.deposits_held)], `${monthOf(addDays(`${m}-01`, -1))}-01`, null, lastDay(m)), unplaced: [] }, f.amount_cents)
+      }
+      // A tenant that keeps paying more than it was billed, next month's rent included: a charge on its lease was not read.
+      const tenantsBilled = new Map<string, { name: string; billed: Map<string, number>; got: Map<string, number> }>()
+      const count = (m: Map<string, number>, k: string, n: number) => m.set(k, (m.get(k) ?? 0) + n)
+      for (const f of facts) if (f.type === 'lease_charge' || f.type === 'manager_charge') {
+        const t = tenantsBilled.get(nameKey(f.tenant ?? '')) ?? { name: f.tenant ?? '', billed: new Map<string, number>(), got: new Map<string, number>() }
+        if (!t.name) continue
+        if (f.type === 'manager_charge') count(t.billed, monthOf(f.date), f.amount_cents)
+        else for (const m of monthRange(monthOf(f.from), monthOf(f.to))) count(t.billed, m, f.monthly_cents)
+        tenantsBilled.set(nameKey(t.name), t)
+      }
+      for (const e of entries) for (const l of e.lines) if (l.account === c.roles.receivable && l.credit_cents > 0) for (const p of l.parts) {
+        const f = r.facts.get(p.fact)!
+        const who = f.type === 'bank_transaction' ? [...tenantsBilled.values()].filter((t) => named(t.name, f.description)) : 'tenant' in f && f.tenant ? [tenantsBilled.get(nameKey(f.tenant))].flatMap((t) => (t ? [t] : [])) : []
+        if (who.length === 1 && l.parts.length === 1) count(who[0].got, monthOf(e.date), l.credit_cents)
+      }
+      for (const t of tenantsBilled.values()) {
+        let [billed, got] = [0, 0]
+        let first: string | null = null
+        let [over, most, rises] = [false, 0, 0]
+        // What a tenant owed before these books began is in the opening receivables.
+        const before = entries.filter((e) => e.kind === 'opening').flatMap((e) => e.lines).reduce((n, l) => n + (l.account === c.roles.receivable ? l.debit_cents : 0), 0)
+        for (const m of monthRange(c.books_from, setup.through)) {
+          billed += t.billed.get(m) ?? 0; got += t.got.get(m) ?? 0
+          if (got - before > billed) first ??= m
+          if (got - billed > most) { if (most) rises++; most = got - billed }
+          if (got - before > billed + (t.billed.get(monthOf(addDays(`${m}-28`, 5))) ?? 0)) over = true
+        }
+        if (over && rises >= 2 && first) add({ month: first, status: 'missing', paper: `a charge on the lease for ${t.name}: it paid ${usd(got)} by the end of these books and the papers read billed ${usd(billed)}; a line of the lease may not have been read`, document: null, effects: unknown([c.roles.receivable, ...Object.values(c.categories).filter((a) => type.get(a) === 'income')], `${first}-01`, null, lastDay(setup.through)), unplaced: [] })
       }
       // A vendor that billed in each of the last six months and not in this one. If the bill exists, its payment shows it within weeks.
       const vendors = new Map<string, { name: string; category: string; months: Set<string> }>()
