@@ -12,6 +12,8 @@ vi.mock('@tanstack/react-query', async (orig) => ({
   useQuery: (o: { queryKey: unknown[] }) => { const k = o.queryKey.join(':'); results.keys.push(k); return results.current[k] ?? { isLoading: false, isError: false, data: undefined, refetch: vi.fn() } },
 }))
 import { ComparePage } from '../../src/pages/compare/ComparePage'
+import { entriesLink, offText, statusText } from '../../src/pages/compare/compare-helpers'
+import { parseFilters } from '../../src/pages/financials/financials-helpers'
 
 const ok = (data: unknown) => ({ isLoading: false, isError: false, error: null, data: { data }, refetch: vi.fn() })
 const render = (url: string) => { results.keys = []; return renderToStaticMarkup(createElement(QueryClientProvider, { client: new QueryClient() }, createElement(MemoryRouter, { initialEntries: [url] }, createElement(ComparePage)))) }
@@ -23,10 +25,23 @@ describe('QuickBooks compare page', () => {
   it('opens on the company and month in the link from the close', () => {
     results.current['compare:e1:2025-01'] = ok(month())
     const html = render('/books/compare?entity=e1&month=2025-01')
-    expect(html).toContain('$20.00 left to explain on 1 account.')
+    expect(html).toContain('1 account is off: Repairs by $20.00.')
+    expect(html).toContain('href="/books/financials?report=account&amp;companies=e1&amp;account=a1&amp;range=custom&amp;from=2025-01-01&amp;to=2025-01-31"') // its entries
     expect(html).toContain('Not tied')
     expect(html).toContain('Repairs')
     expect(html).toMatch(/value="2025-01"/)
+  })
+  it('says how much each account is off, never a total that counts one mistake twice', () => {
+    const rows = [{ ...row, qb_name: 'Accounts Payable', unexplained_cents: -43306 }, { ...row, account_id: 'a2', qb_name: 'Utilities', unexplained_cents: 43306 }]
+    results.current['compare:e1:2025-04'] = ok(month({ rows, unexplained_cents: 86612, accounts_open: 2 }))
+    const html = render('/books/compare?entity=e1&month=2025-04')
+    expect(html).toContain('2 accounts are off: Accounts Payable by -$433.06, Utilities by $433.06.')
+    expect(html).not.toContain('866.12')
+    expect([statusText(null), statusText(0), statusText(86612)]).toEqual(['Not imported', 'Tied', 'Not tied'])
+    expect(offText([1, 2, 3, 4, 5].map((n) => ({ qb_name: `A${n}`, unexplained_cents: n * 100 })))).toBe('5 accounts are off: A5 by $5.00, A4 by $4.00, A3 by $3.00, and 2 more below.')
+    // Financials reads the link: one company, one account, that month.
+    const f = parseFilters(new URLSearchParams(entriesLink('11111111-1111-4111-8111-111111111111', '22222222-2222-4222-8222-222222222222', '2024-02').split('?')[1]))
+    expect(f).toMatchObject({ report: 'account', companies: ['11111111-1111-4111-8111-111111111111'], account: '22222222-2222-4222-8222-222222222222', from: '2024-02-01', to: '2024-02-29' })
   })
   it('asks for the file when the month was never imported', () => {
     results.current['compare:e1:2025-02'] = ok(month({ trial_balance: null }))

@@ -73,7 +73,11 @@ describe('a bill paid by another company', () => {
 
     expect((await call(`/ap/payments?entity_id=${oak.id}`)).data).toMatchObject([{ entity_name: 'Elm LLC', payer_name: 'Oak LLC', account_name: 'Checking' }])
     expect((await call(`/ap/bills/${bill}`)).data.payments).toMatchObject([{ payer_name: 'Oak LLC' }])
+    // Dating the void: a month closed in either company counts, and the bill cannot be voided before its payment was.
+    await sb.pg.query(`SELECT gl_lock_period('${oak.id}', '2026-09-01', 'test')`)
+    expect((await call(`/ap/payments/${id}/void-dates`)).data).toMatchObject({ from: '2026-03-20', locked: ['2026-09'] })
     await call(`/ap/payments/${id}/void`, { body: { reason: 'stopped', date: '2026-03-25' } })
+    expect((await call(`/ap/bills/${bill}/void-dates`)).data).toMatchObject({ from: '2026-03-25', locked: [] })
     expect(await affiliates()).toMatchObject([[{ ok: true }], [{ ok: true }]])
     for (const [co, name] of [[elm, 'Due to'], [oak, 'Due from'], [oak, 'Checking']] as const) {
       expect((await sb.client.rpc('gl_account_balance', { p_entity_id: co.id, p_account_id: co.acct[name], p_as_of: '2026-03-25' })).data).toBe(0)

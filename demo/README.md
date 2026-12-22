@@ -19,8 +19,8 @@ PGlite. Sample companies only. Nothing is stored: closing or reloading the page 
 
 ## Last month, as the visitor finds it
 
-Sample Heron is closed. Sample Copper has one difference from QuickBooks: a utility bill entered twice; void it with a date in
-that month. Sample Maple waits for its bank statement, which the Bank matching page offers. `demo:verify` and
+Sample Heron is closed. Sample Copper has one difference from QuickBooks: a utility bill entered twice; voiding it
+offers that month by itself. Sample Maple waits for its bank statement, which the Bank matching page offers. `demo:verify` and
 `tests/demo/seed.test.ts` both do all of it.
 
 A page of the app that is only a heading so far shows "Not built yet" here, without any change to the app.

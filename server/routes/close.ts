@@ -7,6 +7,7 @@ import { getDb } from '../db/client'
 import { dbError } from '../lib/api-error'
 import { canLockPeriods, glRuleMessage, isUuid } from '../lib/gl'
 import { fetchAllPages, POSTGREST_MAX_ROWS } from '../lib/postgrest-paging'
+import { voidDates } from '../lib/void-dates'
 import {
   AcknowledgeSchema, AdoptSchema, ContraSchema, MonthSchema, NoteSchema, ReasonSchema, RecurringRunSchema, RecurringTemplateSchema, SettingsSchema, SignSchema,
   monthsBack, previousMonth, recurringPlanHash,
@@ -155,6 +156,15 @@ closeRouter.post('/recurring/run', async (c) => {
   return c.json({ data: { ...result, applied: true, posted: data as number } }, 201)
 })
 
+closeRouter.get('/recurring/entries/:id/void-dates', async (c) => {
+  const id = c.req.param('id')
+  if (!isUuid(id)) return c.json({ error: 'id must be a uuid' }, 422)
+  const db = getDb(c.env)
+  const { data, error } = await db.from('gl_recurring_entries').select('entity_id, entry_date').eq('id', id).maybeSingle()
+  if (error) return dbError(c, error, 'Failed to load the recurring entry')
+  if (!data) return c.json({ error: 'Not found' }, 404)
+  return voidDates(c, db, [data.entity_id], data.entry_date)
+})
 closeRouter.post('/recurring/entries/:id/void', async (c) => {
   const id = c.req.param('id')
   const by = c.get('adminEmail')

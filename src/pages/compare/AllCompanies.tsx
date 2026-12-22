@@ -31,7 +31,7 @@ export function AllCompanies({ month, onMonth, onOpen }: { month: string; onMont
   return (
     <Card className="space-y-4 p-6">
       <div className="flex flex-wrap items-end justify-between gap-3">
-        <p className="text-sm text-muted-foreground">Dollars left to explain, by month. Choose a month to work on it.</p>
+        <p className="text-sm text-muted-foreground">Where each month stands. Choose a month to see how much each account is off.</p>
         <div>
           <label className="block text-sm font-medium text-foreground" htmlFor="cmp-year">Year</label>
           <select id="cmp-year" value={year} onChange={(e) => onMonth(`${e.target.value}-01`)} className="rounded-md border border-border px-3 py-2 text-sm">{years.map((y) => <option key={y}>{y}</option>)}</select>

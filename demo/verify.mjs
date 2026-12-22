@@ -142,9 +142,21 @@ for (const width of [1280, 375]) {
   await page.getByRole('dialog').waitFor({ state: 'detached' })
 
   // Last month's close, start to finish. Maple: import the sample statement, settle every line, reconcile, answer, sign.
-  const press = (name, root = main) => root.getByRole('button', { name }).first().click()
-  const lastMonth = await page.evaluate(() => { const d = new Date(); return new Date(Date.UTC(d.getFullYear(), d.getMonth(), 0)).toISOString().slice(0, 10) })
-  await go('/books/banking')
+  // The pointer moves off first: a message it rests on stays open, over whatever is under it.
+  const press = async (name, root = main) => { await page.mouse.move(0, 0); await root.getByRole('button', { name }).first().click() }
+  const lastMonth = await page.evaluate(() => { const d = new Date(); return new Date(d.getFullYear(), d.getMonth() - 1, 1).toLocaleDateString('en-US', { month: 'long', year: 'numeric' }) })
+  // Both companies' close pages are opened first and again right after the fixes, so an old result would be caught.
+  await go('/books/close')
+  await press('Sample Copper Works LLC')
+  await expect('the QuickBooks difference', main.getByText('1 item left before this can be signed.'))
+  await press('All companies')
+  await press('Sample Maple Holdings LLC')
+  await expect('warnings that wait for the bank', main.getByText('Finish "Bank reconciled" first.', { exact: false }).nth(1))
+  if (await main.getByLabel(/say why/).count() !== 1) problems.push(`${width}px: Maple should ask for one reason while the bank check is open`)
+  await picture('close-waiting')
+  await main.getByRole('link', { name: 'Open Bank matching' }).click()
+  await expect('the missing statement', main.getByText(`The ${lastMonth} statement is not imported yet`))
+  await picture('bank-no-statement')
   await press('Use this statement')
   await press(/^Import 9 lines/)
   const applyCertain = async () => { await press('Look them over'); await press(/^(Match|Apply)/); await expect('the matches applied', page.getByText(/\d matched/)) }
@@ -157,12 +169,16 @@ for (const width of [1280, 375]) {
   await press('Post it to an account')
   await main.getByLabel('Account 1').selectOption({ label: '5200 Repairs and Maintenance' })
   await press('Post'); await settled(3)
-  await press('Yes, post this deposit'); await settled(1) // one of two equal wires; the other is then certain
-  await applyCertain()
+  await press('Yes, post this deposit'); await settled(2) // one of two equal wires; the other is then certain, and stays here
+  await picture('bank-second-wire')
+  await press('Yes, post this deposit'); await settled(1)
   await press('Review and post'); await press('Post')
   await expect('every bank line matched', main.getByText('Every bank line is matched'))
   await main.getByRole('tab', { name: 'Reconcile' }).click()
   await expect('the statement to agree', main.getByText('Everything agrees to the cent.'))
+  await expect('the payee of an uncleared check', main.getByText(/^Sample .+, check \d+/))
+  await main.getByText('Payments the bank has not cleared').scrollIntoViewIfNeeded()
+  await picture('bank-uncleared')
   await picture('bank-reconciled')
   await press('Finish reconciliation')
   await expect('the finished reconciliation', page.getByText('Reconciliation finished'))
@@ -173,16 +189,24 @@ for (const width of [1280, 375]) {
   await press('Save reason')
   await picture('close-ready')
   await sign('Maple')
-  // Copper: QuickBooks shows a bill entered twice. Void it in its own month, then sign.
+  // Copper: QuickBooks shows a bill entered twice. The comparison leads to its entries; the void offers the bill's own month.
+  await press('All companies')
+  await press('Sample Copper Works LLC')
+  await main.getByRole('link', { name: 'Open QuickBooks compare' }).click()
+  await expect('both accounts named', main.getByText(/^2 accounts are off: /))
+  await picture('compare')
+  await main.getByRole('link', { name: /entries for/ }).first().click()
+  await expect('the entries', main.getByText(/Statement \d/).first())
+  await picture('compare-entries')
   await go('/books/bills')
   await main.getByLabel(/company/i).or(main.locator('select')).first().selectOption({ label: 'Sample Copper Works LLC' })
   await main.getByRole('row', { name: /Statement \d/ }).getByRole('button').first().click()
   await press(/^Void/)
   await page.getByRole('dialog').getByLabel(/Why/).fill('Entered twice')
-  await page.getByRole('dialog').locator('#void-date').fill(lastMonth)
+  await expect('the month that will change', page.getByText(`This changes ${lastMonth}.`))
+  await picture('void')
   await press('Void', page.getByRole('dialog'))
   await expect('the void', page.getByText(/^Voided as of/))
-  await page.waitForTimeout(31_000) // the close page keeps what it loaded for 30 seconds
   await go('/books/close')
   await press('Sample Copper Works LLC')
   await sign('Copper')

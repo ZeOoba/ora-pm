@@ -1,5 +1,6 @@
-import { useState } from 'react'
+import { useMemo, useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import { Link } from 'react-router'
 import { toast } from 'sonner'
 import { api } from '../../lib/api'
 import { Card } from '../../components/ui/Card'
@@ -11,7 +12,7 @@ import { DataTable } from '../../components/data-table/DataTable'
 import { dataTableColumnHelper } from '../../components/data-table/columns'
 import { decodeIif } from '../books/iif-file'
 import { TB_MAX_BYTES, dollars, tbFileProblem } from '../books/opening-balance-helpers'
-import { centsText, monthName, needsAttention, type CarryPlan, type ImportPlan, type MonthData } from './compare-helpers'
+import { centsText, entriesLink, monthName, needsAttention, offText, type CarryPlan, type ImportPlan, type MonthData } from './compare-helpers'
 import type { CompareRow } from '../../../server/lib/compare'
 
 type ApiError = Error & { body?: { error?: unknown; data?: ImportPlan } }
@@ -20,9 +21,10 @@ const say = (e: ApiError) => toast.error(typeof e.body?.error === 'string' ? e.b
 const h = dataTableColumnHelper<CompareRow>()
 const amount = (key: 'ledger_cents' | 'qb_cents' | 'difference_cents' | 'unexplained_cents', header: string) =>
   h.accessor(key, { header, enableSorting: true, cell: ({ row }) => <span className="font-mono">{row.original[key] ? dollars(row.original[key]) : ''}</span> })
-const COLUMNS = [
+const columns = (entityId: string, month: string) => [
   h.accessor('number', { header: 'Number', enableSorting: true, cell: ({ row }) => <span className="font-mono">{row.original.number ?? ''}</span> }),
-  h.accessor('qb_name', { header: 'Account', enableSorting: true }),
+  h.accessor('qb_name', { header: 'Account', enableSorting: true, cell: ({ row: { original: r } }) => (r.account_id
+    ? <Link className="font-medium text-navy underline underline-offset-2" aria-label={`${r.qb_name}: entries for ${monthName(month)}`} to={entriesLink(entityId, r.account_id, month)}>{r.qb_name}</Link> : r.qb_name) }),
   amount('ledger_cents', 'Our books'),
   amount('qb_cents', 'QuickBooks'),
   amount('difference_cents', 'Difference'),
@@ -34,6 +36,7 @@ export function CompareMonth({ entityId, month }: { entityId: string; month: str
   const key = ['compare', entityId, month]
   const q = useQuery({ queryKey: key, queryFn: () => api.get<{ data: MonthData }>(`/compare/${entityId}?month=${month}-01`) })
   const refresh = () => { void qc.invalidateQueries({ queryKey: ['compare'] }) }
+  const table = useMemo(() => columns(entityId, month), [entityId, month])
   const [showAll, setShowAll] = useState(false)
   const [replacing, setReplacing] = useState(false)
   const [explaining, setExplaining] = useState<CompareRow[]>([])
@@ -71,7 +74,7 @@ export function CompareMonth({ entityId, month }: { entityId: string; month: str
             <Badge tone={d.tied ? 'active' : 'warning'}>{d.tied ? 'Tied to QuickBooks' : 'Not tied'}</Badge>
           </div>
           <p className="text-sm text-muted-foreground">
-            {d.tied ? 'Every difference is explained.' : `${dollars(d.unexplained_cents)} left to explain on ${d.accounts_open} account${d.accounts_open === 1 ? '' : 's'}.`} From {d.trial_balance.file_name}.
+            {d.tied ? 'Every difference is explained.' : offText(d.rows)} From {d.trial_balance.file_name}.
           </p>
         </div>
         <div className="flex flex-wrap gap-2">
@@ -82,10 +85,10 @@ export function CompareMonth({ entityId, month }: { entityId: string; month: str
 
       <Card className="space-y-4 p-6">
         <div className="flex flex-wrap items-center justify-between gap-3">
-          <p className="text-sm text-muted-foreground">Debit balances are positive, credit balances negative. Tick the accounts one document explains.</p>
+          <p className="text-sm text-muted-foreground">Debit balances are positive, credit balances negative. Choose an account to see its entries for the month. Tick the accounts one document explains.</p>
           <label className="flex items-center gap-2 text-sm text-foreground"><input type="checkbox" className="size-4 accent-navy" checked={showAll} onChange={(e) => setShowAll(e.target.checked)} />Show accounts that agree</label>
         </div>
-        <DataTable<CompareRow> mode="client" columns={COLUMNS} queryKey={[...key, showAll]} rows={rows} getRowId={(r) => r.account_id ?? 'prior-years'} emptyTitle="No differences"
+        <DataTable<CompareRow> mode="client" columns={table} queryKey={[...key, showAll]} rows={rows} getRowId={(r) => r.account_id ?? 'prior-years'} emptyTitle="No differences"
           emptyMessage="Every account agrees with QuickBooks." csvFilename={`compare-${month}`}
           bulkActions={(selected, clear) => {
             const open = selected.filter((r) => r.account_id && r.unexplained_cents)

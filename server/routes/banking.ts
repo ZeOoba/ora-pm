@@ -5,7 +5,7 @@ import { Hono, type Context } from 'hono'
 import { z } from 'zod'
 import { getDb } from '../db/client'
 import { dbError } from '../lib/api-error'
-import { fetchAllPages, POSTGREST_MAX_ROWS } from '../lib/postgrest-paging'
+import { fetchAllPages, fetchChunked, POSTGREST_MAX_ROWS } from '../lib/postgrest-paging'
 import { glRuleMessage, isRealIsoDate, isUuid, ledgerToday } from '../lib/gl'
 import {
   MAX_STATEMENT_CHARS, hashRefs, maskNumbers, parseBankAmount, planImport, readStatement, sha256Hex,
@@ -241,7 +241,7 @@ bankingRouter.post('/imports/:importId/remove', async (c) => {
 type LineRow = BankLine & { import_id: string; match_id: string | null; match_kind: string | null; match_reason: string | null; automatic: boolean | null; matched_by: string | null; matched_to: string | null }
 type ItemRow = { item_id: string; source: OpenItem['source']; item_date: string; amount_cents: number; description: string; party: string | null; method: string | null; check_number: string | null; can_split: boolean }
 
-async function loadOpen(db: Db, accountId: string): Promise<{ lines: BankLine[]; items: OpenItem[] } | { error: DbErr }> {
+async function loadOpen(db: Db, accountId: string): Promise<{ lines: BankLine[]; items: OpenItem[]; months: string[] } | { error: DbErr }> {
   const [l, i] = await Promise.all([
     rpcAll<LineRow & Record<string, unknown>>(db, 'bank_lines', { p_bank_account_id: accountId, p_from: null, p_to: null }, 'id'),
     rpcAll<ItemRow>(db, 'bank_open_items', { p_bank_account_id: accountId }, 'item_id'),
@@ -249,6 +249,7 @@ async function loadOpen(db: Db, accountId: string): Promise<{ lines: BankLine[];
   const failed = l.error ?? i.error
   if (failed) return { error: failed }
   return {
+    months: [...new Set(l.data.map((x) => x.posted_date.slice(0, 7)))].sort(),
     lines: l.data.filter((x) => x.match_id === null).map(({ id, posted_date, amount_cents, description, check_number }) => ({ id, posted_date, amount_cents, description, check_number })),
     items: i.data.map(({ item_id, item_date, ...x }) => ({ ...x, id: item_id, date: item_date })),
   }
@@ -266,7 +267,7 @@ bankingRouter.get('/accounts/:id/lines', async (c) => {
   return c.json({ data: data.map(({ bank_ref: _ref, ...l }) => l).sort((p, q) => (p.posted_date < q.posted_date ? 1 : p.posted_date > q.posted_date ? -1 : 0)) })
 })
 
-/** The work list: unmatched lines, each with its best suggestion, a saved split or a hint. */
+/** The work list: unmatched lines, each with its best suggestion, a saved split or a hint. `months`: those with any bank line. */
 bankingRouter.get('/accounts/:id/suggestions', async (c) => {
   const db = getDb(c.env)
   const acc = await account(c, db); if ('res' in acc) return acc.res
@@ -299,7 +300,7 @@ bankingRouter.get('/accounts/:id/suggestions', async (c) => {
     }
     lines.push({ ...l, suggestion, hint: found.hints[l.id] ?? null, rule: split })
   }
-  return c.json({ data: { lines, open_items: open.items.sort((a, b) => (a.date < b.date ? -1 : a.date > b.date ? 1 : a.id < b.id ? -1 : 1)), certain_count: found.certain.length } })
+  return c.json({ data: { lines, open_items: open.items.sort((a, b) => (a.date < b.date ? -1 : a.date > b.date ? 1 : a.id < b.id ? -1 : 1)), certain_count: found.certain.length, months: open.months } })
 })
 
 type MatchInput = { transaction_ids: string[]; journal_line_ids?: string[]; opening_item_ids?: string[]; sources?: { journal_line_id: string; amount_cents: number }[]; lines?: PostingLine[]; memo?: string; reason?: string; confidence?: number }
@@ -482,6 +483,25 @@ bankingRouter.delete('/rules/:ruleId', async (c) => {
 // ── Reconciliation ────────────────────────────────────────────────────────────────────────────
 type Outstanding = { kind: string; ref_id: string; item_date: string; description: string; amount_cents: number }
 
+/** Who each uncleared bill payment went to: the ledger line itself says only "check 2020". Keyed by ledger line. */
+async function payees(db: Db, items: Outstanding[]) {
+  const chunk = <T>(ids: string[], get: (some: string[]) => PromiseLike<{ data: T[] | null; error: DbErr | null }>) => fetchChunked<T>([...new Set(ids)], 100, get, { maxRows: POSTGREST_MAX_ROWS })
+  const out = new Map<string, string>()
+  const lines = await chunk(items.filter((i) => i.kind === 'outstanding_check').map((i) => i.ref_id), (ids) => db.from('gl_journal_lines').select('id, entry_id').in('id', ids))
+  if (lines.error) return { data: out, error: lines.error }
+  const docs = await chunk(lines.data.map((l) => l.entry_id as string), (ids) => db.from('gl_document_postings').select('entry_id, doc_id').eq('doc_type', 'bill_payment').in('entry_id', ids))
+  if (docs.error) return { data: out, error: docs.error }
+  const paid = await chunk(docs.data.map((d) => d.doc_id as string), (ids) => db.from('bill_payments').select('id, vendor_id').in('id', ids))
+  if (paid.error) return { data: out, error: paid.error }
+  const vendors = await chunk(paid.data.map((p) => p.vendor_id as string), (ids) => db.from('vendors').select('id, name').in('id', ids))
+  if (vendors.error) return { data: out, error: vendors.error }
+  const name = new Map(vendors.data.map((v) => [v.id, v.name as string]))
+  const byDoc = new Map(paid.data.map((p) => [p.id, name.get(p.vendor_id)]))
+  const byEntry = new Map(docs.data.map((d) => [d.entry_id, byDoc.get(d.doc_id)]))
+  for (const l of lines.data) { const n = byEntry.get(l.entry_id); if (n) out.set(l.id, n) }
+  return { data: out, error: null }
+}
+
 /** One statement: the arithmetic and every outstanding item, live. */
 bankingRouter.get('/accounts/:id/reconciliation', async (c) => {
   const date = c.req.query('statement_date') ?? ''
@@ -499,7 +519,9 @@ bankingRouter.get('/accounts/:id/reconciliation', async (c) => {
   ])
   const failed = sm.error ?? items.error ?? said.error ?? log.error
   if (failed) return dbError(c, failed, 'Failed to load the reconciliation')
-  return c.json({ data: { saved: saved.data, summary: sm.data, items: items.data.sort((a, b) => (a.item_date < b.item_date ? -1 : a.item_date > b.item_date ? 1 : a.ref_id < b.ref_id ? -1 : 1)),
+  const to = await payees(db, items.data)
+  if (to.error) return dbError(c, to.error, 'Failed to load who was paid')
+  return c.json({ data: { saved: saved.data, summary: sm.data, items: items.data.map((i) => ({ ...i, payee: to.data.get(i.ref_id) ?? null })).sort((a, b) => (a.item_date < b.item_date ? -1 : a.item_date > b.item_date ? 1 : a.ref_id < b.ref_id ? -1 : 1)),
     file_balance_cents: said.data?.[0]?.ending_balance_cents ?? null, log: log.data } })
 })
 bankingRouter.post('/accounts/:id/reconciliation', async (c) => {

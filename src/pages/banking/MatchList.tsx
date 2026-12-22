@@ -11,17 +11,19 @@ import { EmptyState } from '../../components/ui/EmptyState'
 import { QueryState } from '../../components/QueryState'
 import { PickMatch } from './PickMatch'
 import { PostLineForm } from './PostLineForm'
-import { dollars, errorText, itemLabel, type BankLine, type LedgerAccount, type OpenItem, type WorkLine, type WorkList } from './banking-helpers'
+import { monthLabel } from '../close/close-helpers'
+import { dollars, errorText, itemLabel, toSettle, type BankLine, type LedgerAccount, type OpenItem, type WorkLine, type WorkList } from './banking-helpers'
 
 type AutoPlan = { matches: { line: BankLine; items: OpenItem[]; reason: string; posts_deposit: boolean }[]; plan_hash: string }
 const PAGE = 50
 const likely = (n: number) => (n >= 75 ? { tone: 'active', word: 'Likely' } as const : n >= 50 ? { tone: 'pending', word: 'Possible' } as const : { tone: 'neutral', word: 'Unlikely' } as const)
 
-export function MatchList({ accountId, accounts, onChanged }: { accountId: string; accounts: LedgerAccount[]; onChanged: () => void }) {
+export function MatchList({ accountId, month, accounts, onChanged }: { accountId: string; month: string; accounts: LedgerAccount[]; onChanged: () => void }) {
   const list = useQuery({ queryKey: ['banking', 'work', accountId], queryFn: () => api.get<{ data: WorkList }>(`/banking/accounts/${accountId}/suggestions`) })
   const [plan, setPlan] = useState<AutoPlan | null>(null)
   const [open, setOpen] = useState<{ id: string; how: 'pick' | 'post' } | null>(null)
   const [shown, setShown] = useState(PAGE)
+  const [seen, setSeen] = useState<ReadonlySet<string>>(new Set())
   const done = () => { setOpen(null); setPlan(null); onChanged() }
   const auto = useMutation({
     mutationFn: (hash: string | null) => api.post<{ data: AutoPlan }>(`/banking/accounts/${accountId}/matches/auto`, hash ? { apply: true, expected_plan_hash: hash } : {}),
@@ -38,10 +40,12 @@ export function MatchList({ accountId, accounts, onChanged }: { accountId: strin
   const byId = new Map(work?.open_items.map((i) => [i.id, i]))
   const names = (s: { item_ids: string[] }) => s.item_ids.map((i) => { const x = byId.get(i); return x ? itemLabel(x) : '' }).join('; ')
   const accountName = (id: string) => accounts.find((a) => a.id === id)?.qb_name ?? 'account'
-  const waiting = work?.lines.filter((l) => !l.suggestion?.certain) ?? []
+  const { waiting, together } = toSettle(work?.lines ?? [], seen)
+  if (waiting.some((l) => !seen.has(l.id))) setSeen(new Set([...seen, ...waiting.map((l) => l.id)]))
+  const imported = work?.months.includes(month) ?? true
   return (
     <QueryState query={list}>
-      {work && work.certain_count > 0 && (
+      {work && together && (
         <Card className="space-y-3 p-4 sm:p-6">
           <div className="flex flex-wrap items-center justify-between gap-3">
             <div>
@@ -69,7 +73,10 @@ export function MatchList({ accountId, accounts, onChanged }: { accountId: strin
           )}
         </Card>
       )}
-      {work && !work.lines.length && <Card><EmptyState title="Every bank line is matched" message="Import the next statement, or finish the reconciliation." /></Card>}
+      {work && !imported && (work.lines.length
+        ? <Card className="p-4 text-sm text-foreground sm:p-6">The {monthLabel(month)} statement is not imported yet. These lines are from other months.</Card>
+        : <Card><EmptyState title={`The ${monthLabel(month)} statement is not imported yet`} message="Import it above. If the bank shows no activity that month, go to Reconcile and enter the ending balance." /></Card>)}
+      {work && imported && !work.lines.length && <Card><EmptyState title="Every bank line is matched" message="Import the next statement, or finish the reconciliation." /></Card>}
       {waiting.length > 0 && (
         <Card className="p-4 sm:p-6">
           <h2 className="text-base font-semibold text-foreground">{waiting.length} line{waiting.length === 1 ? '' : 's'} for you to settle</h2>
@@ -85,7 +92,7 @@ export function MatchList({ accountId, accounts, onChanged }: { accountId: strin
                   </div>
                   {!active && s && (
                     <div className="text-sm">
-                      <p className="break-words text-foreground"><Badge tone={likely(s.confidence).tone}>{likely(s.confidence).word}, {s.confidence}%</Badge> {names(s)}</p>
+                      <p className="break-words text-foreground">{s.certain ? <Badge tone="active">Certain</Badge> : <Badge tone={likely(s.confidence).tone}>{likely(s.confidence).word}, {s.confidence}%</Badge>} {names(s)}</p>
                       <p className="text-muted-foreground">{s.reason}</p>
                     </div>
                   )}

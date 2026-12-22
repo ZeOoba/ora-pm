@@ -92,6 +92,16 @@ export function openChecks(row: Pick<CloseRow, 'checks'>): CloseCheck[] {
   return [...row.checks.filter((k) => k.status === 'failed'), ...row.checks.filter((k) => k.status === 'needs_reason')]
 }
 
+/** Warnings that often clear by themselves once another check is finished: no reason is asked until then. */
+const WAITS_ON: Record<string, string[]> = { undeposited_funds: ['bank'], usual_accounts: ['bank', 'recurring_entries', 'tenant_activity'] }
+
+/** The failed check to finish before this warning means anything, or null. */
+export function waitsFor(check: Pick<CloseCheck, 'key' | 'status'>, checks: CloseCheck[]): CloseCheck | null {
+  if (check.status !== 'needs_reason') return null
+  const first = WAITS_ON[check.key] ?? []
+  return checks.find((k) => k.status === 'failed' && first.includes(k.key)) ?? null
+}
+
 /** "closed Nov 2, day 2" style summary; null while open. */
 export function closedText(row: Pick<CloseRow, 'days_to_close'>): string | null {
   return row.days_to_close === null ? null : row.days_to_close === 1 ? '1 day' : `${row.days_to_close} days`

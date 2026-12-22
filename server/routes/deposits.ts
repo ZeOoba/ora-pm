@@ -11,6 +11,7 @@ import {
 } from '../lib/deposits'
 import { glRuleMessage, isRealIsoDate, isUuid, ledgerToday } from '../lib/gl'
 import { fetchAllPages, POSTGREST_MAX_ROWS } from '../lib/postgrest-paging'
+import { voidDates } from '../lib/void-dates'
 
 type Env = { SUPABASE_URL: string; SUPABASE_SERVICE_ROLE_KEY: string }
 type Ctx = Context<{ Bindings: Env }>
@@ -163,6 +164,15 @@ depositsRouter.post('/events', async (c) => {
   return c.json({ data: { id: data as string } }, 201)
 })
 
+depositsRouter.get('/events/:id/void-dates', async (c) => {
+  const id = c.req.param('id')
+  if (!isUuid(id)) return c.json({ error: 'id must be a uuid' }, 422)
+  const db = getDb(c.env)
+  const { data, error } = await db.from('deposit_events').select('entity_id, event_date').eq('id', id).maybeSingle()
+  if (error) return dbError(c, error, 'Failed to load the record')
+  if (!data) return c.json({ error: 'Not found' }, 404)
+  return voidDates(c, db, [data.entity_id], data.event_date)
+})
 depositsRouter.post('/events/:id/void', async (c) => {
   const id = c.req.param('id')
   if (!isUuid(id)) return c.json({ error: 'id must be a uuid' }, 422)
