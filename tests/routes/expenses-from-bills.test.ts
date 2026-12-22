@@ -29,7 +29,7 @@ it('says to correct the bill when an expense from a bill is edited or deleted', 
   await send(`/api/ap/bills/${bill.id}/approve`, { version: bill.version, acknowledge_warnings: true })
   const { data } = await (await sb.request('/api/expenses')).json() as { data: { id: string }[] }
 
-  for (const [method, status, body] of [['DELETE', 422, undefined], ['PUT', 400, { amount: 5 }]] as const) {
+  for (const [method, status, body] of [['DELETE', 422, undefined], ['PUT', 422, { amount: 5 }]] as const) {
     const res = await sb.request(`/api/expenses/${data[0].id}`, { method, body })
     expect(res.status).toBe(status)
     expect(await res.json()).toEqual({ error: 'this expense comes from a bill; void or correct the bill instead' })
