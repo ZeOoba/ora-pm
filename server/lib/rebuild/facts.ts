@@ -6,12 +6,13 @@
 // amount in a fact must be printed in that quote. An amount nobody can point to cannot enter.
 import { z } from 'zod'
 import { isRealIsoDate } from '../gl'
+import { namesNobody } from './names'
 
 export const FACTS_FORMAT = 'rebuild-facts/1'
 export const SETUP_FORMAT = 'rebuild-setup/1'
 
 const text = z.string().trim().min(1).max(500)
-const key = z.string().regex(/^[A-Za-z0-9._-]{1,80}$/, 'Use letters, digits, dot, dash or underscore')
+const key = z.string().regex(/^[A-Za-z0-9_-][A-Za-z0-9._-]{0,79}$/, 'Use letters, digits, dash or underscore, and dots after the first character')
 const date = z.string().refine(isRealIsoDate, 'Must be a real YYYY-MM-DD date')
 const month = z.string().regex(/^\d{4}-(0[1-9]|1[0-2])$/, 'Must be YYYY-MM')
 const cents = z.number().int().safe().refine((n) => Math.abs(n) <= 1e14, 'too large')
@@ -124,11 +125,14 @@ export type Setup = z.infer<typeof SetupSchema>
 export const ResolutionsSchema = z.array(z.object({ conflict: text, keep_fact: text.optional(), reason: z.string().trim().min(10), decided_by: text }).strict())
 export type Resolution = z.infer<typeof ResolutionsSchema>[number]
 
-/** Every dollar amount printed in a quote, as absolute cents. "1,234.56", "$1,234", "(12.00)" all count. */
+/**
+ * Every dollar amount printed in a quote, as absolute cents: "1,234.56", "$1234", "1,234", "(12.00)".
+ * A bare whole number is not an amount: "CHECK 1043" does not say $1,043, and "2024" is a year. Nor is a percentage.
+ */
 export function quotedCents(quote: string): Set<number> {
   const out = new Set<number>()
-  for (const m of quote.matchAll(/(?<![\d.,])(\d{1,3}(?:,\d{3})+|\d+)(\.\d{2})?(?![\d]|[.,]\d)/g)) {
-    out.add(Number(m[1].replace(/,/g, '')) * 100 + (m[2] ? Number(m[2].slice(1)) : 0))
+  for (const m of quote.matchAll(/(?<![\d.,])(\$\s?)?(\d{1,3}(?:,\d{3})+|\d+)(\.\d{2})?(?![\d]|[.,]\d|\s?%)/g)) {
+    if (m[1] || m[3] || m[2].includes(',')) out.add(Number(m[2].replace(/,/g, '')) * 100 + (m[3] ? Number(m[3].slice(1)) : 0))
   }
   return out
 }
@@ -171,6 +175,8 @@ export function checkSetup(setup: Setup): string[] {
     for (const b of c.bank_accounts) need(b.account, `bank account ${b.key}`, ['asset'])
     for (const m of c.managers) need(m.account, `manager ${m.key}`, ['asset'])
     for (const l of c.loans) { need(l.principal_account, `loan ${l.key}`, ['liability']); if (l.escrow_account) need(l.escrow_account, `loan ${l.key} escrow`, ['asset']) }
+    // A rule for every "CHECK" would book lines nobody has looked at.
+    for (const r of c.bank_rules) if (namesNobody(r.contains)) say(`the bank rule for "${r.contains}" names nobody; a rule must say whose charge it is`)
     const held = [...c.bank_accounts, ...c.managers].map((x) => x.account)
     if (new Set(held).size !== held.length) say('each bank account and manager needs its own ledger account')
     const keys = [...c.bank_accounts, ...c.managers, ...c.loans].map((x) => x.key)
@@ -187,6 +193,7 @@ export function checkPaper(p: Paper, setup: Setup): string[] {
   if (p.period_end < p.period_start) out.push('the period ends before it starts')
   const keys = p.kind === 'bank_statement' ? c.bank_accounts : p.kind === 'manager_statement' ? c.managers : p.kind === 'loan_statement' ? c.loans : null
   if (keys && !keys.some((k) => k.key === p.subject)) out.push(`subject "${p.subject ?? ''}" is not one of this company's ${p.kind.replace('_statement', '')} keys`)
+  if (p.status === 'readable' && !p.facts.length) out.push('nothing was read from it; mark it unreadable or partial and say why')
   if (p.status === 'unreadable' && p.facts.length) out.push('an unreadable paper cannot carry facts; mark it partial')
   const seen = new Set<string>()
   for (const f of p.facts) {

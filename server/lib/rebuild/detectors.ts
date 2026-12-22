@@ -55,6 +55,9 @@ export function detect(books: Books, evidence?: Evidence): Finding[] {
     const xs = c.accounts.filter((a) => accountKind(a) === k)
     return (prefer && xs.find((a) => prefer.test(a.name))) ?? xs[0]
   }
+  /** The same party: by record when both sides have one, by name otherwise. */
+  const who = (e: BookEntry) => e.party ?? nameKey(e.name ?? '')
+  const samePerson = (a: BookEntry, b: BookEntry) => (a.party && b.party ? a.party === b.party : nameKey(a.name ?? '') === nameKey(b.name ?? ''))
   const net = (l: BookLine) => l.debit_cents - l.credit_cents
   const line = (account: string, cents: number): BookLine => ({ account, debit_cents: Math.max(cents, 0), credit_cents: Math.max(-cents, 0) })
   const add = (f: Omit<Finding, 'id' | 'month'> & { month?: string }) => {
@@ -68,11 +71,12 @@ export function detect(books: Books, evidence?: Evidence): Finding[] {
     to ? { proposed: { company: e.company, date: e.date, memo, lines: [line(to.name, cents), line(from, -cents)] }, needs: null } : { proposed: null, needs: `an account for ${missing}` }
 
   /** Entries later undone by a mirror entry are not errors any more. */
-  const undone = new Set<string>()
+  const undone = new Set<string>(books.undone)
   for (const es of byCompany.values()) {
     const shape = (e: BookEntry, sign: number) => e.lines.map((l) => `${l.account}:${sign * net(l)}`).sort().join('|')
     const open = new Map<string, BookEntry[]>()
     for (const e of es) {
+      if (undone.has(e.id)) continue
       const prior = open.get(shape(e, -1))?.pop()
       if (prior && (/revers|void/i.test(text(e)) || (e.name && nameKey(e.name) === nameKey(prior.name ?? '')))) { undone.add(e.id); undone.add(prior.id); continue }
       const k = shape(e, 1)
@@ -110,7 +114,7 @@ export function detect(books: Books, evidence?: Evidence): Finding[] {
       if (kind(e, l) !== 'operating' || l.debit_cents <= 0) continue
       const t = text(e, l)
       if (/distribution (panel|box|cent(er|re)|board|line|system|list|main)|(power|water|electrical|air|mail) distribution|drawing|draw (request|period|schedule)|construction draw|reimburs|refund/.test(t)) continue
-      const says = /\bdistributions?\b|\b(owner|member|partner|investor)s?'?s?\b.{0,20}\b(draw|payout|profits?|payment)\b|\bdraws? (to|for) |return (of|on) capital|profit share/.test(t)
+      const says = /\bdistributions?\b|\b(owner|member|partner|investor)s?'?s?\b.{0,20}\b(draw|payout|profits?|payment)\b|\bdraws? (to|for) |return (of|on) capital|profit share|\b(member|partner|owner|investor)s?'?s? dist\b|\b(transfer|payment|sent) to .{2,40}\bpersonal\b/.test(t)
       const owner = !!e.name && owners.has(nameKey(e.name)) && l.debit_cents >= 100_000 && !/invoice|\binv\b|\bfee\b/.test(t)
       if (!says && !owner) continue
       add({ detector: 'distribution_as_expense', company: c.id, month: monthOf(e.date), entries: [e.id], subject: l.account, amount_cents: l.debit_cents, confidence: says ? 0.95 : 0.6,
@@ -125,11 +129,11 @@ export function detect(books: Books, evidence?: Evidence): Finding[] {
     for (const e of es) for (const l of e.lines) {
       if (kind(e, l) !== 'income' || l.credit_cents <= 0) continue
       const t = text(e, l)
-      if (/forfeit|appl(y|ied)|retain|non-?\s?refundable|interest on|direct deposit|bank deposit|deposit slip|\bkept\b|not (returned|refunded)|damages/.test(t)) continue
-      const says = /(security|damage|sec\.?|refundable|move-?in|pet|key)\s+dep(osit|\b)/.test(t)
+      if (/forfeit|appl(y|ied)|retain|non-?\s?refundable|interest on|(direct|bank|mobile|remote|online|counter|atm|ach) deposit|utility deposit|deposit slip|\bkept\b|not (returned|refunded)|damages/.test(t)) continue
+      const says = /(security|damage|sec\.?|refundable|move-?in|pet|key)\s+dep(osit|\b)|\bsd\b.{0,12}\b(ste|suite|unit|tenant)\b/.test(t)
       const maybe = /\bdeposit\b/.test(t) && /tenant|lease|suite|\bste\b|unit/.test(t)
       const lease = leases.find((f) => f.amount_cents === l.credit_cents && named(f.tenant, t) && daysApart(f.date, e.date) <= 60)
-      const usual = es.filter((x) => x !== e && x.name && e.name && nameKey(x.name) === nameKey(e.name) && x.lines.some((y) => y.account === l.account && y.credit_cents === l.credit_cents)).length
+      const usual = es.filter((x) => x !== e && x.name && e.name && samePerson(x, e) && x.lines.some((y) => y.account === l.account && y.credit_cents === l.credit_cents)).length
       if (!says && !maybe && !(lease && usual < 2)) continue
       add({ detector: 'deposit_as_income', company: c.id, month: monthOf(e.date), entries: [e.id], subject: l.account, amount_cents: l.credit_cents, confidence: says ? 0.95 : 0.65,
         explanation: `${usd(l.credit_cents)} in ${l.account} ${says || maybe ? 'is described as a deposit' : 'equals the security deposit in the lease'}. A deposit is owed back to the tenant until it is applied or forfeited.`,
@@ -147,7 +151,7 @@ export function detect(books: Books, evidence?: Evidence): Finding[] {
       if (kind(e, l) !== 'operating' || l.debit_cents <= 0) continue
       const t = text(e, l)
       if (/\bfees?\b|\bcharges?\b|analysis|appraisal|inspection|penalt|late interest|interest on (late|delinquent|tax)|\btax(es)?\b|\btitle\b|loan(ed|er)\b|principal (engineer|architect|broker|contact)|statement copy/.test(t)) continue
-      const says = /\b(mortgage|mtg|debt service|loan (payment|pmt|interest|principal)|principal|note payment|interest (on|expense|payment|portion|pmt)|(monthly|term) loan)\b/.test(t)
+      const says = /\b(mortgage|mtg|debt service|loan (payment|pmt|interest|principal)|principal|p ?& ?i|note payment|interest (on|expense|payment|portion|pmt)|(monthly|term) loan)\b/.test(t)
       const lender = !!e.name && lenders.has(nameKey(e.name))
       if (!says && !lender) continue
       const near = statements.filter((s) => daysApart(s.f.date, e.date) <= 12 && s.loan)
@@ -170,9 +174,9 @@ export function detect(books: Books, evidence?: Evidence): Finding[] {
 
   // ── 4. Capital work expensed ────────────────────────────────────────────────────────────────
   function capitalWork(c: BookCompany, es: BookEntry[]) {
-    const object = /\b(roof(ing)?|hvac|rtu|rooftop|furnace|condenser|parking|pav(ing|ement)|asphalt|concrete|electrical|switchgear|panel|plumbing|water heater|boiler|dock|overhead doors?|sprinkler|fire (alarm|system)|windows?|storefront|sewer|lighting|fenc(e|ing)|office|suite|restrooms?|build-?out|leveler|insulation|skylights?)\b/
-    const work = /\b(new|replac(e|ed|ing|ement)|install(ed|ing|ation)?|build-?out|repav(e|ed|ing)|resurfac\w*|renovat\w*|remodel\w*|retrofit\w*|upgrad\w*|construct(ed|ion)?|tear-?off|re-?roof\w*|overlay|conver(t|sion)\w*)\b/
-    const upkeep = /\b(inspect\w*|patch\w*|clean\w*|maint\w*|service (call|contract|agreement|visit)|tune|filters?|snow|lamps?|bulbs?|belts?|lease commission|plan|annual|monthly|quarterly|preventive|warranty|permit renewal|new (lease|tenant|year))\b/
+    const object = /\b(roof(ing)?|re-?roof(ed|ing)?|hvac|rtus?|truck court|demising|tenant improvements?|ti work|rooftop|furnace|condenser|parking|pav(ing|ement)|asphalt|concrete|electrical|switchgear|panel|plumbing|water heater|boiler|dock|overhead doors?|sprinkler|fire (alarm|system)|windows?|storefront|sewer|lighting|fenc(e|ing)|office|suite|restrooms?|build-?out|leveler|insulation|skylights?)\b/
+    const work = /\b(new|replac(e|ed|ing|ement)|install(ed|ing|ation)?|build-?out|repav(e|ed|ing)|resurfac\w*|renovat\w*|remodel\w*|retrofit\w*|upgrad\w*|construct(ed|ion)?|tear-?off|re-?roof\w*|overlay|conver(t|sion)\w*|swap(ped)? out|mill and pave|furnish(ed)? and (set|install(ed)?)|ti work|tenant improvements?)\b/
+    const upkeep = /\b(inspect\w*|patch\w*|clean\w*|maint\w*|service (call|contract|agreement|visit)|tune|filters?|snow|lamps?|bulbs?|belts?|leas(e|ing) commission|commission|study|sealcoat\w*|restrip\w*|plan|annual|monthly|quarterly|preventive|warranty|permit renewal|new (lease|tenant|year))\b/
     const small: { e: BookEntry; l: BookLine; what: string }[] = []
     for (const e of es) for (const l of e.lines) {
       if (kind(e, l) !== 'operating' || l.debit_cents <= 0) continue
@@ -183,7 +187,8 @@ export function detect(books: Books, evidence?: Evidence): Finding[] {
       report([{ e, l }], 0.85, `${usd(l.debit_cents)} in ${l.account} reads as new or replaced work, at or above this company's ${usd(c.capitalize_over_cents)} limit.`)
     }
     const groups = new Map<string, typeof small>()
-    for (const s of small) if (s.e.name) { const k = `${nameKey(s.e.name)}|${s.what}`; groups.set(k, [...(groups.get(k) ?? []), s]) }
+    for (const s of small) if (s.e.name) { const k = `${who(s.e)}|${/\b\d+ of (\d+)\b/.exec(text(s.e, s.l))?.[0].replace(/^\d+ /, '') ?? s.what}`; groups.set(k, [...(groups.get(k) ?? []), s]) }
+    // "2 of 3" says which bills belong together better than the words around it do.
     // One vendor can do several jobs: a pause of more than 60 days, or a new "1 of 3", starts another.
     const jobs = [...groups.values()].flatMap((g) => g.reduce<(typeof small)[]>((js, s) => {
       const job = js[js.length - 1]
@@ -228,9 +233,10 @@ export function detect(books: Books, evidence?: Evidence): Finding[] {
       const flagged = new Set<Cost>()
       for (let i = 0; i < all.length; i++) for (let j = i + 1; j < all.length; j++) {
         const [a, b] = [all[i], all[j]]
-        if (flagged.has(b) || flagged.has(a) || !(nameKey(a.e.name!) === nameKey(b.e.name!) || named(a.e.name!, b.e.name!) || named(b.e.name!, a.e.name!))) continue
+        if (flagged.has(b) || flagged.has(a) || (a.e.fromBills && b.e.fromBills)) continue
+        if (!samePerson(a.e, b.e) && ((a.e.party && b.e.party) || !(named(a.e.name!, b.e.name!) || named(b.e.name!, a.e.name!)))) continue
         const gap = daysApart(a.e.date, b.e.date)
-        const family = all.filter((x) => nameKey(x.e.name!) === nameKey(a.e.name!))
+        const family = all.filter((x) => samePerson(x.e, a.e))
         const often = family.filter((x) => daysApart(x.e.date, b.e.date) <= 21).length >= 3 // a weekly service
         // A monthly payment made late lands next to the following one; the month before it is then empty.
         const paidIn = new Set(family.map((x) => monthOf(x.e.date)))
@@ -244,7 +250,7 @@ export function detect(books: Books, evidence?: Evidence): Finding[] {
           const bill = a.from === 'payable' ? a : b
           const check = bill === a ? b : a
           const bills = family.filter((x) => x.from === 'payable').length
-          const paid = payments.filter((p) => nameKey(p.name!) === nameKey(bill.e.name!) && p.lines.some((l) => kind(p, l) === 'payable' && l.debit_cents === bill.cents)).length
+          const paid = payments.filter((p) => samePerson(p, bill.e) && p.lines.some((l) => kind(p, l) === 'payable' && l.debit_cents === bill.cents)).length
           if (check.e.date >= bill.e.date && paid < bills) { confidence = 0.8; why = 'a bill left unpaid and a separate check booked to expense' }
         } else if (gap <= 10 && same && !often && !catchUp && a.e.memo.trim()) { confidence = 0.7; why = `the same description ${gap} days apart` }
         if (!confidence) continue
@@ -272,7 +278,7 @@ export function detect(books: Books, evidence?: Evidence): Finding[] {
       const [cash, due] = [sum('cash'), sum('affiliate')]
       if (!cash && !due) return []
       const accounts = e.lines.filter((l) => kind(e, l) === 'affiliate').map((l) => l.account).join(' ')
-      const other = books.companies.find((o) => o.id !== c.id && [o.name, ...o.aliases].some((n) => named(n, `${text(e)} ${e.lines.map((l) => l.memo ?? '').join(' ')} ${accounts}`)))?.id ?? null
+      const other = e.counterparty ?? books.companies.find((o) => o.id !== c.id && [o.name, ...o.aliases].some((n) => named(n, `${text(e)} ${e.lines.map((l) => l.memo ?? '').join(' ')} ${accounts}`)))?.id ?? null
       const contra = e.lines.filter((l) => kind(e, l) !== 'cash')
       return [{ e, other, cash, due, contra: contra.map((l) => kind(e, l)!), line: contra[0] }]
     }))
@@ -327,17 +333,21 @@ export function detect(books: Books, evidence?: Evidence): Finding[] {
   // ── 7. A monthly item with a month missing ──────────────────────────────────────────────────
   function missingRecurring(c: BookCompany, es: BookEntry[]) {
     const months = monthRange(c.from, c.through)
-    const series = new Map<string, { account: string; name: string; hits: { m: string; cents: number; e: BookEntry }[] }>()
-    for (const e of es) if (!copies.has(e.id)) for (const l of e.lines) {
+    const series = new Map<string, { account: string; name: string; party?: string; hits: { m: string; cents: number; e?: BookEntry }[] }>()
+    const hit = (party: string, name: string, account: string, h: { m: string; cents: number; e?: BookEntry }) => {
+      const key = `${party}|${account}`
+      const s = series.get(key) ?? { account, name, party, hits: [] }
+      s.hits.push(h)
+      series.set(key, s)
+    }
+    for (const x of books.items ?? []) if (x.company === c.id) hit(x.party, x.name, x.account, { m: monthOf(x.date), cents: x.cents })
+    for (const e of es) if (!copies.has(e.id) && !e.fromBills) for (const l of e.lines) {
       const k = kind(e, l)!
       if (!['operating', 'interest', 'depreciation', 'income'].includes(k)) continue
       if ((k === 'income') === (l.debit_cents > 0)) continue
       const name = e.name || (k === 'depreciation' ? 'schedule' : '')
       if (!name) continue
-      const key = `${nameKey(name)}|${l.account}`
-      const s = series.get(key) ?? { account: l.account, name, hits: [] }
-      s.hits.push({ m: monthOf(e.date), cents: Math.abs(net(l)), e })
-      series.set(key, s)
+      hit(e.party ?? nameKey(name), name, l.account, { m: monthOf(e.date), cents: Math.abs(net(l)), e })
     }
     const index = new Map(months.map((m, i) => [m, i]))
     for (const s of series.values()) {
@@ -358,16 +368,22 @@ export function detect(books: Books, evidence?: Evidence): Finding[] {
         if ([1, 2, 3].some((w) => sum(g.at, g.at + g.len - 1 + w) >= typical * (g.len + w)) || sum(g.at - 1, g.at + g.len - 1) >= typical * (g.len + 1)) continue
         for (let i = g.at; i < g.at + g.len; i++) {
           const m = months[i]
+          const term = books.active?.get(s.party ?? '')
+          if (term && (m < monthOf(term.from) || m > monthOf(term.to))) continue // the lease had not begun, or was over
+          // Always made from the bank statement, and that month's is not in yet: the bank check of the close asks for it.
+          if (books.banked && !books.banked.has(`${c.id}|${m}`) && s.hits.slice(-3).every((h) => h.e?.fromBank)) continue
+          // It is on the bank statement and only waits to be matched.
+          if (books.waiting?.some((w) => w.company === c.id && monthOf(w.date) === m && (named(s.name, w.text) || named(w.text, s.name) || s.hits.slice(-3).some((h) => h.cents === Math.abs(w.cents))))) continue
           // Someone else did it that month, or took it over.
           const stand = [...series.values()].some((o) => o !== s && o.account === s.account && o.hits.some((h) => h.m === m && Math.abs(h.cents - amount) <= amount * 0.3)
             && !o.hits.some((h) => h.m === months[i - 1] || h.m === months[i - 2]))
           if (stand) continue
           const model = s.hits.filter((h) => h.m === months[g.at - 1])[0].e
           const steady = s.hits.slice(-Math.max(3, Math.floor(s.hits.length / 2))).every((h) => h.cents === s.hits[s.hits.length - 1].cents)
-          const day = model.date.slice(8) > '28' ? '28' : model.date.slice(8)
+          const day = !model ? '' : model.date.slice(8) > '28' ? '28' : model.date.slice(8)
           add({ detector: 'missing_recurring', company: c.id, month: m, entries: [], subject: `${s.name} / ${s.account}`, amount_cents: amount, confidence: g.tail ? 0.5 : 0.85,
             explanation: `${s.name} appears in ${s.account} every month but not in ${m}. The usual amount is ${usd(amount)}.`,
-            proposed: steady ? { company: c.id, date: `${m}-${day}`, memo: `Record the missing ${m} item`, lines: model.lines.map((l) => line(l.account, net(l))) } : null,
+            proposed: steady && model ? { company: c.id, date: `${m}-${day}`, memo: `Record the missing ${m} item`, lines: model.lines.map((l) => line(l.account, net(l))) } : null,
             needs: 'the bill or statement for that month' })
         }
       }

@@ -39,6 +39,18 @@ describe('detectors', () => {
     expect([f.length, f[0].entries.length, f[0].amount_cents]).toEqual([1, 3, 900_000])
     expect(kinds([e('2024-02-01', 'Repairs', 'Checking', 1_900_000, 'Annual roof inspection and patching'), e('2024-02-01', 'Repairs', 'Checking', 42_000, 'Replace restroom faucet'), e('2024-02-01', 'Building Improvements', 'Checking', 1_900_000, 'New HVAC'), e('2024-05-01', 'Repairs', 'Checking', 700_000, 'New year HVAC maintenance plan')])).toEqual([])
   })
+  it('reads the wording bookkeepers use, not only the generator\'s', () => { // reviewer's own lines
+    const job = (memo: string, name: string, cents = 900_000) => kinds([e('2024-04-10', 'Repairs', 'Checking', cents, memo, { name })])
+    for (const memo of ['Reroof bldg B per proposal 1182', '(2) 5-ton RTUs furnished and set', 'Mill and pave truck court', 'Swap out HVAC unit ste 4', 'TI work ste 200 demising wall', 'LED lighting conversion']) expect([memo, ...job(memo, 'Apex Trades')]).toEqual([memo, 'capital_work_expensed'])
+    for (const memo of ['Roof leak repair and patch, bays 1-6', 'Replace HVAC filters and belts, all units', 'Parking lot sealcoat and restripe', 'Leasing commission new office tenant ste 3', 'New office layout study']) expect([memo, ...job(memo, 'Apex Trades')]).toEqual([memo])
+    expect(job('Members dist Q3', 'R Halloran')).toEqual(['distribution_as_expense'])
+    expect(job('P&I April', 'Cedar Bank')).toEqual(['loan_in_operating_costs'])
+    expect(kinds([e('2024-04-10', 'Checking', 'Rent', 250_000, 'SD ste 12', { name: 'Kite Works' })])).toEqual(['deposit_as_income'])
+    expect(kinds([e('2024-04-10', 'Checking', 'Rent', 250_000, 'Mobile deposit April rent suite 12', { name: 'Kite Works' })])).toEqual([])
+    // One job, billed 1 to 3 of 3, described differently each time.
+    const three = ['Restroom remodel draw 1 of 3', 'Install sprinkler system phase 2 of 3', 'Restroom remodel draw 3 of 3'].map((m, i) => e(`2024-0${i + 1}-15`, 'Repairs', 'Checking', 210_000, m, { name: 'Bracket Interiors' }))
+    expect(kinds(three)).toEqual(['capital_work_expensed'])
+  })
   it('duplicated bills, and the ways two real bills look alike', () => {
     const bill = (d: string, num: string, memo = 'Fix gate', o: Opt = {}) => e(d, 'Repairs', 'Accounts Payable', 45_000, memo, { type: 'Bill', name: 'Sturdy Doors', num, ...o })
     expect(kinds([bill('2024-03-01', 'INV-0088'), bill('2024-04-20', '88')])).toEqual(['duplicate_bill'])

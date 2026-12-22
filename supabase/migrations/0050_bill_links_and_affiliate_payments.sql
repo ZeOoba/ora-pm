@@ -13,7 +13,8 @@
 --   A3. Only money out: a vendor's refund and a credit applied stay with the company that owes the bill.
 --   A4. owner_affiliate_movements reads these entries like transfers, so close_check_affiliates, the affiliate
 --       page and W5 (no repayment above what is owed, on any date; also when voiding here) cover them.
---   1099 data: see server/lib/tax-1099.ts. Payments carry both companies; the report says whose form they go on.
+--   1099 data: see server/lib/tax-1099.ts. Payments carry both companies; tax_1099_choices holds, once per year for
+--   every company, whose form they go on, so no payment is reported twice or by nobody.
 --
 -- ══ WORK ORDER COSTS AND BILLS ══
 -- A tenant charged for a repair and every tenant sharing the same bill is paying twice. 0046 stops it once the cost
@@ -22,8 +23,12 @@
 --       charged for, is neither linked to a bill nor marked as different work.
 --   L2. A tenant cannot be charged for work whose cost looks like an approved shared bill until the same is done.
 --   Looks like: same company and property, same vendor (or the cost names none), and the same invoice number, or
---   the same amount as the bill or one of its lines within 60 days. Marking as different needs a reason, which is
---   kept with who said it (work_order_bill_reviews); putting the cost on that bill after all replaces it.
+--   the same amount within 60 days: a cost, or all of the order's costs, against the bill, one of its lines or its
+--   share at the property. A cost already on another bill still counts. Marking as different needs a reason, which is
+--   kept with who said it (work_order_bill_reviews); putting the cost on that bill after all replaces it, and
+--   editing the draft bill, or adding a cost with the bill's own number, asks again.
+--   L3. Costs cannot change under a live tenant charge so that L1 and L2 would have refused it: adding a cost that
+--   looks like an approved shared bill, taking a cost off such a bill, or voiding the cost that was charged for.
 --
 -- ORDERING: requires 0043, 0045 and 0046. Replaces functions of theirs (named in place). Re-runnable; applying 0043,
 -- 0045 or 0046 again afterwards needs this file again.
@@ -59,7 +64,7 @@ BEGIN
   LOOP
     v_last := v;
     v := ap_open_day(p_entity_id, ap_open_day(p_payer, v));
-    EXIT WHEN v = v_last;
+    EXIT WHEN v IS NOT DISTINCT FROM v_last; -- a missing company or day gives NULL; the checks below refuse it
   END LOOP;
   RETURN v;
 END;
@@ -522,11 +527,21 @@ AS $$
      GROUP BY l.id, b.id, c.qb_name) x
 $$;
 
+-- Whose 1099 a bill one company paid for another goes on: the company that paid, or the one that owed it.
+CREATE TABLE IF NOT EXISTS tax_1099_choices (
+  year INTEGER PRIMARY KEY CONSTRAINT tax_1099_choices_year CHECK (year BETWEEN 2020 AND 2100),
+  affiliate_basis TEXT NOT NULL CONSTRAINT tax_1099_choices_basis CHECK (affiliate_basis IN ('paid', 'owed')),
+  set_by TEXT NOT NULL CONSTRAINT tax_1099_choices_by CHECK (btrim(set_by) <> ''),
+  set_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
 -- ══ Work order costs and bills ═════════════════════════════════════════════════════════════════
 -- "This bill is not for this work", with the reason.
 CREATE TABLE IF NOT EXISTS work_order_bill_reviews (
   work_order_id UUID NOT NULL REFERENCES work_orders(id),
   bill_id UUID NOT NULL REFERENCES bills(id) ON DELETE CASCADE,
+  -- The bill as it read then: a draft edited since has to be looked at again.
+  bill_version INTEGER NOT NULL,
   reason TEXT NOT NULL CONSTRAINT work_order_bill_reviews_reason CHECK (btrim(reason) <> '' AND length(reason) <= 500),
   created_by TEXT NOT NULL CONSTRAINT work_order_bill_reviews_by CHECK (btrim(created_by) <> ''),
   created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
@@ -546,20 +561,28 @@ AS $$
   SELECT x.wo, x.cost, x.bill, x.why, CASE WHEN x.linked THEN 'linked' WHEN r.reason IS NOT NULL THEN 'different' ELSE 'open' END, r.reason, x.shared,
          coalesce((SELECT sum(w.amount_cents) FROM work_order_charges w JOIN charges h ON h.id = w.charge_id WHERE w.work_order_id = x.wo AND h.voided_at IS NULL), 0)::bigint
     FROM (
-      SELECT o.id AS wo, c.id AS cost, b.id AS bill, c.bill_id = b.id AS linked,
-             EXISTS (SELECT 1 FROM bill_lines l WHERE l.bill_id = b.id AND l.recoverable AND l.property_id = o.property_id) AS shared,
-             CASE WHEN regexp_replace(lower(coalesce(c.invoice_number, '')), '[^a-z0-9]', '', 'g') = b.number_key THEN 'number'
-                  WHEN abs(c.cost_date - b.bill_date) <= 60 AND (c.amount_cents = b.total_cents
+      SELECT o.id AS wo, c.id AS cost, c.created_at, b.id AS bill, b.version, c.bill_id IS NOT DISTINCT FROM b.id AS linked, a.shared > 0 AS shared,
+             -- On another live bill: not offered for picking, but a look-alike is still asked about.
+             c.bill_id IS NOT NULL AND c.bill_id <> b.id AND NOT EXISTS (SELECT 1 FROM bills v WHERE v.id = c.bill_id AND v.status = 'void') AS elsewhere,
+             CASE WHEN n.same THEN 'number'
+                  WHEN n.near AND (c.amount_cents IN (b.total_cents, a.here, a.shared) OR s.cents IN (b.total_cents, a.here, a.shared)
                        OR EXISTS (SELECT 1 FROM bill_lines l WHERE l.bill_id = b.id AND l.property_id = o.property_id AND l.amount_cents = c.amount_cents)) THEN 'amount'
                   ELSE 'vendor' END AS why
         FROM work_order_costs c JOIN work_orders o ON o.id = c.work_order_id JOIN properties p ON p.id = o.property_id
-        JOIN bills b ON b.entity_id = p.gl_entity_id AND b.kind = 'bill' AND b.status <> 'void' AND (b.vendor_id = c.vendor_id OR (c.vendor_id IS NULL AND abs(c.cost_date - b.bill_date) <= 60))
+        JOIN bills b ON b.kind = 'bill' AND b.status <> 'void' AND (b.vendor_id = c.vendor_id OR c.vendor_id IS NULL)
+        CROSS JOIN LATERAL (SELECT regexp_replace(lower(coalesce(c.invoice_number, '')), '[^a-z0-9]', '', 'g') = b.number_key AS same, abs(c.cost_date - b.bill_date) <= 60 AS near) n
+        CROSS JOIN LATERAL (SELECT coalesce(sum(l.amount_cents) FILTER (WHERE l.property_id = o.property_id), 0) AS here,
+                                   coalesce(sum(l.amount_cents) FILTER (WHERE l.property_id = o.property_id AND l.recoverable), 0) AS shared,
+                                   count(*) FILTER (WHERE l.property_id = o.property_id) AS lines_here, count(*) FILTER (WHERE l.property_id IS NULL) AS lines_nowhere
+                              FROM bill_lines l WHERE l.bill_id = b.id) a
+        CROSS JOIN LATERAL (SELECT sum(k.amount_cents) AS cents FROM work_order_costs k
+                             WHERE k.work_order_id = o.id AND k.voided_at IS NULL AND (k.vendor_id = b.vendor_id OR k.vendor_id IS NULL)) s
        WHERE c.voided_at IS NULL AND (p_work_order_id IS NULL OR o.id = p_work_order_id) AND (p_bill_id IS NULL OR b.id = p_bill_id)
-         -- A cost on another live bill is spoken for.
-         AND (c.bill_id IS NULL OR c.bill_id = b.id OR EXISTS (SELECT 1 FROM bills v WHERE v.id = c.bill_id AND v.status = 'void'))
-         AND (c.bill_id = b.id OR EXISTS (SELECT 1 FROM bill_lines l WHERE l.bill_id = b.id AND (l.property_id = o.property_id OR l.property_id IS NULL)))
-    ) x LEFT JOIN work_order_bill_reviews r ON r.work_order_id = x.wo AND r.bill_id = x.bill
-   WHERE x.linked OR x.why <> 'vendor' OR p_work_order_id IS NOT NULL
+         AND (c.vendor_id IS NOT NULL OR n.near OR n.same)
+         -- The property's own bill, even if the property has since moved to another company.
+         AND (c.bill_id = b.id OR a.lines_here > 0 OR (a.lines_nowhere > 0 AND b.entity_id = p.gl_entity_id))
+    ) x LEFT JOIN work_order_bill_reviews r ON r.work_order_id = x.wo AND r.bill_id = x.bill AND r.bill_version = x.version AND NOT (x.why = 'number' AND x.created_at > r.created_at)
+   WHERE x.linked OR x.why <> 'vendor' OR (p_work_order_id IS NOT NULL AND NOT x.elsewhere)
 $$;
 
 -- Records that a bill is for other work than this order's.
@@ -582,8 +605,8 @@ BEGIN
   IF btrim(coalesce(p_reason, '')) = '' THEN
     RAISE EXCEPTION 'gl: say how the work is different' USING ERRCODE = 'check_violation';
   END IF;
-  INSERT INTO work_order_bill_reviews (work_order_id, bill_id, reason, created_by) VALUES (p_work_order_id, p_bill_id, btrim(p_reason), p_actor)
-    ON CONFLICT (work_order_id, bill_id) DO UPDATE SET reason = EXCLUDED.reason, created_by = EXCLUDED.created_by, created_at = now();
+  INSERT INTO work_order_bill_reviews (work_order_id, bill_id, bill_version, reason, created_by) SELECT p_work_order_id, b.id, b.version, btrim(p_reason), p_actor FROM bills b WHERE b.id = p_bill_id
+    ON CONFLICT (work_order_id, bill_id) DO UPDATE SET bill_version = EXCLUDED.bill_version, reason = EXCLUDED.reason, created_by = EXCLUDED.created_by, created_at = now();
   INSERT INTO work_order_events (work_order_id, actor_kind, actor, kind, details)
     SELECT p_work_order_id, 'admin', p_actor, 'cost', jsonb_build_object('action', 'marked as different work from bill ' || b.bill_number, 'bill_id', b.id, 'reason', btrim(p_reason)) FROM bills b WHERE b.id = p_bill_id;
   UPDATE work_orders SET version = version + 1, last_actor_kind = 'admin', last_actor = p_actor WHERE id = p_work_order_id;
@@ -613,6 +636,21 @@ AS $$
    WHERE m.shared AND m.charged_cents > 0 AND m.state = 'open'
 $$;
 
+-- One at a time per property, taken last: a bill entered and approved while a charge is being recorded (or the other
+-- way round) is not yet visible to it, so locking the bills it can see is not enough.
+CREATE OR REPLACE FUNCTION wo_lock_recovery(p_properties UUID[]) RETURNS void
+LANGUAGE plpgsql
+SET search_path = public, pg_temp
+AS $$
+DECLARE
+  v UUID;
+BEGIN
+  FOR v IN SELECT DISTINCT u FROM unnest(p_properties) u WHERE u IS NOT NULL ORDER BY u LOOP
+    PERFORM pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended('wo_recovery:' || v::text, 0));
+  END LOOP;
+END;
+$$;
+
 -- L1. Runs after bills_guard (name order), which holds the bill row; a charge being recorded holds it too.
 CREATE OR REPLACE FUNCTION wo_guard_shared_bill() RETURNS trigger
 LANGUAGE plpgsql
@@ -622,6 +660,7 @@ DECLARE
   v TEXT;
 BEGIN
   IF NEW.status = 'approved' AND OLD.status = 'draft' THEN
+    PERFORM wo_lock_recovery(ARRAY(SELECT l.property_id FROM bill_lines l WHERE l.bill_id = NEW.id AND l.recoverable));
     SELECT w.message INTO v FROM wo_bill_warnings(NEW.id) w LIMIT 1;
     IF v IS NOT NULL THEN
       RAISE EXCEPTION 'gl: %', v USING ERRCODE = 'check_violation';
@@ -633,27 +672,70 @@ $$;
 DROP TRIGGER IF EXISTS bills_guard_work_orders ON bills;
 CREATE TRIGGER bills_guard_work_orders BEFORE UPDATE OF status ON bills FOR EACH ROW EXECUTE FUNCTION wo_guard_shared_bill();
 
+-- The approved shared bill that looks like this order's cost and is not answered yet, or NULL. The caller holds the order.
+CREATE OR REPLACE FUNCTION wo_shared_lookalike(p_work_order_id UUID) RETURNS TEXT
+LANGUAGE plpgsql
+SET search_path = public, pg_temp
+AS $$
+DECLARE
+  v TEXT;
+BEGIN
+  -- Drafts too: whoever is approving one of these finishes first, and is then seen below.
+  PERFORM 1 FROM bills WHERE id IN (SELECT m.bill_id FROM wo_bill_matches(p_work_order_id, NULL) m WHERE m.why <> 'vendor') ORDER BY id FOR UPDATE;
+  PERFORM wo_lock_recovery(ARRAY(SELECT property_id FROM work_orders WHERE id = p_work_order_id));
+  SELECT format('bill %s from %s (%s, %s) looks like the cost of this work, and every tenant already shares it', b.bill_number, n.name, b.bill_date, wo_dollars(b.total_cents)) INTO v
+    FROM wo_bill_matches(p_work_order_id, NULL) m JOIN bills b ON b.id = m.bill_id JOIN vendors n ON n.id = b.vendor_id
+   WHERE m.why <> 'vendor' AND m.state = 'open' AND m.shared AND b.status = 'approved' ORDER BY b.bill_date, b.id LIMIT 1;
+  RETURN v;
+END;
+$$;
+
 -- L2. Runs after work_order_charges_guard, which holds the work order.
 CREATE OR REPLACE FUNCTION wo_guard_charge_lookalike() RETURNS trigger
 LANGUAGE plpgsql
 SET search_path = public, pg_temp
 AS $$
 DECLARE
-  v RECORD;
+  v TEXT := wo_shared_lookalike(NEW.work_order_id);
 BEGIN
-  -- Drafts too: whoever is approving one of these finishes first, and is then seen below.
-  PERFORM 1 FROM bills WHERE id IN (SELECT m.bill_id FROM wo_bill_matches(NEW.work_order_id, NULL) m WHERE m.why <> 'vendor') ORDER BY id FOR UPDATE;
-  SELECT b.bill_number, b.bill_date, b.total_cents, n.name INTO v FROM wo_bill_matches(NEW.work_order_id, NULL) m JOIN bills b ON b.id = m.bill_id JOIN vendors n ON n.id = b.vendor_id
-   WHERE m.why <> 'vendor' AND m.state = 'open' AND m.shared AND b.status = 'approved' ORDER BY b.bill_date, b.id LIMIT 1;
-  IF FOUND THEN
-    RAISE EXCEPTION 'gl: bill % from % (%, %) looks like the cost of this work, and every tenant already shares it. Put the cost on that bill, or say why it is different work', v.bill_number, v.name, v.bill_date, wo_dollars(v.total_cents)
-      USING ERRCODE = 'check_violation';
+  IF v IS NOT NULL THEN
+    RAISE EXCEPTION 'gl: %. Put the cost on that bill, or say why it is different work', v USING ERRCODE = 'check_violation';
   END IF;
   RETURN NEW;
 END;
 $$;
 DROP TRIGGER IF EXISTS work_order_charges_guard_lookalike ON work_order_charges;
 CREATE TRIGGER work_order_charges_guard_lookalike BEFORE INSERT ON work_order_charges FOR EACH ROW EXECUTE FUNCTION wo_guard_charge_lookalike();
+
+-- L3. Costs under a live charge.
+CREATE OR REPLACE FUNCTION wo_guard_charged_cost() RETURNS trigger
+LANGUAGE plpgsql
+SET search_path = public, pg_temp
+AS $$
+DECLARE
+  v_charged BIGINT;
+  v TEXT;
+BEGIN
+  PERFORM 1 FROM work_orders WHERE id = NEW.work_order_id FOR UPDATE;
+  SELECT sum(w.amount_cents) INTO v_charged FROM work_order_charges w JOIN charges h ON h.id = w.charge_id WHERE w.work_order_id = NEW.work_order_id AND h.voided_at IS NULL;
+  IF v_charged IS NULL OR (TG_OP = 'UPDATE' AND NEW.bill_id IS NOT DISTINCT FROM OLD.bill_id AND NEW.voided_at IS NOT DISTINCT FROM OLD.voided_at) THEN
+    RETURN NULL;
+  END IF;
+  IF NEW.voided_at IS NOT NULL THEN
+    IF (SELECT coalesce(sum(amount_cents), 0) FROM work_order_costs WHERE work_order_id = NEW.work_order_id AND voided_at IS NULL) < v_charged THEN
+      RAISE EXCEPTION 'gl: the tenant is charged % for this cost. Add the right cost first, or void the tenant''s charge', wo_dollars(v_charged) USING ERRCODE = 'restrict_violation';
+    END IF;
+    RETURN NULL;
+  END IF;
+  v := wo_shared_lookalike(NEW.work_order_id);
+  IF v IS NOT NULL THEN
+    RAISE EXCEPTION 'gl: % while one tenant is charged for the work. Void the tenant''s charge first', v USING ERRCODE = 'check_violation';
+  END IF;
+  RETURN NULL;
+END;
+$$;
+DROP TRIGGER IF EXISTS work_order_costs_guard_charged ON work_order_costs;
+CREATE TRIGGER work_order_costs_guard_charged AFTER INSERT OR UPDATE ON work_order_costs FOR EACH ROW EXECUTE FUNCTION wo_guard_charged_cost();
 
 -- For the pages: matches with what a person needs to recognize them, best first.
 CREATE OR REPLACE FUNCTION wo_bill_match_list(p_work_order_id UUID, p_bill_id UUID) RETURNS JSONB
@@ -672,16 +754,17 @@ $$;
 
 -- ── Access (0042's pattern) ────────────────────────────────────────────────────────────────────
 ALTER TABLE work_order_bill_reviews ENABLE ROW LEVEL SECURITY;
-REVOKE ALL ON work_order_bill_reviews FROM PUBLIC, anon, authenticated;
-REVOKE TRIGGER, TRUNCATE, REFERENCES ON work_order_bill_reviews FROM service_role;
+ALTER TABLE tax_1099_choices ENABLE ROW LEVEL SECURITY;
+REVOKE ALL ON work_order_bill_reviews, tax_1099_choices FROM PUBLIC, anon, authenticated;
+REVOKE TRIGGER, TRUNCATE, REFERENCES ON work_order_bill_reviews, tax_1099_choices FROM service_role;
 DO $$
 DECLARE f TEXT;
 BEGIN
   IF pg_catalog.current_setting('server_version_num')::int >= 170000 THEN
-    EXECUTE 'REVOKE MAINTAIN ON work_order_bill_reviews FROM service_role';
+    EXECUTE 'REVOKE MAINTAIN ON work_order_bill_reviews, tax_1099_choices FROM service_role';
   END IF;
   FOREACH f IN ARRAY ARRAY['ap_open_day_both(uuid, uuid, date)', 'ap_check_payer(uuid, uuid, date, bigint)', 'ap_payer_entry_lines(uuid)', 'ap_1099_lines_by(integer, uuid, uuid, boolean)',
-    'wo_bill_matches(uuid, uuid)', 'wo_mark_different(uuid, uuid, text, text)', 'wo_bill_match_list(uuid, uuid)'] LOOP
+    'wo_lock_recovery(uuid[])', 'wo_shared_lookalike(uuid)', 'wo_bill_matches(uuid, uuid)', 'wo_mark_different(uuid, uuid, text, text)', 'wo_bill_match_list(uuid, uuid)'] LOOP
     EXECUTE 'REVOKE EXECUTE ON FUNCTION ' || f || ' FROM PUBLIC, anon, authenticated';
     EXECUTE 'GRANT EXECUTE ON FUNCTION ' || f || ' TO service_role';
   END LOOP;

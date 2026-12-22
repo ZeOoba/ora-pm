@@ -20,8 +20,9 @@
 //     reports. When both qualify, the one closest to the vendor reports unless they agree otherwise in writing.
 //       26 CFR 1.6041-1(e): https://www.law.cornell.edu/cfr/text/26/1.6041-1
 //       Same instructions, "Payments made on behalf of another person": https://www.irs.gov/instructions/i1099mec
-//     Which applies is a fact the app does not have, so affiliateBasis picks: 'paid' (default, the company whose bank
-//     account it left) or 'owed' (the company whose bill it was). Every amount it moves is noted on its row.
+//     Which applies is a fact the app does not have, so a person picks once for the year (tax_1099_choices): 'paid' (the company whose
+//     bank account it left) or 'owed' (the company whose bill it was). One choice for every company, or a payment is
+//     reported twice or by nobody. Every amount it moves is noted on its row.
 // Amounts count on the date paid. Each company is treated as a separate payer.
 import { z } from 'zod'
 import { TAX_BOXES } from './ap'
@@ -106,17 +107,26 @@ export type Tax1099 = {
   card: { entity_id: string; entity_name: string; vendor_id: string; vendor_name: string; amount_cents: number }[]
   missing_w9: { vendor_id: string; vendor_name: string; missing: string[]; paid_cents: number; report: boolean }[]
   warnings: string[]
+  /** Which company reports a bill one company paid for another, and whether there are any to count (for the company shown). */
+  affiliates: { basis: AffiliateBasis; any: boolean }
 }
 
 export type AffiliateBasis = 'paid' | 'owed'
 export type LateVoid = { entity_id: string; payer_entity_id?: string | null; vendor_id: string; payment_date: string; void_date: string; amount_cents: number }
 
 /**
+ * Until a person chooses for the year: the company that owed the bill. A sister company whose account was used neither
+ * oversees the work nor loses a lien if it goes unpaid, which is what 1.6041-1(e)(1) asks of someone paying for another
+ * (examples 3, 6 and 10: the one who only pays does not report). The expense and the work are the owing company's too.
+ */
+export const DEFAULT_AFFILIATE_BASIS: AffiliateBasis = 'owed'
+
+/**
  * `entityId` limits what comes back to one company; the note about a vendor's total across companies still counts all
  * of them. `lateVoids`: payments of the year voided after it ended, already absent from `payments`.
  */
 export function build1099(year: number, payments: TaxPaymentRow[], vendors: TaxVendor[], entities: TaxEntity[], opts: { entityId?: string; lateVoids?: LateVoid[]; affiliateBasis?: AffiliateBasis } = {}): Tax1099 {
-  const basis = opts.affiliateBasis ?? 'paid'
+  const basis = opts.affiliateBasis ?? DEFAULT_AFFILIATE_BASIS
   const filer = (p: { entity_id: string; payer_entity_id?: string | null }) => (basis === 'paid' && p.payer_entity_id ? p.payer_entity_id : p.entity_id)
   const wanted = (id: string) => !opts.entityId || id === opts.entityId
   const limit = thresholds(year)
@@ -131,6 +141,9 @@ export function build1099(year: number, payments: TaxPaymentRow[], vendors: TaxV
 
   const sums = new Map<string, { entity: TaxEntity; vendor: TaxVendor; box: TaxBox; cents: number; other: Map<string, number> }>()
   const cards = new Map<string, { entity: TaxEntity; vendor: TaxVendor; cents: number }>()
+  // Looking at one company: what its bills, or its bank account, paid that is counted under another.
+  const elsewhere = new Map<string, { owes: string; payer: string; cents: number }>()
+  let anyAffiliate = false
   for (const rows of byPayment.values()) {
     const p = rows[0]
     const vendor = vendorById.get(p.vendor_id)
@@ -138,6 +151,15 @@ export function build1099(year: number, payments: TaxPaymentRow[], vendors: TaxV
     const other = p.payer_entity_id ? entityById.get(basis === 'paid' ? p.entity_id : p.payer_entity_id) : undefined
     if (!vendor || !entity || (p.payer_entity_id && !other)) throw new Error(`1099 data: payment ${p.payment_id} names a vendor or company that was not loaded`)
     if (!p.payment_date.startsWith(`${year}-`)) throw new Error(`1099 data: payment ${p.payment_id} is not in ${year}`)
+    if (p.payer_entity_id && other && (wanted(p.entity_id) || wanted(p.payer_entity_id))) {
+      anyAffiliate = true
+      if (!wanted(entity.id)) {
+        const [owes, payer] = basis === 'paid' ? [other.name, entity.name] : [entity.name, other.name]
+        const x = elsewhere.get(`${owes}|${payer}`) ?? { owes, payer, cents: 0 }
+        x.cents += p.amount_cents
+        elsewhere.set(`${owes}|${payer}`, x)
+      }
+    }
     const cash = cashByBox(rows)
     if ([...cash.values()].reduce((s, c) => s + c, 0) !== p.amount_cents) throw new Error(`1099 data: payment ${p.payment_id} does not add up`)
     if (CARD_METHODS.has(p.method)) {
@@ -208,7 +230,10 @@ export function build1099(year: number, payments: TaxPaymentRow[], vendors: TaxV
   if (rows.some((r) => r.notes.some((n) => n.startsWith('Includes $')))) {
     warnings.push(basis === 'paid'
       ? 'Some bills were paid by another company. They are counted under the company that paid. That is right when it manages or oversees the payment; if it only sent the money, the company that owed the bill reports it. Ask the CPA.'
-      : 'Some bills were paid by another company. They are counted under the company that owed the bill. Ask the CPA.')
+      : 'Some bills were paid by another company. They are counted under the company that owed the bill. If the company that paid manages or oversees these payments, it reports them instead. Ask the CPA.')
+  }
+  for (const x of elsewhere.values()) {
+    warnings.push(basis === 'paid' ? `$${dollars(x.cents)} of bills ${x.owes} owed was paid by ${x.payer} and is counted there, not here.` : `$${dollars(x.cents)} ${x.payer} paid was for bills of ${x.owes} and is counted there, not here.`)
   }
   const undecided = rows.filter((r) => r.status === 'choose_box').length
   if (undecided) warnings.push(`${undecided} vendor total${undecided === 1 ? ' has' : 's have'} no 1099 box chosen.`)
@@ -221,7 +246,7 @@ export function build1099(year: number, payments: TaxPaymentRow[], vendors: TaxV
     card: [...cards.values()].filter((c) => wanted(c.entity.id)).map((c) => ({ entity_id: c.entity.id, entity_name: c.entity.name, vendor_id: c.vendor.id, vendor_name: c.vendor.name, amount_cents: c.cents }))
       .sort((a, b) => a.entity_name.localeCompare(b.entity_name) || a.vendor_name.localeCompare(b.vendor_name)),
     missing_w9: [...missing.values()].sort((a, b) => Number(b.report) - Number(a.report) || a.vendor_name.localeCompare(b.vendor_name)),
-    warnings,
+    warnings, affiliates: { basis, any: anyAffiliate },
   }
 }
 
@@ -252,4 +277,5 @@ export function csv1099(t: Tax1099): string {
 
 export const TaxYearSchema = z.coerce.number().int().min(2020).max(2100)
 export const TaxBoxSetSchema = z.object({ line_ids: z.array(z.string().uuid()).min(1).max(500), box: z.enum(TAX_BOXES) }).strict()
-export const AffiliateBasisSchema = z.enum(['paid', 'owed']).default('paid')
+export const AffiliateBasisSchema = z.enum(['paid', 'owed'])
+export const AffiliateChoiceSchema = z.object({ year: TaxYearSchema, basis: AffiliateBasisSchema }).strict()

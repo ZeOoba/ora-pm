@@ -10,8 +10,8 @@ import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from 
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import {
-  PaperSchema, ResolutionsSchema, SetupSchema, bookCompany, checkSetup, coverage, coverageMarkdown, detect, ledgerLines, monthRange, parseQbJournal, rebuild, trialBalanceAt,
-  type Books, type Finding, type Paper, type Resolution, type Setup, type TbRow,
+  PaperSchema, ResolutionsSchema, SetupSchema, bookCompany, checkSetup, coverage, coverageMarkdown, detect, gaps, ledgerLines, monthRange, parseQbJournal, rebuild, trialBalanceAt,
+  type RebuildResult, type Books, type Finding, type Paper, type Resolution, type Setup, type TbRow,
 } from '../../server/lib/rebuild'
 import { isInside, option, realLocation, requireOutsideRepository } from './private-paths'
 
@@ -26,7 +26,11 @@ export function loadSetup(data: string): Setup {
 }
 
 /** Reads every facts file. When the paper itself is in <data>/papers, its hash must match. */
-export function loadPapers(data: string): { papers: Paper[]; refused: { file: string; problems: string[] }[] } {
+export function loadPapers(data: string): { papers: Paper[]; refused: { file: string; problems: string[] }[]; refusedPapers: RebuildResult['rejected'] } {
+  const refusedPapers: RebuildResult['rejected'] = []
+  /** Even a refused file usually says whose paper it is, so the month it belongs to is not called complete. */
+  const about = (raw: unknown, problems: string[]) => { const p = PaperSchema.pick({ id: true, company: true, kind: true, subject: true, document: true, period_start: true, period_end: true }).strip().safeParse(raw); if (p.success) refusedPapers.push({ ...p.data, paper: p.data.id, subject: p.data.subject ?? null, problems }) }
+  const refuse = (file: string, raw: unknown, problems: string[]) => { refused.push({ file, problems }); about(raw, problems) }
   const dir = join(data, 'facts')
   const papers: Paper[] = []
   const refused: { file: string; problems: string[] }[] = []
@@ -34,14 +38,14 @@ export function loadPapers(data: string): { papers: Paper[]; refused: { file: st
     let raw: unknown
     try { raw = readJson(join(dir, file)) } catch (e) { refused.push({ file, problems: [(e as Error).message] }); continue }
     const parsed = PaperSchema.safeParse(raw)
-    if (!parsed.success) { refused.push({ file, problems: parsed.error.issues.slice(0, 10).map((i) => `${i.path.join('.')}: ${i.message}`) }); continue }
+    if (!parsed.success) { refuse(file, raw, parsed.error.issues.slice(0, 10).map((i) => `${i.path.join('.')}: ${i.message}`)); continue }
     const p = parsed.data
     const original = realLocation(join(data, 'papers', p.document))
-    if (!isInside(original, realLocation(join(data, 'papers')))) { refused.push({ file, problems: ['the document name points outside the papers folder'] }); continue }
-    if (existsSync(original) && createHash('sha256').update(readFileSync(original)).digest('hex') !== p.sha256) { refused.push({ file, problems: [`the hash does not match papers/${p.document}`] }); continue }
+    if (!isInside(original, realLocation(join(data, 'papers')))) { refuse(file, raw, ['the document name points outside the papers folder']); continue }
+    if (existsSync(original) && createHash('sha256').update(readFileSync(original)).digest('hex') !== p.sha256) { refuse(file, raw, [`the hash does not match papers/${p.document}`]); continue }
     papers.push(p)
   }
-  return { papers, refused }
+  return { papers, refused, refusedPapers }
 }
 
 const cell = (s: string) => (/[",\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s)
@@ -56,33 +60,40 @@ const write = (out: string, name: string, content: unknown) => writeFileSync(joi
 
 export function runRebuild(data: string, out: string): string[] {
   const setup = loadSetup(data)
-  const { papers, refused } = loadPapers(data)
+  const { papers, refused, refusedPapers } = loadPapers(data)
   let resolutions: Resolution[] = []
   if (existsSync(join(data, 'resolutions.json'))) {
     const parsed = ResolutionsSchema.safeParse(readJson(join(data, 'resolutions.json')))
     if (!parsed.success) throw new Error('resolutions.json has problems: each entry needs conflict, reason (10 or more characters) and decided_by')
     resolutions = parsed.data
   }
-  const r = rebuild(setup, papers, resolutions)
+  const r = rebuild(setup, papers, resolutions, undefined, refusedPapers)
   const months = coverage(setup, r)
   mkdirSync(out, { recursive: true })
   write(out, 'ledger.json', r.entries)
   write(out, 'not-posted.json', r.unposted.map((u) => ({ ...u, source: r.facts.get(u.fact)?.source })))
   write(out, 'conflicts.json', r.conflicts)
   write(out, 'balance-checks.json', r.tieouts)
-  write(out, 'papers-refused.json', [...refused, ...r.rejected])
+  write(out, 'papers-refused.json', [...refused, ...r.rejected.slice(refusedPapers.length)])
   write(out, 'duplicate-papers.json', r.duplicates)
+  write(out, 'not-used.json', r.notUsed.map((u) => ({ ...u, source: r.facts.get(u.fact)?.source })))
   write(out, 'coverage.json', months)
+  write(out, 'gaps.json', { gaps: gaps(setup, r, months).gaps, months: months.map(({ company, month, state, corrections, unplaced }) => ({ company, month, state, corrections, unplaced })) })
   write(out, 'coverage.md', coverageMarkdown(setup, r, months) + (refused.length ? `\n## Facts files refused\n\n${refused.map((x) => `- ${x.file}: ${x.problems.join('; ')}`).join('\n')}\n` : ''))
+  const written = new Set<string>()
   for (const c of setup.companies) {
     const lines = ledgerLines(r.entries, c.id)
     mkdirSync(join(out, 'trial-balances', c.id), { recursive: true })
-    for (const m of monthRange(c.books_from, setup.through)) write(join(out, 'trial-balances', c.id), `${m}.csv`, trialBalanceCsv(trialBalanceAt(lines, c, m)))
+    for (const m of monthRange(c.books_from, setup.through)) { write(join(out, 'trial-balances', c.id), `${m}.csv`, trialBalanceCsv(trialBalanceAt(lines, c, m))); written.add(join(c.id, `${m}.csv`)) }
   }
+  const stale = readdirSync(join(out, 'trial-balances'), { recursive: true }).map(String).filter((f) => f.endsWith('.csv') && !written.has(f)).length
+  const unseen = new Set(papers.filter((p) => !existsSync(join(data, 'papers', p.document))).map((p) => p.document)).size
   return [
-    `${papers.length} papers read, ${refused.length + r.rejected.length} refused, ${r.duplicates.length} copies set aside`,
+    `${papers.length} papers read, ${refused.length + r.rejected.length - refusedPapers.length} refused, ${r.duplicates.length} copies set aside`,
     `${r.entries.length} entries posted; ${r.unposted.length} amounts not posted; ${r.conflicts.filter((c) => !c.resolved).length} open conflicts`,
-    `${months.filter((m) => m.state === 'complete').length} of ${months.length} company-months complete`,
+    `${months.filter((m) => m.state === 'complete').length} of ${months.length} company-months complete; ${months.filter((m) => m.state === 'carried').length} more lack only what an earlier month lacks`,
+    ...(unseen ? [`${unseen} papers are not in the papers folder, so their hashes were not checked`] : []),
+    ...(stale ? [`${stale} trial balances in the output folder are from an earlier run; use an empty folder before scoring`] : []),
     `Start with ${join(out, 'coverage.md')}`,
   ]
 }

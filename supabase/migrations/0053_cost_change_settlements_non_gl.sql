@@ -6,6 +6,7 @@
 --   T2. It covers exactly the difference that person saw. When the costs change again the notice comes back.
 --   T3. It stops counting when what it links to is gone: the payment or charge deleted, a payment that failed or
 --       was returned, or a linked charge voided (or un-voided, when the void was the credit).
+--       One payment or charge settles one change: linking it to another change is refused.
 --   T4. Settlements are kept, never edited; one can be undone, which brings the notice back.
 -- Settling moves no money and changes no bill, charge or ledger entry.
 --
@@ -30,6 +31,7 @@ CREATE TABLE IF NOT EXISTS cam_cost_settlements (
 );
 CREATE UNIQUE INDEX IF NOT EXISTS cam_cost_settlements_live ON cam_cost_settlements (reconciliation_id) WHERE undone_at IS NULL;
 
+CREATE UNIQUE INDEX IF NOT EXISTS cam_cost_settlements_one_live ON cam_cost_settlements (reconciliation_id) WHERE undone_at IS NULL;
 CREATE OR REPLACE FUNCTION cam_guard_settlement() RETURNS trigger
 LANGUAGE plpgsql
 SET search_path = public, pg_temp
@@ -121,6 +123,15 @@ BEGIN
     RAISE EXCEPTION 'gl: a credit belongs to one tenant; settle that tenant alone to link it' USING ERRCODE = 'check_violation';
   END IF;
   PERFORM 1 FROM cam_reconciliations WHERE id = ANY (p_ids) ORDER BY id FOR UPDATE;
+  IF (SELECT count(*) FROM (SELECT DISTINCT x.property_id, x.year, x.billed_total, x.current_total FROM cam_cost_changes_all() x WHERE x.id = ANY (p_ids)) d) > 1 THEN
+    RAISE EXCEPTION 'gl: these tenants do not have the same change; settle them separately' USING ERRCODE = 'check_violation';
+  END IF;
+  -- Two people linking the same credit to two years: one waits for the other.
+  IF p_link_kind = 'payment' THEN
+    PERFORM 1 FROM payments WHERE id = p_link_id FOR UPDATE;
+  ELSIF p_link_kind = 'charge' THEN
+    PERFORM 1 FROM charges WHERE id = p_link_id FOR UPDATE;
+  END IF;
   FOR r IN SELECT x.* FROM cam_cost_changes_all() x WHERE x.id = ANY (p_ids) ORDER BY x.id LOOP
     IF r.current_total <> p_current_total THEN
       RAISE EXCEPTION 'gl: the costs changed again since you looked (now $%); check them and settle again', to_char(r.current_total, 'FM999,999,999,990.00') USING ERRCODE = 'check_violation';
@@ -134,6 +145,11 @@ BEGIN
     END IF;
     IF p_link_kind IS NOT NULL AND NOT FOUND THEN
       RAISE EXCEPTION 'gl: that credit is not on this tenant''s account' USING ERRCODE = 'check_violation';
+    END IF;
+    -- Undone and settled again for the same totals is a correction; anything else is a second change.
+    IF p_link_id IS NOT NULL AND EXISTS (SELECT 1 FROM cam_cost_settlements s WHERE p_link_id IN (s.payment_id, s.charge_id)
+         AND CASE WHEN s.reconciliation_id = r.id THEN ROW(s.billed_cents, s.settled_cents) <> ROW(round(r.billed_total * 100)::bigint, round(r.current_total * 100)::bigint) ELSE s.undone_at IS NULL END) THEN
+      RAISE EXCEPTION 'gl: that credit or charge already settled another change. Choose the one made for this change, or leave it out and say why' USING ERRCODE = 'check_violation';
     END IF;
     -- One from an earlier difference no longer counts.
     UPDATE cam_cost_settlements SET undone_at = now(), undone_by = p_by WHERE reconciliation_id = r.id AND undone_at IS NULL;

@@ -65,16 +65,17 @@ export function CompareMonth({ entityId, month }: { entityId: string; month: str
     return <ImportTrialBalance entityId={entityId} month={month} onCancel={replacing ? () => setReplacing(false) : undefined} onDone={() => { setReplacing(false); refresh() }} />
   }
   const rows = d.rows.filter((r) => showAll || needsAttention(r))
+  const differs = d.rows.some((r) => r.difference_cents !== 0)
   return (
     <>
       <Card className="flex flex-wrap items-center justify-between gap-3 p-6">
         <div className="space-y-1">
           <div className="flex flex-wrap items-center gap-2">
             <h2 className="text-base font-semibold text-foreground">{d.entity.name}, {monthName(month)}</h2>
-            <Badge tone={d.tied ? 'active' : 'warning'}>{d.tied ? 'Tied to QuickBooks' : 'Not tied'}</Badge>
+            <Badge tone={d.tied ? 'active' : 'warning'}>{!d.tied ? 'Not tied' : differs ? 'Differences explained' : 'Tied to QuickBooks'}</Badge>
           </div>
           <p className="text-sm text-muted-foreground">
-            {d.tied ? 'Every difference is explained.' : offText(d.rows)} From {d.trial_balance.file_name}.
+            {d.tied ? (differs ? 'The books differ, and every difference is explained.' : 'Every account agrees to the cent.') : offText(d.rows)} From {d.trial_balance.file_name}.
           </p>
         </div>
         <div className="flex flex-wrap gap-2">

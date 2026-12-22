@@ -47,7 +47,8 @@ describe('facts carry their proof', () => {
     expect(run([p]).rejected).toHaveLength(1)
   })
   it('reads printed amounts, not parts of longer numbers', () => {
-    expect([...quotedCents('Acct 100234, 1,234.56 and $2,000 (12.00)')].sort((a, b) => a - b)).toEqual([1200, 123456, 200000, 10023400])
+    expect([...quotedCents('Acct 100234, 1,234.56 and $2,000 (12.00)')].sort((a, b) => a - b)).toEqual([1200, 123456, 200000])
+    expect([...quotedCents('03/01/2024 CHECK 1043 at 5.25% and 12% $450')]).toEqual([45000])
     expect(quotedCents('12,345.678').size).toBe(0)
   })
   it('refuses a statement line dated outside the statement, and doubts a statement with no closing balance', () => {
@@ -290,5 +291,114 @@ describe('names', () => {
     expect(named('Birch Flex LLC', 'TRANSFER TO BIRCH YARD LLC')).toBe(false)
     expect([namesNobody('CHECK 1043'), namesNobody('DEPOSIT ZEPHYR')]).toEqual([true, false])
     expect(new Set(['INV-01043', '#1043', 'Invoice 1043', '1043'].map(invoiceKey)).size).toBe(1)
+  })
+})
+
+// ── Added by the independent review ──────────────────────────────────────────────────────────
+describe('attempts to get an uncited amount or a silent copy through', () => {
+  it('does not take a check number, a year or a percentage for an amount', () => {
+    const p = bank([['2024-01-09', -104_300, 'CHECK 1043']])
+    p.facts[1].source.quote = '01/09/2024 CHECK 1043 STURDY DOORS 450.00'
+    expect(checkPaper(p, setup())).toEqual([expect.stringContaining('1043.00 is not printed')])
+  })
+  it('refuses a bank rule that would book every unnamed line', () => {
+    const rule = (contains: string) => checkSetup(setup({ bank_rules: [{ contains, category: 'repairs', document: 'x', reason: 'always repairs' }] }))
+    expect(rule('CHECK')).toEqual([expect.stringContaining('names nobody')])
+    expect(rule('ACH DEBIT')).toEqual([expect.stringContaining('names nobody')])
+    expect(rule('SERVICE CHARGE')).toEqual([])
+  })
+  it('keeps every invoice in one scanned file, and still drops a true copy', () => {
+    const [a, b, c] = [bill(100), bill(200, { invoice_no: 'INV-8' }), bill(100)]
+    for (const p of [b, c]) { p.sha256 = a.sha256; p.facts[0].source.sha256 = a.sha256 }
+    const r = run([a, b, c], { basis: 'accrual' })
+    expect(r.tb()).toEqual({ AP: -300, Repairs: 300 })
+    expect(r.duplicates).toHaveLength(1)
+  })
+  it('does not swallow a monthly bill whose invoice number is an account number', () => {
+    const r = run([bill(500, { invoice_no: 'ACCT 77' }), bill(500, { invoice_no: 'ACCT 77', date: '2024-02-05' })], { basis: 'accrual' })
+    expect(r.duplicates).toEqual([])
+    expect(r.unposted).toHaveLength(1)
+    expect(r.conflicts[0].kind).toBe('possible_duplicate_bill')
+    const both = run([bill(500, { invoice_no: 'ACCT 77' }, 'a'), bill(500, { invoice_no: 'ACCT 77', date: '2024-02-05' }, 'b')], { basis: 'accrual' }, [{ conflict: 'possible_duplicate_bill:a:f0+b:f0', reason: 'two months of service', decided_by: 'pat' }])
+    expect(both.tb()).toEqual({ AP: -1000, Repairs: 1000 })
+  })
+  const YEAR: [string, string] = ['2024-01-01', '2024-12-31']
+  it('does not double depreciation, a CPA entry, opening balances or rent stated on two papers', () => {
+    const dep = (cents: number) => paper('cpa_schedule', YEAR, [{ type: 'depreciation', kind: 'depreciation', date: '2024-01-31', amount_cents: cents }])
+    expect(run([dep(900), dep(900)]).tb()).toEqual({ Accum: -900, Depr: 900 })
+    expect(run([dep(900), dep(950)]).conflicts).toHaveLength(1)
+    const aje = () => paper('cpa_schedule', YEAR, [{ type: 'cpa_line', entry: '1', date: '2024-01-31', account: 'Building', side: 'debit', amount_cents: 70, description: 'x' }, { type: 'cpa_line', entry: '1', date: '2024-01-31', account: 'Repairs', side: 'credit', amount_cents: 70, description: 'x' }])
+    expect(run([aje(), aje()]).tb()).toEqual({ Building: 70, Repairs: -70 })
+    const open = (cents: number) => paper('opening_balance', ['2023-12-31', '2023-12-31'], [{ type: 'opening_line', date: '2023-12-31', account: 'Bank', side: 'debit', amount_cents: cents }, { type: 'opening_line', date: '2023-12-31', account: 'RE', side: 'credit', amount_cents: cents }])
+    expect(run([open(40), open(40)]).tb()).toEqual({ Bank: 40, RE: -40 })
+    expect(run([open(40), open(41)])).toMatchObject({ entries: [], conflicts: [{ kind: 'two_opening_balances' }] })
+    const lease = (cents: number, id: string) => paper('lease', YEAR, [{ type: 'lease_charge', tenant: 'Quill Co', category: 'rent', from: '2024-01-01', to: '2024-03-31', monthly_cents: cents }], { id })
+    const accrual = { basis: 'accrual' as const, managers: [] }
+    expect(run([lease(100, 'l1'), lease(100, 'l2')], accrual).tb()).toEqual({ AR: 300, Rent: -300 })
+    const two = run([lease(100, 'l1'), lease(110, 'l2')], accrual) // a lease and its amendment
+    expect(two.tb()).toEqual({})
+    expect(two.unposted.length).toBeGreaterThan(0)
+    expect(run([lease(100, 'l1'), lease(110, 'l2')], accrual, [{ conflict: 'two_lease_charges:l1:f0+l2:f0', keep_fact: 'l2:f0', reason: 'the amendment replaces it', decided_by: 'pat' }]).tb()).toEqual({ AR: 330, Rent: -330 })
+  })
+  it('returns one security deposit once', () => {
+    const lease = paper('lease', JAN, [{ type: 'lease_deposit', tenant: 'Quill Print', date: '2023-01-01', amount_cents: 900 }])
+    const r = run([lease, bank([['2024-01-10', -900, 'CHECK 11 QUILL PRINT'], ['2024-01-20', -900, 'CHECK 19 QUILL PRINT']], 5000)])
+    expect(r.tb()).toEqual({ Bank: -900, Deposits: 900 })
+    expect(r.unposted).toHaveLength(1)
+  })
+  it('accounts for every fact: posted, listed, a copy, or not used with a reason', () => {
+    const r = run([bill(100, { date: '2012-01-05' }), paper('lease', JAN, [{ type: 'lease_deposit', tenant: 'Quill Print', date: '2024-01-05', amount_cents: 900 }]), bill(300, { invoice_no: 'B' })])
+    expect(r.notUsed.map((u) => u.reason)).toEqual(['dated before these books start; the opening balances should hold it', 'no receipt of this deposit was found', 'not paid in these books; on the cash basis an unpaid bill is not recorded'])
+  })
+  it('never calls a month complete when one of its papers was refused, unreadable or empty', () => {
+    const extra = { managers: [], loans: [] }
+    const ok = [bank([]), bank([], 0, ['2024-02-01', '2024-02-29']), bank([], 0, ['2024-03-01', '2024-03-31'])]
+    expect(run(ok, extra).months.map((m) => m.state)).toEqual(['complete', 'complete', 'complete'])
+    const wrong = bill(100, { date: '2024-02-05' })
+    wrong.period_start = wrong.period_end = '2024-02-05'
+    wrong.facts[0].source.quote = 'smudged'
+    for (const p of [wrong, paper('invoice', ['2024-02-05', '2024-02-05'], [], { status: 'unreadable', note: 'black' }), paper('invoice', ['2024-02-05', '2024-02-05'], [])]) {
+      const m = run([...ok, p], extra).months
+      expect(m.map((x) => x.state)).toEqual(['complete', 'incomplete', 'carried'])
+      expect(m[1].corrections.map((x) => x.amount_cents)).not.toContain(0)
+    }
+  })
+  it('a month after a gap is carried, never complete', () => {
+    const r = run([bank([['2024-01-09', -700, 'BILLPAY SOMEBODY']], 1000), bank([], 300, ['2024-02-01', '2024-02-29']), bank([], 300, ['2024-03-01', '2024-03-31'])], { managers: [], loans: [] })
+    expect(r.months.map((m) => m.state)).toEqual(['incomplete', 'carried', 'carried'])
+    expect(r.months[2].corrections.find((c) => c.account === 'Bank')).toMatchObject({ amount_cents: 300 })
+  })
+})
+
+describe('money the bank takes back', () => {
+  const lease = () => paper('lease', JAN, [{ type: 'lease_charge', tenant: 'Quill Print', category: 'rent', from: '2024-01-01', to: '2024-03-31', monthly_cents: 1000 }, { type: 'lease_charge', tenant: 'Quill Print', category: 'cam', from: '2024-01-01', to: '2024-03-31', monthly_cents: 100 }])
+  const back: [string, number, string][] = [['2024-01-05', 1100, 'ACH QUILL PRINT'], ['2024-01-09', -1100, 'RETURNED ITEM QUILL PRINT NSF']]
+  it('undoes the entry and leaves the rent unpaid, so paying again posts once', () => {
+    const only = run([lease(), bank(back)])
+    expect(only.unposted).toEqual([])
+    expect(only.tb()).toEqual({})
+    expect(run([lease(), bank([...back, ['2024-01-15', 1100, 'ACH QUILL PRINT']])]).tb()).toEqual({ Bank: 1100, Rent: -1000, CAM: -100 })
+  })
+  it('a reversal that is not a full mirror is refused by the separate check', () => {
+    const r = run([lease(), bank(back)])
+    const bad = structuredClone(r.entries) as Entry[]
+    const rev = bad.find((e) => e.reverses)!
+    rev.lines = rev.lines.filter((l) => l.account !== 'CAM')
+    expect(() => verifyLedger(bad, r.setup.companies, r.facts)).toThrow()
+    const twice = [...r.entries, { ...r.entries.find((e) => e.reverses)!, id: 'again' }]
+    expect(() => verifyLedger(twice, r.setup.companies, r.facts)).toThrow(/mirror one earlier entry/)
+  })
+  it('does not mistake a deposit or capital given back for the bank undoing the last payment', () => {
+    const l = lease()
+    l.facts.push({ ...l.facts[0], id: 'dep', type: 'lease_deposit', tenant: 'Quill Print', date: '2023-06-01', amount_cents: 1100, source: { ...l.facts[0].source, quote: 'Deposit $11.00' } } as Fact)
+    for (const f of ['category', 'from', 'to', 'monthly_cents']) delete (l.facts[2] as unknown as Record<string, unknown>)[f]
+    const r = run([l, bank([['2024-01-05', 1100, 'ACH QUILL PRINT'], ['2024-01-30', -1100, 'CHECK 81 QUILL PRINT DEPOSIT RETURN']])])
+    expect(r.tb()).toEqual({ Deposits: 1100, Rent: -1000, CAM: -100 })
+    const owner = (kind: string, date: string) => paper('owner_record', JAN, [{ type: 'owner_record', kind, date, amount_cents: 5000, description: 'P Winter' }])
+    expect(run([owner('contribution', '2024-01-03'), owner('distribution', '2024-01-20'), bank([['2024-01-03', 5000, 'WIRE P WINTER CAPITAL'], ['2024-01-20', -5000, 'WIRE P WINTER RETURN OF CAPITAL']])]).tb()).toEqual({ Contrib: -5000, Distrib: 5000 })
+  })
+  it('does not guess between two earlier lines', () => {
+    const r = run([bank([['2024-01-04', 500, 'DEPOSIT'], ['2024-01-05', 500, 'DEPOSIT'], ['2024-01-09', -500, 'DEPOSITED ITEM RETURNED']])])
+    expect(r.unposted.map((u) => u.reason)).toContain('more than one earlier line could be the one this undoes')
   })
 })

@@ -3,6 +3,7 @@
 //   L1. A line holds no typed-in amount. It lists the facts it is made of, and its cents are the sum.
 //   L2. Parts only add. Mixed signs are refused, so "whatever is left over" cannot be written down.
 //   L3. An amount is used at most once as a debit and once as a credit in the whole ledger.
+//       Only a full mirror of an entry (the bank returned the money) frees its amounts to be used again.
 //   L4. An entry whose cited amounts do not balance is refused, never completed.
 //   L5. Accounts for unexplained items are refused, and so is an account missing from the chart.
 // verifyLedger re-derives all of it from the facts alone, after the engine has finished.
@@ -11,7 +12,7 @@ import { PLUG_ACCOUNT, amountOf, type Company, type Fact } from './facts'
 /** `month` picks one month of a lease charge; `nth` is the k-th of n equal shares (1-based). */
 export type Part = { fact: string; field: string; month?: string; nth?: [number, number] }
 export type Line = { account: string; debit_cents: number; credit_cents: number; parts: Part[] }
-export type Entry = { id: string; company: string; date: string; kind: string; memo: string; lines: Line[]; match: string }
+export type Entry = { id: string; company: string; date: string; kind: string; memo: string; lines: Line[]; match: string; /** The entry this one mirrors. */ reverses?: string }
 export type DraftLine = { account: string; side: 'debit' | 'credit'; parts: Part[] }
 
 /** k-th of n shares; the odd cents go to the first shares, so the shares always add back up. */
@@ -63,24 +64,40 @@ export function verifyEntry(e: Entry, company: Company, facts: Map<string, Fact>
 
 const usage = (p: Part, side: string) => [p.fact, p.field, p.month ?? '', p.nth ? 'share' : 'whole', p.nth?.join('/') ?? '', side].join('|')
 
+/** A reversal undoes a whole earlier entry of the same company, account by account, once. */
+function verifyReversal(e: Entry, original: Entry | undefined, already: Set<string>): void {
+  if (!original || original.company !== e.company || original.date > e.date || original.reverses || already.has(original.id)) throw new Error('a reversal must mirror one earlier entry that is not reversed yet')
+  const net = new Map<string, number>()
+  for (const l of [...original.lines, ...e.lines]) net.set(l.account, (net.get(l.account) ?? 0) + l.debit_cents - l.credit_cents)
+  if ([...net.values()].some((n) => n !== 0)) throw new Error('a reversal must undo its entry exactly')
+}
+/** A bank line happened once, whatever is reversed later; only the other papers' amounts come free. */
+const staysUsed = (key: string, facts: Map<string, Fact>) => facts.get(key.split('|')[0])?.type === 'bank_transaction'
+
 /** Books that accept only entries that pass every rule. */
 export class Ledger {
   readonly entries: Entry[] = []
   private used = new Map<string, string>()
   private n = 0
+  private reversed = new Set<string>()
   constructor(private facts: Map<string, Fact>, private companies: Map<string, Company>) {}
 
   /** Posts, or throws and changes nothing. */
-  post(company: string, date: string, kind: string, memo: string, match: string, drafts: DraftLine[]): Entry {
+  post(company: string, date: string, kind: string, memo: string, match: string, drafts: DraftLine[], reverses?: Entry): Entry {
     const c = this.companies.get(company)
     if (!c) throw new Error(`no company ${company}`)
     const lines = drafts.map((d) => makeLine(d, this.facts)).filter((l): l is Line => l !== null)
-    const e: Entry = { id: `${company}-${String(++this.n).padStart(6, '0')}`, company, date, kind, memo, lines, match }
+    const e: Entry = { id: `${company}-${String(++this.n).padStart(6, '0')}`, company, date, kind, memo, lines, match, ...(reverses ? { reverses: reverses.id } : {}) }
     verifyEntry(e, c, this.facts)
+    if (reverses) verifyReversal(e, this.entries.find((x) => x.id === reverses.id), this.reversed)
     const keys = lines.flatMap((l) => l.parts.map((p) => usage(p, l.debit_cents ? 'debit' : 'credit')))
     const again = keys.find((k, i) => this.used.has(k) || keys.indexOf(k) !== i)
     if (again) throw new Error(`${again.split('|')[0]} was already used in entry ${this.used.get(again) ?? 'this one'}`)
     for (const k of keys) this.used.set(k, e.id)
+    if (reverses) {
+      this.reversed.add(reverses.id)
+      for (const [k, id] of this.used) if ((id === e.id || id === reverses.id) && !staysUsed(k, this.facts)) this.used.delete(k)
+    }
     this.entries.push(e)
     return e
   }
@@ -90,12 +107,20 @@ export class Ledger {
 export function verifyLedger(entries: Entry[], companies: Company[], facts: Map<string, Fact>): void {
   const byId = new Map(companies.map((c) => [c.id, c]))
   const used = new Set<string>()
+  const ids = new Map(entries.map((e) => [e.id, e]))
+  if (ids.size !== entries.length) throw new Error('two entries share an id')
+  const reversed = new Set<string>()
+  for (const e of entries) if (e.reverses) {
+    try { verifyReversal(e, ids.get(e.reverses), reversed) } catch (err) { throw new Error(`entry ${e.id}: ${(err as Error).message}`) }
+    reversed.add(e.reverses)
+  }
   for (const e of entries) {
     const c = byId.get(e.company)
     if (!c) throw new Error(`entry ${e.id}: no company ${e.company}`)
     try { verifyEntry(e, c, facts) } catch (err) { throw new Error(`entry ${e.id}: ${(err as Error).message}`) }
     for (const l of e.lines) for (const p of l.parts) {
       const k = usage(p, l.debit_cents ? 'debit' : 'credit')
+      if ((e.reverses || reversed.has(e.id)) && !staysUsed(k, facts)) continue
       if (used.has(k)) throw new Error(`entry ${e.id}: ${p.fact} is counted twice`)
       used.add(k)
     }

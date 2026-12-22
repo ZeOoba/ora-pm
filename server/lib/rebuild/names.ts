@@ -20,5 +20,7 @@ export function named(name: string, text: string): boolean {
 }
 
 const BANK_WORDS = new Set(['check', 'chk', 'ck', 'deposit', 'wire', 'ach', 'debit', 'credit', 'withdrawal', 'withdraw', 'online', 'payment', 'pmt', 'ref', 'mobile', 'out', 'in', 'outgoing', 'incoming', 'transfer', 'xfer', 'remote', 'counter', 'paid', 'no', 'fed', 'to', 'from'])
+/** The text without the bank's own words and numbers: what is left can be a name. */
+export const sayNobody = (text: string): string => words(text).filter((w) => !BANK_WORDS.has(w) && !/^\d+$/.test(w)).join(' ')
 /** A description that names nobody: "CHECK 1043", "DEPOSIT", "ACH DEBIT 99120". */
 export const namesNobody = (text: string): boolean => words(text).every((w) => BANK_WORDS.has(w) || /^\d+$/.test(w))
