@@ -274,6 +274,27 @@ describe('a late fee after a returned payment: the grace window restarts on the 
     })
   })
 
+  // The job reads the balance, then the payments. Something recorded between the two reads must not look like overdue rent.
+  it.each([
+    ['/ar_ledger?', 'the tenant pays again'],
+    ['returned_on=gt.', 'the tenant pays again, a moment later'],
+  ])('while the job runs (after %s), %s: no fee', async (after) => {
+    await giveBack(await setUp(), day(2))
+    const real = globalThis.fetch
+    let paid = false
+    globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      const res = await real(input, init)
+      if (!paid && String(input instanceof Request ? input.url : input).includes(after)) {
+        paid = true
+        await pay(L(1, 1), day(0), 1000, { check_number: '1043' })
+      }
+      return res
+    }) as typeof fetch
+    try { expect(await lateFeeJob()).toMatchObject(NONE) } finally { globalThis.fetch = real }
+    expect(paid).toBe(true)
+    expect(await owes(L(1, 1))).toBe(0)
+  })
+
   it('a failed online payment gives no window: it may never have counted', async () => {
     await company(1, 'accrual')
     await charge(L(1, 1), day(75), 'rent', 1000)
@@ -283,13 +304,13 @@ describe('a late fee after a returned payment: the grace window restarts on the 
     expect(await lateFeeJob()).toMatchObject(FEE)
   })
 
-  it.each(['returned_on=gt.', 'order=id.asc'])('a failed read of returned payments (%s) stops the run before any fee', async (part) => {
+  it.each([['/payments?', 'returned_on=gt.'], ['/payments?', 'order=id.asc'], ['/ar_ledger?', 'lease_id=in.']])('a failed read of returned payments (%s, %s) stops the run before any fee', async (path, part) => {
     await giveBack(await setUp(), day(2))
     await charge(L(1, 3), day(75), 'rent', 1000) // overdue: would draw a fee
     const real = globalThis.fetch
     globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
       const url = String(input instanceof Request ? input.url : input)
-      return url.includes('/payments?') && url.includes(part) ? new Response(JSON.stringify({ message: 'boom' }), { status: 400, headers: { 'Content-Type': 'application/json' } }) : real(input, init)
+      return url.includes(path) && url.includes(part) ? new Response(JSON.stringify({ message: 'boom' }), { status: 400, headers: { 'Content-Type': 'application/json' } }) : real(input, init)
     }) as typeof fetch
     try {
       const res = await sb.request('/api/cron/delinquency-check', { method: 'POST', admin: null, headers: { Authorization: 'Bearer local-cron-secret' } })

@@ -1390,6 +1390,7 @@ cronRouter.post('/delinquency-check', async (c) => {
   if (returnedErr) return dbError(c, returnedErr, 'Failed to read returned payments; no late fees posted')
   const returnedLeaseIds = [...new Set((returnedRows as { lease_id: string }[]).map((r) => r.lease_id))]
   const returnedLeasePayments: GracePayment[] = []
+  const balanceNow = new Map<string, number>()
   for (let i = 0; i < returnedLeaseIds.length; i += BULK_QUERY_CHUNK_SIZE) {
     const chunk = returnedLeaseIds.slice(i, i + BULK_QUERY_CHUNK_SIZE)
     const { data, error } = await fetchAllPages<GracePayment>((after) => {
@@ -1399,6 +1400,12 @@ cronRouter.post('/delinquency-check', async (c) => {
     }, (p) => p.id)
     if (error) return dbError(c, error, 'Failed to read returned payments; no late fees posted')
     returnedLeasePayments.push(...data)
+    // A payment recorded after the balances were read is among these payments, so it ends the protection, but it
+    // is not in that balance: the tenant who has just paid would look overdue. Use the lower of the balance
+    // before and the balance after this read.
+    const { data: fresh, error: freshErr } = await db.from('ar_ledger').select('lease_id, balance').in('lease_id', chunk)
+    if (freshErr) return dbError(c, freshErr, 'Failed to read returned payments; no late fees posted')
+    for (const r of (fresh ?? []) as { lease_id: string; balance: number }[]) balanceNow.set(r.lease_id, Number(r.balance))
   }
   try {
     for (const [leaseId, cents] of returnedInGrace(returnedLeasePayments, cutoffStr)) {
@@ -1407,6 +1414,8 @@ cronRouter.post('/delinquency-check', async (c) => {
   } catch (e) {
     return dbError(c, e as Error, 'Failed to read returned payments; no late fees posted')
   }
+
+  for (const ar of arRows as ARRow[]) ar.balance = Math.min(ar.balance, balanceNow.get(ar.lease_id) ?? ar.balance)
 
   // Half-cent tolerance: balances and amounts are 2dp NUMERIC in Postgres but arrive as IEEE
   // doubles, and the subtraction can leave ~1e-13 of noise — never fine a tenant over noise.
