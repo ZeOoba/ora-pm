@@ -277,7 +277,7 @@ describe('a late fee after a returned payment: the grace window restarts on the 
   // The job reads the balance, then the payments. Something recorded between the two reads must not look like overdue rent.
   it.each([
     ['/ar_ledger?', 'the tenant pays again'],
-    ['returned_on=gt.', 'the tenant pays again, a moment later'],
+    ['returned_on.gt.', 'the tenant pays again, a moment later'],
   ])('while the job runs (after %s), %s: no fee', async (after) => {
     await giveBack(await setUp(), day(2))
     const real = globalThis.fetch
@@ -295,16 +295,170 @@ describe('a late fee after a returned payment: the grace window restarts on the 
     expect(await owes(L(1, 1))).toBe(0)
   })
 
-  it('a failed online payment gives no window: it may never have counted', async () => {
-    await company(1, 'accrual')
-    await charge(L(1, 1), day(75), 'rent', 1000)
-    await feedIsLive()
-    const { error } = await sb.client.from('payments').insert({ lease_id: L(1, 1), payment_date: day(5), amount: 1000, method: 'ach_stripe', stripe_status: 'returned' })
-    expect(error).toBeNull()
-    expect(await lateFeeJob()).toMatchObject(FEE)
+  // Each change is written through the payments row, so 0032's trigger writes the history. Only the clock of 0028's
+  // stamp is set by hand.
+  describe('an online (ACH) payment', () => {
+    /** Statuses in order, each with the day it happened (or an exact time). The first one is the insert. */
+    async function ach(lease: string, on: string, amount: number, changes: [string, string][]) {
+      const at = (d: string) => (d.length === 10 ? `${d}T18:00:00Z` : d)
+      await sb.pg.exec('ALTER TABLE payments DISABLE TRIGGER payments_status_changed_at')
+      try {
+        const [first, ...rest] = changes
+        const pid = (await sql<{ id: string }>(`INSERT INTO payments (lease_id, payment_date, amount, method, stripe_status, status_changed_at) VALUES ('${lease}', '${on}', ${amount}, 'ach_stripe', '${first[0]}', '${at(first[1])}') RETURNING id`))[0].id
+        for (const [status, d] of rest) await sb.pg.exec(`UPDATE payments SET stripe_status = '${status}', status_changed_at = '${at(d)}' WHERE id = '${pid}'`)
+        return pid
+      } finally { await sb.pg.exec('ALTER TABLE payments ENABLE TRIGGER payments_status_changed_at') }
+    }
+    async function setUpAch(changes: [string, string][]) {
+      await company(1, 'accrual')
+      await charge(L(1, 1), day(75), 'rent', 1000)
+      await feedIsLive()
+      return ach(L(1, 1), day(60), 1000, changes)
+    }
+    const cleared: [string, string][] = [['processing', day(60)], ['succeeded', day(56)]]
+
+    it.each([[2, NONE], [29, NONE], [31, FEE]])('cleared, then returned %i days ago', async (n, want) => {
+      await setUpAch(cleared)
+      expect(await lateFeeJob()).toMatchObject(NONE)
+      await sb.reset()
+      await setUpAch([...cleared, ['returned', day(n)]])
+      expect(await owes(L(1, 1))).toBe(1000)
+      expect(await lateFeeJob()).toMatchObject(want)
+    })
+
+    it('cleared and returned through the app\'s own update, dated by the database', async () => {
+      const p = await setUpAch(cleared)
+      const { error } = await sb.client.from('payments').update({ stripe_status: 'returned' }).eq('id', p)
+      expect(error).toBeNull()
+      expect(await lateFeeJob()).toMatchObject(NONE)
+    })
+
+    it.each(['returned', 'failed', 'disputed'])('never cleared, then %s: no window', async (status) => {
+      await setUpAch([['processing', day(6)], [status, day(3)]])
+      expect(await lateFeeJob()).toMatchObject(FEE)
+    })
+
+    it('known only from the first copy of the history, which cannot show that it cleared: no window', async () => {
+      await setUpAch([['returned', day(3)]])
+      await sb.pg.exec('SET session_replication_role = replica; UPDATE payment_status_history SET backfilled = true; SET session_replication_role = DEFAULT;')
+      expect(await lateFeeJob()).toMatchObject(FEE)
+    })
+    it('copied while it read succeeded, then returned: it had cleared', async () => {
+      await setUpAch([['succeeded', day(50)], ['returned', day(3)]])
+      await sb.pg.exec(`SET session_replication_role = replica; UPDATE payment_status_history SET backfilled = true, changed_at = '-infinity' WHERE stripe_status = 'succeeded'; SET session_replication_role = DEFAULT;`)
+      expect(await lateFeeJob()).toMatchObject(NONE)
+    })
+
+    it('disputed: protected from the dispute; won: the money is back and protects nothing', async () => {
+      const p = await setUpAch([...cleared, ['disputed', day(5)]])
+      expect(await owes(L(1, 1))).toBe(1000)
+      expect(await lateFeeJob()).toMatchObject(NONE)
+      await sb.client.from('payments').update({ stripe_status: 'succeeded' }).eq('id', p)
+      expect(await owes(L(1, 1))).toBe(0)
+      expect(await lateFeeJob()).toMatchObject(NONE)
+      await charge(L(1, 1), day(60), 'rent', 300)
+      expect(await lateFeeJob()).toMatchObject(FEE)
+    })
+
+    it.each([[20, 2, NONE], [35, 2, FEE]])('disputed %i days ago and lost %i days ago: the window runs from the dispute', async (disputed, lost, want) => {
+      await setUpAch([...cleared, ['disputed', day(disputed)], ['failed', day(lost)]])
+      expect(await lateFeeJob()).toMatchObject(want)
+    })
+
+    it('won once, then returned: the window runs from the later return, for the amount once', async () => {
+      await setUpAch([...cleared, ['disputed', day(40)], ['succeeded', day(35)], ['returned', day(3)]])
+      expect(await lateFeeJob()).toMatchObject(NONE)
+      await charge(L(1, 1), day(60), 'rent', 300)
+      expect(await lateFeeJob()).toMatchObject(FEE)
+    })
+
+    it('two changes on one day, even at the same instant, are read in the order they were made', async () => {
+      const t = `${day(3)}T18:00:00Z`
+      await setUpAch([...cleared, ['disputed', t], ['succeeded', t]])
+      await charge(L(1, 1), day(60), 'rent', 300)
+      expect(await lateFeeJob()).toMatchObject(FEE)
+      await sb.reset()
+      await setUpAch([['processing', t], ['succeeded', t], ['returned', t]])
+      expect(await lateFeeJob()).toMatchObject(NONE)
+    })
+
+    it('the date is the Central one: an evening return belongs to the day before the UTC date', async () => {
+      await setUpAch([...cleared, ['returned', `${day(29)}T04:00:00Z`]]) // 10 or 11 pm Central, 30 days ago
+      expect(await lateFeeJob()).toMatchObject(FEE)
+    })
+
+    it('an online payment and a check returned on one lease: each amount once', async () => {
+      const p = await setUp()
+      await charge(L(1, 1), day(60), 'rent', 700)
+      await ach(L(1, 1), day(49), 700, [['processing', day(49)], ['succeeded', day(45)], ['returned', day(4)]])
+      await giveBack(p, day(6))
+      expect(await owes(L(1, 1))).toBe(1700)
+      expect(await lateFeeJob()).toMatchObject(NONE)
+      await charge(L(1, 1), day(60), 'rent', 1)
+      expect(await lateFeeJob()).toMatchObject(FEE)
+    })
+
+    it('an online replacement that was itself returned: the rent is protected once', async () => {
+      const p = await setUp()
+      await giveBack(p, day(20))
+      await ach(L(1, 1), day(18), 1000, [['processing', day(18)], ['succeeded', day(14)], ['returned', day(4)]])
+      expect(await lateFeeJob()).toMatchObject(NONE)
+      await charge(L(1, 1), day(60), 'rent', 300)
+      expect(await lateFeeJob()).toMatchObject(FEE)
+    })
+
+    it.each([
+      ['/ar_ledger?', 'paid again'], ['returned_on.gt.', 'paid again'], ['/payment_status_history?', 'paid again'],
+      ['/ar_ledger?', 'dispute won'], ['returned_on.gt.', 'dispute won'], ['order=id.asc&limit', 'dispute won'], ['/payment_status_history?', 'dispute won'],
+      ['/ar_ledger?', 'returned'],
+    ])('while the job runs (after %s): %s, no fee', async (after, what) => {
+      const p = await setUpAch(what === 'returned' ? cleared : [...cleared, ['disputed', day(2)]])
+      if (what === 'returned') await charge(L(1, 1), day(2), 'other', 5) // a small balance, so that the job looks at the lease
+      const real = globalThis.fetch
+      let done = false
+      globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+        const res = await real(input, init)
+        if (!done && decodeURIComponent(String(input instanceof Request ? input.url : input)).includes(after)) {
+          done = true
+          if (what === 'paid again') await pay(L(1, 1), day(0), 1000)
+          else await sb.client.from('payments').update({ stripe_status: what === 'returned' ? 'returned' : 'succeeded' }).eq('id', p)
+        }
+        return res
+      }) as typeof fetch
+      try { expect(await lateFeeJob()).toMatchObject(NONE) } finally { globalThis.fetch = real }
+      expect(done).toBe(true)
+    })
+
+    it('reads the history only for a lease with such a payment', async () => {
+      const real = globalThis.fetch
+      const reads: string[] = []
+      globalThis.fetch = ((input: RequestInfo | URL, init?: RequestInit) => { const u = String(input instanceof Request ? input.url : input); if (u.includes('/payment_status_history?')) reads.push(u); return real(input, init) }) as typeof fetch
+      try {
+        await giveBack(await setUp(), day(2))
+        await lateFeeJob()
+        expect(reads).toEqual([])
+        const p = await ach(L(1, 3), day(40), 5, [['succeeded', day(40)], ['returned', day(2)]])
+        await charge(L(1, 3), day(50), 'rent', 5)
+        await lateFeeJob()
+        expect(reads).toHaveLength(1)
+        expect(reads[0]).toContain(p)
+      } finally { globalThis.fetch = real }
+    })
+
+    it.each(['an error', 'no rows'])('%s from the history stops the run before any fee', async (kind) => {
+      await setUpAch([...cleared, ['returned', day(2)]])
+      await charge(L(1, 3), day(75), 'rent', 1000) // overdue: would draw a fee
+      const real = globalThis.fetch
+      globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+        if (!String(input instanceof Request ? input.url : input).includes('/payment_status_history?')) return real(input, init)
+        return kind === 'no rows' ? Response.json([]) : Response.json({ message: 'boom' }, { status: 400 })
+      }) as typeof fetch
+      try { expect(await lateFeeJob()).toEqual({ error: 'Failed to read returned payments; no late fees posted' }) } finally { globalThis.fetch = real }
+      expect(await sql(`SELECT id FROM charges WHERE type = 'late_fee'`)).toEqual([])
+    })
   })
 
-  it.each([['/payments?', 'returned_on=gt.'], ['/payments?', 'order=id.asc'], ['/ar_ledger?', 'lease_id=in.']])('a failed read of returned payments (%s, %s) stops the run before any fee', async (path, part) => {
+  it.each([['/payments?', 'returned_on.gt.'], ['/payments?', 'order=id.asc'], ['/ar_ledger?', 'lease_id=in.']])('a failed read of returned payments (%s, %s) stops the run before any fee', async (path, part) => {
     await giveBack(await setUp(), day(2))
     await charge(L(1, 3), day(75), 'rent', 1000) // overdue: would draw a fee
     const real = globalThis.fetch

@@ -2,7 +2,8 @@
 // FINANCIAL-DECISION CODE (refute-gated): the delinquency check charges no late fee on this amount.
 //
 // Owner decision (2026-12-22): when the bank returns a payment, the tenant gets the normal grace window again,
-// counted from the date of the return (payments.returned_on, 0052), not from the rent's original due date.
+// counted from the date of the return, not from the rent's original due date. For a check, wire or other manual
+// payment that is payments.returned_on (0052); for an online (ACH) payment, see achState.
 //
 // Rules:
 //   - A return puts its whole amount back. Leaving that amount out makes the lease look, for the length of the
@@ -13,26 +14,53 @@
 //     same payment entered again on the return date (0052 P1), which clears it in the same way.
 //   - A replacement that is itself returned did pay the first one until then. Its own return puts the amount
 //     back once, with its own date; the two are never added up.
-//   - Checks, wires and other manual payments only. An online (ACH) row reads 'returned' even when it never
-//     cleared, so it cannot be shown to have put anything back.
-import { exactCents, isReturnedManual, paymentCounts, returnDate, type PaymentState } from './gl-ar-posting'
+//   - An online payment protects only what its status history (0032) shows had cleared. A row can read
+//     'returned', 'failed' or 'disputed' without ever having been in the tenant's balance.
+import { centralDate, exactCents, paymentCounts, returnDate, type PaymentState } from './gl-ar-posting'
 
 export type GracePayment = PaymentState & { id: string; lease_id: string; payment_date: string; amount: number | string }
+/** A row of payment_status_history: one per status the payment has had, written by a trigger (0032). */
+export type StatusChange = { id: number; payment_id: string; stripe_status: string | null; changed_at: string }
+
+/** Statuses in which an online payment is out of the balance and may have been in it before. */
+export const ACH_OUT_STATUSES = ['returned', 'failed', 'disputed', 'canceled']
+export const isAchOut = (p: PaymentState) => p.method === 'ach_stripe' && ACH_OUT_STATUSES.includes(p.stripe_status ?? '')
+
+/** An online payment that is out of the balance: the Central day its money left, or null if it never cleared.
+ *  'paid' when the history, read after the payment, already shows the money back (a dispute won meanwhile).
+ *  The day is that of the first change after it last read 'succeeded': a dispute takes the money out, and losing
+ *  the dispute later is not a second return. A dispute that was won left nothing out, so it is passed over.
+ *  A payment older than the history has one copied row ("backfilled") with its status at that time. If that row
+ *  reads succeeded, it had cleared. If it already reads returned, failed or disputed, nothing shows that the
+ *  money ever counted, so there is no window. */
+function achState(p: GracePayment, history: StatusChange[] | undefined): { paid: boolean; back: string | null } {
+  if (!history?.length) throw new Error(`no status history for payment ${p.id}`)
+  // By id, the order of writing: two changes can carry the same time.
+  const rows = [...history].sort((a, b) => a.id - b.id)
+  const cleared = rows.map((h) => h.stripe_status).lastIndexOf('succeeded')
+  if (cleared === rows.length - 1) return { paid: true, back: null }
+  return { paid: false, back: cleared < 0 ? null : centralDate(rows[cleared + 1].changed_at) }
+}
 
 /** Cents per lease put back by returns dated after `cutoff` and not paid again since. Pass EVERY payment of each
- *  lease. Throws on an amount or a return date it cannot read. */
-export function returnedInGrace(payments: GracePayment[], cutoff: string): Map<string, number> {
+ *  lease, and every status change of those for which isAchOut is true. Throws on an amount, a return date or a
+ *  history it cannot read. */
+export function returnedInGrace(payments: GracePayment[], cutoff: string, changes: StatusChange[] = []): Map<string, number> {
   type Event = { lease: string; on: string; rank: number; back: boolean; cents: number }
   const events: Event[] = []
+  const history = new Map<string, StatusChange[]>()
+  for (const h of changes) history.set(h.payment_id, [...(history.get(h.payment_id) ?? []), h])
   for (const p of payments) {
-    const back = returnDate(p)
-    if (!back && !paymentCounts(p)) continue // never collected: a pending, failed or returned online payment
+    const ach = isAchOut(p) ? achState(p, history.get(p.id)) : null
+    const back = ach ? ach.back : returnDate(p)
+    if (!back && !(ach ? ach.paid : paymentCounts(p))) continue // never collected
     const cents = exactCents(p.amount)
     if (cents === null) throw new Error(`malformed amount on payment ${p.id}`)
     // Within one day: returns of earlier payments, then payments returned the same day and their returns, then
     // the rest, so that a replacement received that day counts as received after the return.
-    const sameDay = isReturnedManual(p) && back === p.payment_date
-    events.push({ lease: p.lease_id, on: p.payment_date, rank: sameDay ? 1 : 3, back: false, cents })
+    // (An online payment's date can be a day ahead of the Central day it came back.)
+    const sameDay = back !== null && back <= p.payment_date
+    events.push({ lease: p.lease_id, on: sameDay ? back : p.payment_date, rank: sameDay ? 1 : 3, back: false, cents })
     if (back) events.push({ lease: p.lease_id, on: back, rank: sameDay ? 2 : 0, back: true, cents })
   }
   events.sort((a, b) => (a.on < b.on ? -1 : a.on > b.on ? 1 : a.rank - b.rank))
