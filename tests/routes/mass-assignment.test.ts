@@ -109,13 +109,44 @@ describe('POST /api/budgets', () => {
     expect(spy).not.toHaveBeenCalled()
   })
 
-  it('accepts a batch array at the cap (10 categories, well under 50)', async () => {
+  // Behaves as supabase-js does: `.single()` fails with PGRST116 unless exactly one row came back.
+  function budgetsMock(spy: (row: unknown) => void) {
+    return {
+      upsert: (body: unknown) => {
+        spy(body)
+        const rows = Array.isArray(body) ? body : [body]
+        const all = Promise.resolve({ data: rows, error: null })
+        const one = rows.length === 1
+          ? { data: rows[0], error: null }
+          : { data: null, error: { code: 'PGRST116', message: 'Cannot coerce the result to a single JSON object' } }
+        return { select: () => Object.assign(all, { single: () => Promise.resolve(one) }) }
+      },
+    }
+  }
+
+  it('saves a list in one upsert and returns every saved row', async () => {
     const spy = vi.fn()
-    mockFrom.mockReturnValue(tableMock(spy))
+    mockFrom.mockReturnValue(budgetsMock(spy))
     const categories = ['rental_income', 'cam_income', 'other_income', 'taxes', 'insurance', 'maintenance', 'utilities', 'management', 'capital', 'other']
-    const res = await post('/api/budgets', categories.map(category => ({ ...VALID, category })))
+    const rows = categories.map(category => ({ ...VALID, category }))
+    const res = await post('/api/budgets', rows)
     expect(res.status).toBe(201)
-    expect(spy).toHaveBeenCalledTimes(1)
+    expect(await res.json()).toEqual({ data: rows })
+    expect(spy.mock.calls).toEqual([[rows]]) // one statement: all rows save or none do
+  })
+
+  it.each([['an object', VALID], ['a list of one', [VALID]]])('%s still returns the saved row itself', async (_name, body) => {
+    mockFrom.mockReturnValue(budgetsMock(vi.fn()))
+    const res = await post('/api/budgets', body)
+    expect(res.status).toBe(201)
+    expect(await res.json()).toEqual({ data: VALID })
+  })
+
+  it.each([['an empty list', []], ['the same budget twice', [VALID, { ...VALID, budgeted_amount: 2 }]]])('rejects %s with 422 and never calls upsert', async (_name, body) => {
+    const spy = vi.fn()
+    mockFrom.mockReturnValue(budgetsMock(spy))
+    expect((await post('/api/budgets', body)).status).toBe(422)
+    expect(spy).not.toHaveBeenCalled()
   })
 })
 
