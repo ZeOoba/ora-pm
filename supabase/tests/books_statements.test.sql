@@ -1,5 +1,5 @@
--- Financial statements (server/routes/gl-reports.ts) add no tables or functions. This checks what
--- they rely on in 0042's gl_account_months, on real Postgres, as service_role.
+-- Financial statements (server/routes/gl-reports.ts) read
+-- gl_account_totals (0049). This checks it against 0042's gl_account_months, on real Postgres, as service_role.
 \set ON_ERROR_STOP on
 SET client_min_messages = notice;
 INSERT INTO gl_entities (id, name, accounting_basis, ledger_start_date) VALUES ('5a000000-0000-0000-0000-000000000001', 'Statement Test LLC', 'accrual', '2026-02-01');
@@ -51,5 +51,25 @@ BEGIN
     RAISE EXCEPTION 'books_statements: foreign key gl_journal_lines_entry_fk is missing';
   END IF;
   RAISE NOTICE 'ok: books_statements one row per account and month';
+
+  -- 0049: one call returns the same totals as a separate read of each part, a day either side of a cut.
+  SELECT string_agg(x.a || ':' || x.s || ':' || x.dr || ':' || x.cr, ',' ORDER BY x.a, x.s) INTO whole
+    FROM (SELECT t.v ->> 0 AS a, t.v ->> 1 AS s, t.v ->> 2 AS dr, t.v ->> 3 AS cr FROM jsonb_array_elements(gl_account_totals(ARRAY[e], ARRAY['2000-01-01', '2026-02-15', '2026-03-01']::date[], '2026-03-31')) AS t(v)) x;
+  SELECT string_agg(y.account_id || ':' || y.s || ':' || y.dr || ':' || y.cr, ',' ORDER BY y.account_id::text, y.s) INTO split FROM (
+    SELECT p.s, m.account_id, sum(m.debit_cents) AS dr, sum(m.credit_cents) AS cr
+      FROM (VALUES (1, '2000-01-01'::date, '2026-02-14'::date), (2, '2026-02-15', '2026-02-28'), (3, '2026-03-01', '2026-03-31')) p(s, f, t), gl_account_months(e, p.f, p.t) m GROUP BY 1, 2) y;
+  IF whole IS DISTINCT FROM split OR whole IS NULL THEN RAISE EXCEPTION 'books_statements: gl_account_totals % differs from %', whole, split; END IF;
+  IF gl_account_totals(ARRAY[gen_random_uuid()], ARRAY['2000-01-01']::date[], '2026-03-31') <> '[]'::jsonb THEN RAISE EXCEPTION 'books_statements: an unknown company has totals'; END IF;
+  FOR n IN 1..5 LOOP
+    BEGIN
+      PERFORM gl_account_totals(ARRAY[e], CASE n WHEN 1 THEN ARRAY['2026-03-01', '2026-02-01']::date[] WHEN 2 THEN ARRAY['2026-02-01', '2026-02-01']::date[] WHEN 3 THEN ARRAY['2026-02-01', NULL]::date[] WHEN 4 THEN ARRAY[]::date[] ELSE ARRAY['2026-04-01']::date[] END, '2026-03-31');
+      RAISE EXCEPTION 'books_statements: NOT REFUSED bad cuts %', n USING ERRCODE = 'raise_exception';
+    EXCEPTION WHEN check_violation THEN NULL;
+    END;
+  END LOOP;
+  IF has_function_privilege('authenticated', 'gl_account_totals(uuid[], date[], date)', 'EXECUTE') OR has_function_privilege('anon', 'gl_account_totals(uuid[], date[], date)', 'EXECUTE') THEN
+    RAISE EXCEPTION 'books_statements: gl_account_totals is open to the browser';
+  END IF;
+  RAISE NOTICE 'ok: books_statements gl_account_totals agrees with separate reads and refuses bad periods';
 END $$;
 RESET ROLE;

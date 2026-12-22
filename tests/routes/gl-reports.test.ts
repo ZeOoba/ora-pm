@@ -1,7 +1,7 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest'
 import { createApp } from '../../server/index'
 
-// The API layer over a small in-memory ledger: gl_account_months is computed from the same lines
+// The API layer over a small in-memory ledger: gl_account_totals is computed from the same lines
 // the detail route reads, and responses are cut at 1,000 rows as PostgREST does.
 vi.mock('../../server/middleware/admin-auth', () => ({
   adminAuthMiddleware: vi.fn(async (_c: unknown, next: () => Promise<void>) => next()),
@@ -24,7 +24,6 @@ type Row = Record<string, unknown>
 const err = { message: 'relation "secret_table" does not exist' }
 let db: Record<string, Row[]>
 let failing: string | null
-let onRpc: (() => void) | null
 let rpcCalls: Row[]
 
 /** Filter, order and limit over rows; `table.column` reads an embedded row. Unknown columns throw. */
@@ -64,14 +63,16 @@ function post(entity: string, date: string, lines: [string, number][], source = 
     id: uid('d', db.gl_journal_lines.length + 1), entry_id: id, entity_id: entity, account_id, line_no: i + 1, debit_cents: Math.max(c, 0), credit_cents: Math.max(-c, 0), memo: null, gl_journal_entries: entry }))
   return id
 }
-function months(p: Row): Row[] {
-  const m = new Map<string, Row>()
+function totals(p: Row): unknown[] {
+  const cuts = p.p_cuts as string[]
+  const m = new Map<string, [unknown, number, number, number]>()
   for (const l of db.gl_journal_lines) {
     const d = (l.gl_journal_entries as Row).entry_date as string
-    if (l.entity_id !== p.p_entity_id || d < (p.p_from as string) || d > (p.p_to as string)) continue
-    const k = `${String(l.account_id)}|${d.slice(0, 7)}`
-    const r = m.get(k) ?? { account_id: l.account_id, month: `${d.slice(0, 7)}-01`, debit_cents: 0, credit_cents: 0 }
-    m.set(k, { ...r, debit_cents: (r.debit_cents as number) + (l.debit_cents as number), credit_cents: (r.credit_cents as number) + (l.credit_cents as number) })
+    if (!(p.p_entity_ids as string[]).includes(l.entity_id as string) || d < cuts[0] || d > (p.p_to as string)) continue
+    const seg = cuts.filter((c) => c <= d).length
+    const k = `${String(l.account_id)}|${seg}`
+    const r = m.get(k) ?? [l.account_id, seg, 0, 0]
+    m.set(k, [r[0], seg, r[2] + (l.debit_cents as number), r[3] + (l.credit_cents as number)])
   }
   return [...m.values()]
 }
@@ -82,7 +83,6 @@ beforeEach(() => {
   vi.spyOn(console, 'error').mockImplementation(() => {})
   seq = 0
   failing = null
-  onRpc = null
   rpcCalls = []
   db = {
     gl_entities: [
@@ -94,7 +94,7 @@ beforeEach(() => {
     gl_account_roles: [], gl_ar_accounts: [], gl_periods: [], gl_document_postings: [], gl_journal_entries: [], gl_journal_lines: [],
   }
   mockFrom.mockImplementation((t: string) => { if (!db[t]) throw new Error(`no table ${t}`); return builder(() => [...db[t]], t) })
-  mockRpc.mockImplementation((fn: string, p: Row) => { expect(fn).toBe('gl_account_months'); rpcCalls.push(p); onRpc?.(); return builder(() => months(p), 'rpc') })
+  mockRpc.mockImplementation((fn: string, p: Row) => { expect(fn).toBe('gl_account_totals'); rpcCalls.push(p); return Promise.resolve(failing === 'rpc' ? { data: null, error: err } : { data: totals(p), error: null }) })
   // A first opening balance, reversed, then the live one.
   const wrong = post(E1, '2026-06-30', [[CASH, 1], [OWNER, -1]], 'opening_balance')
   post(E1, '2026-06-30', [[CASH, -1], [OWNER, 1]], 'reversal', wrong)
@@ -117,8 +117,8 @@ describe('GET /api/gl-reports', () => {
     const s = await st(await get(`/income-statement?entity_ids=${E1}&from=2026-07-15&to=2026-08-10&compare=prior_period`))
     expect(s.ok).toBe(true)
     expect(val(s, 'Net income')![0]).toBe(-700)
-    const ranges = rpcCalls.map((p) => [p.p_from, p.p_to] as [string, string]).sort()
-    ranges.slice(1).forEach((r, i) => expect(new Date(r[0]).getTime() - new Date(ranges[i][1]).getTime()).toBe(86_400_000))
+    // One read, cut on the first day of each period and the day after it.
+    expect(rpcCalls).toEqual([{ p_entity_ids: [E1], p_cuts: ['2026-06-18', '2026-07-15'], p_to: '2026-08-10' }])
   })
   it('by month, cash flow and trial balance', async () => {
     const m = await st(await get(`/income-statement-months?entity_ids=${E1}&through=2026-12-31`))
@@ -138,14 +138,12 @@ describe('GET /api/gl-reports', () => {
     expect(s.problems).toEqual([])
     expect(val(s, 'Total operating expenses')).toEqual([700 + 700 * 100 + (700 * 699) / 2 + 2_100])
   })
-  it('reads again when an entry is posted between two pages', async () => {
-    let n = 0
-    mockRpc.mockImplementation((_f: string, p: Row) => builder(() => {
-      const rows = months(p)
-      return ++n === 1 ? rows.filter((r) => r.account_id !== CASH) : rows
-    }, 'rpc'))
-    expect((await st(await get(`/balance-sheet?entity_ids=${E1}&as_of=2026-07-31`))).ok).toBe(true)
-    expect(n).toBe(2)
+  it('reads every company in one snapshot, and refuses activity on an account it does not know', async () => {
+    post(E2, '2026-07-01', [[CASH2, 900], [RENT2, -900]])
+    await st(await get(`/balance-sheet?entity_ids=${E1},${E2}&as_of=2026-07-31`))
+    expect(rpcCalls.length).toBe(1)
+    db.gl_accounts = db.gl_accounts.filter((a) => a.id !== REPAIRS)
+    expect((await get(`/balance-sheet?entity_ids=${E1}&as_of=2026-07-31`)).status).toBe(500)
   })
   it('a ledger that does not balance shows no numbers and exports nothing', async () => {
     db.gl_journal_lines[db.gl_journal_lines.length - 1].debit_cents = 701

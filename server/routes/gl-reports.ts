@@ -1,5 +1,5 @@
 // Financial statements API (admin-only: /api/gl-reports is not in ADMIN_EXEMPT). FINANCIAL-DECISION
-// CODE (refute-gated). Read-only: it loads each company's chart, roles, opening balance and monthly
+// CODE (refute-gated). Read-only: it loads each company's chart, roles, opening balance and
 // totals, and server/lib/gl-statements.ts builds and checks the statement. A read that fails or
 // comes back incomplete is an error, never a smaller number.
 import { Hono, type Context } from 'hono'
@@ -10,7 +10,7 @@ import { isRealIsoDate, isUuid, ledgerToday } from '../lib/gl'
 import { fetchAllPages, POSTGREST_MAX_ROWS } from '../lib/postgrest-paging'
 import {
   LEDGER_EPOCH, accountLedger, addDays, addMonths, balanceSheet, cashFlow, incomePeriods, incomeStatement, incomeStatementMonths,
-  monthEnd, monthStart, readCents, trialBalanceReport,
+  monthEnd, monthStart, readCents, trialBalanceReport, yearStart,
   type AccountLedger, type Book, type Bucket, type LedgerLine, type StAccount, type StEntity, type Statement,
 } from '../lib/gl-statements'
 import { ledgerSheets, statementSheets, toCsvFile, toXlsxFile, type Sheet } from '../lib/gl-statements-export'
@@ -52,52 +52,27 @@ function query<S extends z.ZodTypeAny>(c: Ctx, schema: S): { data: z.output<S>; 
 }
 
 // ── Loading ──────────────────────────────────────────────────────────────────────────────────────
-/** Every row of gl_account_months, in pages. A full page's last account is re-read whole on the next. */
-async function accountMonths(db: Db, entityId: string, from: string, to: string): Promise<Res<Bucket[]>> {
-  type R = { account_id: string; month: string; debit_cents: unknown; credit_cents: unknown }
-  const out: Bucket[] = []
-  let after: string | null = null
-  for (;;) {
-    let q = db.rpc('gl_account_months', { p_entity_id: entityId, p_from: from, p_to: to })
-    if (after !== null) q = q.gt('account_id', after)
-    const res = await q.order('account_id').order('month').limit(POSTGREST_MAX_ROWS)
-    if (res.error) return { error: res.error }
-    let rows = (res.data ?? []) as R[]
-    const full = rows.length >= POSTGREST_MAX_ROWS
-    if (full) {
-      const last = rows[rows.length - 1].account_id
-      rows = rows.filter((r) => r.account_id !== last)
-    }
-    if (rows.some((r) => after !== null && r.account_id <= after) || (full && !rows.length)) return { error: { message: 'gl_account_months paging did not advance; the result may be incomplete' } }
-    for (const r of rows) {
-      const m = r.month.slice(0, 10)
-      const end = monthEnd(m)
-      out.push({ account_id: r.account_id, start: m < from ? from : m, end: end > to ? to : end, debit_cents: readCents(r.debit_cents), credit_cents: readCents(r.credit_cents) })
-    }
-    if (!full) return { data: out }
-    after = rows[rows.length - 1].account_id
-  }
+/** First day of each year after `from`'s, up to `to`: where income and expense roll over. */
+function yearStarts(from: string, to: string): string[] {
+  const out = [yearStart(from)]
+  for (let y = Number(from.slice(0, 4)) + 1; y <= Number(to.slice(0, 4)); y++) out.push(`${y}-01-01`)
+  return out
 }
 
-/** Activity over [lo, hi], split so that no bucket crosses any date in `starts` (first day of a period). */
-async function activity(db: Db, entityId: string, lo: string, hi: string, starts: string[]): Promise<Res<Bucket[]>> {
-  const cuts = [...new Set(starts.filter((d) => d > lo && d <= hi && !d.endsWith('-01')))].sort()
-  const load = async (): Promise<Res<Bucket[]>> => {
-    const out: Bucket[] = []
-    let from = lo
-    for (const next of [...cuts, addDays(hi, 1)]) {
-      const r = await accountMonths(db, entityId, from, addDays(next, -1))
-      if (r.error) return r
-      out.push(...r.data)
-      from = next
-    }
-    return { data: out }
-  }
-  const first = await load()
-  // Pages are separate reads. An entry posted between two of them shows up on one side only: read
-  // again once. If it is still uneven the statement's own check reports it.
-  if (first.data && first.data.reduce((s, b) => s + b.debit_cents - b.credit_cents, 0) !== 0) return load()
-  return first
+/**
+ * Activity of every company over [lo, hi], split at `starts` (the first day of each period the
+ * statement adds up; it throws if one is missing). One request and one snapshot, whatever the number
+ * of companies: a Pages Function may make only 50 on Cloudflare's Free plan.
+ */
+async function activity(db: Db, entityIds: string[], lo: string, hi: string, starts: string[]): Promise<Res<Bucket[]>> {
+  const cuts = [...new Set([lo, ...starts.filter((d) => d > lo && d <= hi)])].sort()
+  const { data, error } = await db.rpc('gl_account_totals', { p_entity_ids: entityIds, p_cuts: cuts, p_to: hi })
+  if (error) return { error }
+  if (!Array.isArray(data)) return { error: { message: 'gl_account_totals returned no list' } }
+  return { data: (data as [string, number, unknown, unknown][]).map(([account_id, seg, debit, credit]) => {
+    if (!cuts[seg - 1]) throw new Error(`gl_account_totals returned an unknown period ${seg}`)
+    return { account_id, start: cuts[seg - 1], end: seg < cuts.length ? addDays(cuts[seg], -1) : hi, debit_cents: readCents(debit), credit_cents: readCents(credit) }
+  }) }
 }
 
 async function mapLimit<T, R>(items: T[], limit: number, fn: (x: T) => Promise<R>): Promise<R[]> {
@@ -144,16 +119,24 @@ async function loadBooks(c: Ctx, db: Db, ids: string[], lo: string, hi: string, 
   if (arRoles.error) return fail(arRoles.error, 'account roles')
   const opened = await openingDates(db, ids)
   if (opened.error) return fail(opened.error, 'opening balances')
-  const buckets = await mapLimit(entities, 5, (e) => activity(db, e.id, lo, hi, starts))
-  const bad = buckets.find((b) => b.error)
-  if (bad?.error) return fail(bad.error, 'ledger activity')
+  const buckets = await activity(db, ids, lo, hi, starts)
+  if (buckets.error) return fail(buckets.error, 'ledger activity')
+  const byEntity = new Map(ids.map((id) => [id, { accounts: [] as StAccount[], buckets: [] as Bucket[] }]))
+  const owner = new Map<string, string>()
+  for (const a of accounts.data) { owner.set(a.id, a.entity_id); byEntity.get(a.entity_id)!.accounts.push(a) }
+  for (const b of buckets.data) {
+    const e = owner.get(b.account_id)
+    // Never drop activity: an account added after the chart was read must not make a total smaller.
+    if (!e) return fail({ message: `activity on account ${b.account_id} outside the chart` }, 'ledger activity')
+    byEntity.get(e)!.buckets.push(b)
+  }
   return {
-    books: entities.map((entity, i): Book => ({
+    books: entities.map((entity): Book => ({
       entity,
-      accounts: accounts.data.filter((a) => a.entity_id === entity.id),
+      accounts: byEntity.get(entity.id)!.accounts,
       roles: Object.fromEntries([...(roles.data ?? []), ...(arRoles.data ?? [])].filter((r) => r.entity_id === entity.id).map((r) => [r.role as string, r.account_id as string])),
       openingDate: opened.data.get(entity.id) ?? null,
-      buckets: buckets[i].data ?? [],
+      buckets: byEntity.get(entity.id)!.buckets,
     })),
   }
 }
@@ -205,7 +188,7 @@ glReportsRouter.get('/balance-sheet', async (c) => {
   const { entity_ids, as_of, compare_as_of, view: v, format: fmt } = q.data
   if (compare_as_of && v === 'companies' && entity_ids.length > 1) return c.json({ error: 'Compare dates on the combined view, or leave the second date out to see companies side by side' }, 422)
   const dates = [as_of, ...(compare_as_of ? [compare_as_of] : [])]
-  const l = await loadBooks(c, getDb(c.env), entity_ids, LEDGER_EPOCH, dates.reduce((a, b) => (a > b ? a : b)), dates.map((d) => addDays(d, 1)))
+  const l = await loadBooks(c, getDb(c.env), entity_ids, LEDGER_EPOCH, dates.reduce((a, b) => (a > b ? a : b)), dates.flatMap((d) => [yearStart(d), addDays(d, 1)]))
   if (l.response) return l.response
   return sendStatement(c, fmt, balanceSheet(l.books, { asOf: as_of, compareAsOf: compare_as_of, view: v }))
 })
@@ -226,7 +209,7 @@ glReportsRouter.get('/income-statement-months', async (c) => {
   const q = query(c, MonthsQuery)
   if (q.error) return q.error
   const { entity_ids, through, format: fmt } = q.data
-  const l = await loadBooks(c, getDb(c.env), entity_ids, addMonths(monthStart(through), -11), monthEnd(through), [])
+  const l = await loadBooks(c, getDb(c.env), entity_ids, addMonths(monthStart(through), -11), monthEnd(through), Array.from({ length: 12 }, (_, i) => addMonths(monthStart(through), -i)))
   if (l.response) return l.response
   return sendStatement(c, fmt, incomeStatementMonths(l.books, { through }))
 })
@@ -235,7 +218,7 @@ glReportsRouter.get('/cash-flow', async (c) => {
   const q = query(c, CashFlowQuery)
   if (q.error) return q.error
   const { entity_ids, from, to, view: v, format: fmt } = q.data
-  const l = await loadBooks(c, getDb(c.env), entity_ids, LEDGER_EPOCH, to, [from])
+  const l = await loadBooks(c, getDb(c.env), entity_ids, LEDGER_EPOCH, to, [from, yearStart(addDays(from, -1)), yearStart(to)])
   if (l.response) return l.response
   return sendStatement(c, fmt, cashFlow(l.books, { from, to, view: v }))
 })
@@ -244,7 +227,7 @@ glReportsRouter.get('/trial-balance', async (c) => {
   const q = query(c, TrialBalanceQuery)
   if (q.error) return q.error
   const { entity_ids, as_of, format: fmt } = q.data
-  const l = await loadBooks(c, getDb(c.env), entity_ids, LEDGER_EPOCH, as_of, [])
+  const l = await loadBooks(c, getDb(c.env), entity_ids, LEDGER_EPOCH, as_of, [yearStart(as_of)])
   if (l.response) return l.response
   return sendStatement(c, fmt, trialBalanceReport(l.books, as_of))
 })
@@ -277,7 +260,7 @@ glReportsRouter.get('/account-ledger', async (c) => {
     }
   }
   const build = async (): Promise<{ ledger: AccountLedger } | { response: Response }> => {
-    const l = await loadBooks(c, db, [entity_id], LEDGER_EPOCH, to, [from])
+    const l = await loadBooks(c, db, [entity_id], LEDGER_EPOCH, to, [from, ...yearStarts(from, to)])
     if (l.response) return { response: l.response }
     const account = l.books[0].accounts.find((a) => a.id === account_id)
     if (!account) return { response: c.json({ error: 'Account not found in this company' }, 404) }
