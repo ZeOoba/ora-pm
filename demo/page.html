@@ -1,0 +1,27 @@
+<title>ORA PM trial version</title>
+<meta name="claude:search" content="A trial copy of property management software for small industrial landlords. Click through tenants, leases, billing, payments and the books, and post entries to a sample company with invented numbers. Nothing is saved after the page closes.">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<style>/*APP_CSS*/</style>
+<style>
+#trial-loading { position: fixed; inset: 0; display: grid; place-content: center; justify-items: center; gap: 1rem; padding: 1.5rem; text-align: center; background: #FBF9F4; color: #1B2A4A; font: 1rem/1.5 "DM Sans", system-ui, sans-serif; }
+#trial-loading h1 { margin: 0; font: 500 2rem/1.1 "EB Garamond", Georgia, serif; }
+#trial-loading p { margin: 0; max-width: 32rem; }
+#trial-loading progress { width: min(18rem, 70vw); accent-color: #1B2A4A; }
+</style>
+<div id="root"></div>
+<div id="trial-loading" role="status">
+  <h1>ORA PM trial version</h1>
+  <p>Sample company, invented numbers. Everything runs in this page.</p>
+  <progress id="trial-progress" max="1" value="0"></progress>
+  <p id="trial-status">Loading the app…</p>
+</div>
+<noscript><p>The trial version needs JavaScript.</p></noscript>
+<script>
+window.__trialFiles = /*TRIAL_FILES*/[];
+window.__trialFail = function (message) {
+  var line = document.getElementById('trial-status'), bar = document.getElementById('trial-progress');
+  if (bar) bar.remove();
+  if (line) { line.textContent = message; line.setAttribute('role', 'alert'); }
+};
+</script>
+<script src="./app.js" onerror="window.__trialFail('The trial version could not load its files. Reload the page to try again.')"></script>
