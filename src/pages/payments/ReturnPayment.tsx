@@ -10,7 +10,7 @@ import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, D
 import { Field } from '../../components/form/Field'
 import { DateInput, Select, TextInput } from '../../components/form/inputs'
 import { cleanAmount } from '../deposits/deposit-helpers'
-import { booksNote, type ReturnPreview } from './return-helpers'
+import { booksNote, isBack, type ReturnPreview } from './return-helpers'
 
 const REASONS = ['Insufficient funds', 'Account closed', 'Payment stopped', 'Refer to maker', 'Other']
 const usd = (cents: number) => formatCurrency(cents / 100)
@@ -28,8 +28,9 @@ export function ReturnPayment({ paymentId, defaultDate, onClose, onDone }: { pay
   const [detail, setDetail] = useState('')
   const [fee, setFee] = useState('')
   const [typedAccount, setAccount] = useState<string | null>(null)
-  const [done, setDone] = useState(false)
-  const already = p?.status === 'returned' || (p?.method === 'ach_stripe' && p.status === 'failed')
+  // What was saved. Saving refreshes the payment, so the page must not ask it again what it was.
+  const [done, setDone] = useState<'returned' | 'owed' | null>(null)
+  const already = done === 'owed' || (done === null && isBack(p))
   const date = typedDate ?? (p ? (defaultDate && defaultDate >= p.earliest && defaultDate <= p.today ? defaultDate : p.earliest > p.today ? p.earliest : p.today) : '')
   const account = typedAccount ?? p?.owed_back_account_id ?? ''
   const needsAccount = !!p && p.deposit_paid_out_cents > 0 && !p.owed_back_recorded
@@ -40,7 +41,7 @@ export function ReturnPayment({ paymentId, defaultDate, onClose, onDone }: { pay
     mutationFn: () => already
       ? api.post(`/payments/${paymentId}/owe-back`, { account_id: account })
       : api.post(`/payments/${paymentId}/return`, { returned_on: date, reason, ...(cleanFee ? { fee: cleanFee } : {}), ...(needsAccount ? { owe_back_account_id: account } : {}) }),
-    onSuccess: () => { toast.success(already ? 'Saved' : 'Recorded as returned'); refresh(); setDone(true) },
+    onSuccess: () => { toast.success(already ? 'Saved' : 'Recorded as returned'); refresh(); setDone(already ? 'owed' : 'returned') },
   })
   const ready = !!p && (already ? needsAccount && !!account : !p.problem && !!date && date >= p.earliest && date <= p.today && !!reason && cleanFee !== null && (!needsAccount || !!account))
   const finish = () => { onDone?.(); onClose() }

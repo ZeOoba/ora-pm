@@ -12,3 +12,6 @@ export function booksNote(p: Pick<ReturnPreview, 'entity_id' | 'locked_through'>
   const locked = p.locked_through && date && date.slice(0, 7) <= p.locked_through.slice(0, 7)
   return locked ? 'That month is closed, so the books show it on the first day of the next open month.' : 'The books show it on this day once tenant activity is posted.'
 }
+
+/** Already returned, or an online payment that failed: only its refunded deposit is left to decide. */
+export const isBack = (p: Pick<ReturnPreview, 'status' | 'method'> | undefined) => p?.status === 'returned' || (p?.method === 'ach_stripe' && p.status === 'failed')

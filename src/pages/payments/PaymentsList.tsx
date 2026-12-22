@@ -69,11 +69,6 @@ const columns = [
     header: 'Check #',
     cell: ({ row }) => <span className="text-muted-foreground">{row.original.check_number ?? '—'}</span>,
   }),
-  h.accessor((p) => paymentStatus(p).text, {
-    id: 'status',
-    header: 'Status',
-    cell: ({ row }) => { const s = paymentStatus(row.original); return <Badge tone={s.tone}>{s.text}</Badge> },
-  }),
   h.accessor('notes', {
     header: 'Notes',
     cell: ({ row }) => <span className="text-muted-foreground">{row.original.notes ?? '—'}</span>,
@@ -148,16 +143,28 @@ export function PaymentsList() {
   const [infoMessage, setInfoMessage] = useState<string | null>(null)
 
   const [returning, setReturning] = useState<string | null>(null)
-  const allColumns = useMemo(() => [...columns, h.display({
-    id: 'actions',
-    header: '',
-    cell: ({ row }) => {
-      const p = row.original
-      const back = p.stripe_status === 'returned' || (p.method === 'ach_stripe' && p.stripe_status === 'failed')
-      if (p.idempotency_key?.startsWith('deposit-apply:') || (p.method === 'ach_stripe' && !back)) return null
-      return <Button variant="ghost" className="px-2 py-0.5 text-xs" onClick={() => setReturning(p.id)}>{back ? 'Deposit refunded?' : 'Returned by bank'}</Button>
-    },
-  })], [])
+  // The action sits with the status, so it is in view without scrolling a wide table to its end.
+  const allColumns = useMemo(() => {
+    const status = h.accessor((p) => paymentStatus(p).text, {
+      id: 'status',
+      header: 'Status',
+      cell: ({ row }) => {
+        const p = row.original
+        const s = paymentStatus(p)
+        const ach = p.method === 'ach_stripe'
+        // A returned check is asked about its refunded deposit when it is recorded; an online one never was.
+        const action = ach ? (p.stripe_status === 'failed' || p.stripe_status === 'returned' ? 'Deposit refunded?' : null)
+          : p.returned_on || p.idempotency_key?.startsWith('deposit-apply:') ? null : 'Mark returned…'
+        return (
+          <span className="flex items-center gap-1">
+            <Badge tone={s.tone}>{s.text}</Badge>
+            {action && <Button variant="ghost" className="px-2 py-0.5 text-xs" onClick={() => setReturning(p.id)}>{action}</Button>}
+          </span>
+        )
+      },
+    })
+    return [...columns.slice(0, -1), status, ...columns.slice(-1)]
+  }, [])
 
   // Active leases for dropdown
   // /leases is paged (default 50): ask for the endpoint maximum so the picker

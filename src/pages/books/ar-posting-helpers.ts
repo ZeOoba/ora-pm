@@ -28,8 +28,8 @@ export const KIND_LABELS: Record<string, string> = {
   charge_void: 'Charge void',
   charge_void_pre: 'Void (opening AR)',
   payment: 'Payment',
-  payment_return: 'ACH return',
-  payment_return_pre: 'ACH return (opening AR)',
+  payment_return: 'Payment returned',
+  payment_return_pre: 'Payment returned (opening AR)',
 }
 
 /** Today's date in US Central (the ledger's calendar), YYYY-MM-DD. */
