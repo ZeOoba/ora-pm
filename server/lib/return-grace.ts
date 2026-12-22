@@ -17,11 +17,17 @@
 //     that date if it bounces. Next month's rent keeps its own window.
 //   - Once the tenant pays again nothing is left to protect, so a return cannot hide other overdue rent. A return
 //     recorded by mistake is corrected with the same payment entered again on the return date (0052 P1).
+//     The rent's window has then started all the same: a mistake entered again and a new check handed in that
+//     day look alike here, and the second must not get another window.
 //   - An online payment protects only what its status history (0032) shows had cleared. A row can read
 //     'returned', 'failed' or 'disputed' without ever having been in the tenant's balance.
 //
 // Never a fee on protected rent: the job charges when balance - charges due after the cutoff - this amount > 0. The
 // balance is unpaid rent less credits, so that is at most the unpaid rent that is overdue and outside its window.
+// "Its window" is by the charges as they stand today, each from its due date. So a charge entered late with an old
+// due date can take the date of a payment that came back before it was entered, and voiding a charge moves its
+// payment, and that payment's return date, to other rent. A fee can then come before 30 days have passed since the
+// return a person would name; the charge was past due by its own date either way.
 import { centralDate, exactCents, paymentCounts, returnDate, type PaymentState } from './gl-ar-posting'
 
 export type GracePayment = PaymentState & { id: string; lease_id: string; payment_date: string; amount: number | string }
