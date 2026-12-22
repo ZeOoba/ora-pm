@@ -3,6 +3,7 @@
 // and "post through <date>" runs with a preview. The server plans the run and the database builds
 // and verifies every entry; this page shows the plan and the result.
 import { useState } from 'react'
+import { useSearchParams } from 'react-router'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { toast } from 'sonner'
 import { api } from '../../lib/api'
@@ -53,7 +54,8 @@ const roleLabel = (r: string) => AR_ROLE_LABELS.find((x) => x.role === r)?.label
 export function ArPosting() {
   const qc = useQueryClient()
   const entities = useQuery({ queryKey: ['gl', 'entities'], queryFn: () => api.get<{ data: GlEntity[] }>('/gl/entities') })
-  const [entityId, setEntityId] = useState('')
+  const [params] = useSearchParams()
+  const [entityId, setEntityId] = useState(params.get('entity') ?? '')
   const setup = useQuery({
     queryKey: ['gl', 'ar', entityId],
     queryFn: () => api.get<{ data: ArSetup }>(`/gl/entities/${entityId}/ar`),

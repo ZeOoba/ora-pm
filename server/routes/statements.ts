@@ -36,7 +36,7 @@ type LedgerRow = { lease_id: string; tenant_id: string; tenant_name: string; pro
 type PropertyRow = { id: string; name: string; address: string | null; city: string | null; state: string | null; zip: string | null; entity_llc: string | null }
 type TenantRow = { id: string; name: string; contact_name: string | null; contact_email: string | null }
 type ChargeRow = { id: string; lease_id: string; charge_date: string; due_date: string; type: string; description: string | null; amount: unknown }
-type PaymentRow = { id: string; lease_id: string; payment_date: string; amount: unknown; method: string; stripe_status: string | null; check_number: string | null }
+type PaymentRow = { id: string; lease_id: string; payment_date: string; amount: unknown; method: string; stripe_status: string | null; returned_on: string | null; check_number: string | null }
 
 export type StatementBlocker = 'missing_entity_llc' | 'missing_contact_email' | 'invalid_contact_email'
 
@@ -118,7 +118,7 @@ async function readStatements(db: Db, leaseId: string | null, start: string, end
   if (charges.error) return { ok: false, error: charges.error, publicMsg: 'Failed to load statement charges' }
   const payments = await fetchChunked<PaymentRow>(leaseIds, BULK_QUERY_CHUNK_SIZE, (chunk) =>
     fetchAllPages<PaymentRow>((after) => {
-      let q = db.from('payments').select('id, lease_id, payment_date, amount, method, stripe_status, check_number')
+      let q = db.from('payments').select('id, lease_id, payment_date, amount, method, stripe_status, returned_on, check_number')
         .in('lease_id', chunk)
       if (after !== null) q = q.gt('id', after)
       return q.order('id').limit(POSTGREST_MAX_ROWS)
@@ -138,7 +138,7 @@ async function readStatements(db: Db, leaseId: string | null, start: string, end
     const amountCents = toCents(p.amount)
     if (amountCents === null || amountCents <= 0) return fail(`non-numeric or non-positive payments.amount on payment ${p.id}`)
     const list = paymentsBy.get(p.lease_id) ?? []
-    list.push({ id: p.id, payment_date: p.payment_date, method: p.method, stripe_status: p.stripe_status, check_number: p.check_number, amountCents })
+    list.push({ id: p.id, payment_date: p.payment_date, method: p.method, stripe_status: p.stripe_status, returned_on: p.returned_on, check_number: p.check_number, amountCents })
     paymentsBy.set(p.lease_id, list)
   }
 

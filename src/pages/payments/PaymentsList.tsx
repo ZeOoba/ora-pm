@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useMemo, useState } from 'react'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { Button } from '../../components/ui/Button'
 import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle } from '../../components/ui/sheet'
@@ -12,6 +12,8 @@ import { PageHeader } from '../../components/PageHeader'
 import { Field } from '../../components/form/Field'
 import { TextInput, NumberInput, DateInput, Select, Textarea } from '../../components/form/inputs'
 import { formatCurrency, formatDate } from '../../lib/format'
+import { Badge } from '../../components/ui/Badge'
+import { ReturnPayment } from './ReturnPayment'
 import type { Payment, Lease, PaymentMethod } from '../../types'
 
 // ── Types ─────────────────────────────────────────────────────────────────────
@@ -32,6 +34,14 @@ type LeaseWithJoins = Lease & {
 // ── Table columns ─────────────────────────────────────────────────────────────
 
 const h = dataTableColumnHelper<PaymentRow>()
+
+/** A check, wire or other payment has no status until the bank returns it (0051). */
+function paymentStatus(p: PaymentRow): { text: string; tone: 'active' | 'pending' | 'danger' | 'neutral' } {
+  if (p.returned_on) return { text: `Returned ${formatDate(p.returned_on)}`, tone: 'danger' }
+  if (p.method !== 'ach_stripe') return { text: 'Received', tone: 'active' }
+  const s = p.stripe_status ?? 'unknown'
+  return { text: s.replace(/_/g, ' '), tone: s === 'succeeded' ? 'active' : s === 'failed' || s === 'returned' ? 'danger' : s === 'pending' || s === 'processing' || s === 'disputed' ? 'pending' : 'neutral' }
+}
 
 // Sortable ids match the server allowlist: payment_date, amount.
 const columns = [
@@ -58,6 +68,11 @@ const columns = [
   h.accessor('check_number', {
     header: 'Check #',
     cell: ({ row }) => <span className="text-muted-foreground">{row.original.check_number ?? '—'}</span>,
+  }),
+  h.accessor((p) => paymentStatus(p).text, {
+    id: 'status',
+    header: 'Status',
+    cell: ({ row }) => { const s = paymentStatus(row.original); return <Badge tone={s.tone}>{s.text}</Badge> },
   }),
   h.accessor('notes', {
     header: 'Notes',
@@ -131,6 +146,18 @@ export function PaymentsList() {
   // back "already recorded" — silently never inserting it. Treating deduped
   // as settled (reset form, fresh key, refetch the lists) closes that gap.
   const [infoMessage, setInfoMessage] = useState<string | null>(null)
+
+  const [returning, setReturning] = useState<string | null>(null)
+  const allColumns = useMemo(() => [...columns, h.display({
+    id: 'actions',
+    header: '',
+    cell: ({ row }) => {
+      const p = row.original
+      const back = p.stripe_status === 'returned' || (p.method === 'ach_stripe' && p.stripe_status === 'failed')
+      if (p.idempotency_key?.startsWith('deposit-apply:') || (p.method === 'ach_stripe' && !back)) return null
+      return <Button variant="ghost" className="px-2 py-0.5 text-xs" onClick={() => setReturning(p.id)}>{back ? 'Deposit refunded?' : 'Returned by bank'}</Button>
+    },
+  })], [])
 
   // Active leases for dropdown
   // /leases is paged (default 50): ask for the endpoint maximum so the picker
@@ -326,7 +353,7 @@ export function PaymentsList() {
       </Sheet>
 
       <DataTable<PaymentRow>
-        columns={columns}
+        columns={allColumns}
         queryKey={['payments', 'list']}
         fetchPage={(p) => api.list<PaymentRow>('/payments', p)}
         searchable={false}
@@ -334,6 +361,7 @@ export function PaymentsList() {
         initialSort={{ id: 'payment_date', desc: true }}
         emptyTitle="No payments recorded"
       />
+      {returning && <ReturnPayment paymentId={returning} onClose={() => setReturning(null)} />}
     </div>
   )
 }

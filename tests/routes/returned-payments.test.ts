@@ -1,0 +1,286 @@
+/// <reference types="node" />
+// A returned check through the real app on the real schema (every migration, PGlite): one test per reader of payments.
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
+import { startPgliteSupabase, type PgliteSupabase } from '../fixtures/pglite-supabase'
+
+let sb: PgliteSupabase
+beforeAll(async () => { sb = await startPgliteSupabase({ LATE_FEES_ENABLED: 'true' } as never) }, 120_000)
+afterAll(() => sb.stop())
+beforeEach(async () => { await sb.reset(); vi.spyOn(console, 'error').mockImplementation(() => {}) })
+
+type J = { data: any; error?: any; [k: string]: any } // eslint-disable-line @typescript-eslint/no-explicit-any
+const call = async (path: string, init?: Parameters<PgliteSupabase['request']>[1]) => {
+  const res = await sb.request(path, init)
+  return { status: res.status, ...((await res.json()) as J) }
+}
+const sql = async <T = Record<string, unknown>>(q: string) => (await sb.pg.query<T>(q)).rows
+const id = (k: string, n: number) => `7${k}000000-0000-4000-8000-${String(n).padStart(12, '0')}`
+const E = (n: number) => id('e', n)
+const A = (e: number, n: number) => id('a', e * 100 + n)
+const L = (e: number, n: number) => id('1', e * 10 + n)
+const [BANK, AR, UF, DEP, RENT, OTHER, DUE] = [1, 2, 3, 4, 7, 8, 9]
+
+/** Company n, books from 2026-10-01, three leases. Accounts: 1 bank, 2 AR, 3 undeposited, 4 deposits, 5 prepaid, 6 equity, 7 rent, 8 other, 9 due from tenants. */
+async function company(n: number, basis: 'accrual' | 'cash') {
+  const types = ['asset', 'asset', 'asset', 'liability', 'liability', 'equity', 'income', 'income', 'asset']
+  await sb.pg.exec(`
+    INSERT INTO gl_entities (id, name, accounting_basis) VALUES ('${E(n)}', 'Returned ${n} LLC', '${basis}');
+    INSERT INTO gl_accounts (id, entity_id, qb_name, account_type) VALUES ${types.map((t, i) => `('${A(n, i + 1)}', '${E(n)}', 'Account ${i + 1}', '${t}')`).join(',')};
+    INSERT INTO gl_ar_accounts (entity_id, role, account_id, updated_by) VALUES ${[['ar', 2], ['undeposited_funds', 3], ['security_deposit', 4], ['prepaid_rent', 5], ['rent', 7], ['other', 8]].map(([r, a]) => `('${E(n)}', '${r}', '${A(n, a as number)}', 't')`).join(',')};
+    INSERT INTO properties (id, name, address, city, state, zip, entity_llc, gl_entity_id) VALUES ('${id('b', n)}', 'Returned Park ${n}', '1 Sample Way', 'Sampleton', 'OH', '43001', 'Returned ${n} LLC', '${E(n)}');
+    INSERT INTO units (id, property_id, suite, sf) SELECT ('7c000000-0000-4000-8000-' || lpad((${n * 10} + g)::text, 12, '0'))::uuid, '${id('b', n)}', g::text, 1000 FROM generate_series(1, 3) g;
+    INSERT INTO tenants (id, name) SELECT ('7d000000-0000-4000-8000-' || lpad((${n * 10} + g)::text, 12, '0'))::uuid, 'Sample Tenant ' || (${n * 10} + g) FROM generate_series(1, 3) g;
+    INSERT INTO leases (id, unit_id, tenant_id, status, start_date, end_date, base_rent_monthly)
+      SELECT ('71000000-0000-4000-8000-' || lpad((${n * 10} + g)::text, 12, '0'))::uuid, ('7c000000-0000-4000-8000-' || lpad((${n * 10} + g)::text, 12, '0'))::uuid, ('7d000000-0000-4000-8000-' || lpad((${n * 10} + g)::text, 12, '0'))::uuid, 'active', '2025-01-01', '2029-12-31', 1000 FROM generate_series(1, 3) g;
+    SELECT gl_post_opening_balance('${E(n)}', '2026-10-01', '[{"account_id":"${A(n, 1)}","debit_cents":1000000},{"account_id":"${A(n, 6)}","credit_cents":1000000}]', 't');
+    SELECT gl_confirm_ar_tieout('${E(n)}', 't');`)
+}
+let seq = 0
+async function charge(lease: string, date: string, type: string, amount: number, source = 'manual') {
+  const { error } = await sb.client.from('charges').insert({ lease_id: lease, amount, idempotency_key: `t${++seq}`, charge_date: date, due_date: date, period_start: `${date.slice(0, 7)}-01`, period_end: date, type, source })
+  if (error) throw new Error(error.message)
+}
+const pay = async (lease: string, date: string, amount: number, over: Record<string, unknown> = {}) => {
+  const r = await call('/api/payments', { body: { lease_id: lease, payment_date: date, amount, method: 'check', check_number: '1042', ...over } })
+  expect(r.status).toBe(201)
+  return r.data.id as string
+}
+const giveBack = (p: string, returned_on: string, over: Record<string, unknown> = {}) => call(`/api/payments/${p}/return`, { body: { returned_on, reason: 'Insufficient funds', ...over } })
+/** Preview and apply a tenant-activity run; then the page's planner and the close's list must both be empty. */
+async function run(n: number, through = '2026-11-30') {
+  const plan = await call(`/api/gl/entities/${E(n)}/ar/run`, { body: { through } })
+  expect(plan.data.errors).toEqual([])
+  const done = await call(`/api/gl/entities/${E(n)}/ar/run`, { body: { through, apply: true, expected_plan_hash: plan.data.plan_hash } })
+  if (done.status >= 300) return { ...done, items: plan.data.items }
+  expect((await call(`/api/gl/entities/${E(n)}/ar/run`, { body: { through } })).data.items).toEqual([])
+  expect(await sql(`SELECT kind, item_date FROM gl_close_ar_pending('${E(n)}', '${through}')`)).toEqual([])
+  return { ...done, items: plan.data.items as { kind: string; date: string; source_id: string; cents: number }[] }
+}
+const bal = async (n: number, acct: number, on = '2026-11-30') => Number((await sql<{ b: string }>(`SELECT gl_account_balance('${E(n)}', '${A(n, acct)}', '${on}') AS b`))[0].b)
+const owes = async (lease: string) => Number((await sql<{ b: string }>(`SELECT balance AS b FROM ar_ledger WHERE lease_id = '${lease}'`))[0].b)
+const statement = async (lease: string, start: string, end: string) => (await call(`/api/statements/lease/${lease}?start=${start}&end=${end}`)).data.statement
+
+describe('a returned check, accrual', () => {
+  it('reopens the balance from the return date everywhere, and changes nothing before it', async () => {
+    await company(1, 'accrual')
+    const lease = L(1, 1)
+    await charge(lease, '2026-10-01', 'rent', 1000)
+    const p = await pay(lease, '2026-10-05', 1000)
+    const october = await statement(lease, '2026-10-01', '2026-10-31')
+    const octoberCash = await call('/api/reports/financials?from=2026-10-01&to=2026-10-31')
+    expect(await owes(lease)).toBe(0)
+
+    const before = await call(`/api/payments/${p}/return`)
+    expect(before.data).toMatchObject({ amount_cents: 100000, method: 'check', problem: null, earliest: '2026-10-05', deposit_paid_out_cents: 0, accounts: [], company: 'Returned 1 LLC' })
+    const done = await giveBack(p, '2026-11-04', { fee: '35.00' })
+    expect(done).toMatchObject({ status: 201, data: { returned_on: '2026-11-04', deposit_owed_back: false, fee_charge_id: expect.any(String) } })
+    expect(await giveBack(p, '2026-11-05')).toMatchObject({ status: 409, error: expect.stringContaining('already recorded as returned on 2026-11-04') })
+    expect((await call(`/api/payments/${p}/return`)).data).toMatchObject({ returned_on: '2026-11-04', problem: expect.stringContaining('Already recorded') })
+    expect(await owes(lease)).toBe(1035)
+    expect(await sql(`SELECT type, source, amount::float, description, charge_date::text FROM charges WHERE id = '${done.data.fee_charge_id}'`))
+      .toEqual([{ type: 'other', source: 'manual', amount: 35, description: 'Returned check fee, check 1042', charge_date: '2026-11-04' }])
+
+    // The ledger: nothing of it had posted yet, so the payment and its return both do.
+    const posted = await run(1)
+    expect(posted.items.map((i: { kind: string; date: string }) => [i.kind, i.date])).toEqual([['charge', '2026-10-01'], ['payment', '2026-10-05'], ['charge', '2026-11-04'], ['payment_return', '2026-11-04']])
+    expect([await bal(1, AR, '2026-10-31'), await bal(1, AR), await bal(1, UF, '2026-10-31'), await bal(1, UF), await bal(1, RENT), await bal(1, OTHER)]).toEqual([0, 103500, 100000, 0, -100000, -3500])
+    for (const m of ['2026-10-31', '2026-11-30']) expect(await sql(`SELECT ok, difference_cents::int AS d FROM gl_close_check_tenant_balances('${E(1)}', '${m}')`)).toEqual([{ ok: true, d: 0 }])
+
+    // Statement: October reads as it did; November shows the return and the fee.
+    expect(await statement(lease, '2026-10-01', '2026-10-31')).toEqual(october)
+    const nov = await statement(lease, '2026-11-01', '2026-11-30')
+    expect(nov).toMatchObject({ openingCents: 0, chargesCents: 3500, paymentsCents: 0, returnsCents: 100000, closingCents: 103500 })
+    expect(nov.lines.map((l: { kind: string; label: string; balanceCents: number }) => [l.kind, l.label, l.balanceCents])).toEqual([
+      ['charge', 'Other charge — Returned check fee, check 1042', 3500], ['payment_return', 'Returned by the bank — check #1042', 103500]])
+    expect(nov.aging.d31_60).toBe(100000) // the October rent, not something new
+
+    // Reports: October's cash is unchanged, November's is lower.
+    expect((await call('/api/reports/financials?from=2026-10-01&to=2026-10-31')).cash_flow).toEqual(octoberCash.cash_flow)
+    const novCash = await call('/api/reports/financials?from=2026-11-01&to=2026-11-30')
+    expect(novCash.cash_flow).toMatchObject({ period: { total_cash_in: -1000 }, fytd: { total_cash_in: 0 } })
+    const activity = await call('/api/reports/cash-activity?from=2026-11-01&to=2026-11-30')
+    expect(activity.data).toEqual([expect.objectContaining({ kind: 'cash_in', amount: -1000, date: '2026-11-04', description: 'Check #1042 returned by the bank' })])
+    expect(activity.totals.net).toBe(-1000)
+
+    // Payments list, aging, and what the tenant sees in the portal (never who recorded it, or why).
+    expect((await call(`/api/payments?lease_id=${lease}`)).data[0]).toMatchObject({ stripe_status: 'returned', returned_on: '2026-11-04' })
+    expect((await call('/api/reports/ar-aging')).data).toEqual([expect.objectContaining({ lease_id: lease, balance: 1035 })])
+    const portal = await call(`/api/tenants/${id('d', 11)}/portal-preview`)
+    const text = JSON.stringify(portal)
+    expect(text).toContain('"returned_on":"2026-11-04"')
+    expect(text).toContain('1035')
+    expect(text).not.toMatch(/Insufficient funds|admin@example\.com/)
+  })
+
+  it('refuses bad requests, unknown admins and database text', async () => {
+    await company(1, 'accrual')
+    const p = await pay(L(1, 1), '2026-10-05', 10)
+    for (const b of [{}, { returned_on: '2026-10-06' }, { returned_on: '2026-02-31', reason: 'x' }, { returned_on: '2026-10-06', reason: ' ' }, { returned_on: '2026-10-06', reason: 'x', fee: 35 }, { returned_on: '2026-10-06', reason: 'x', fee: '0' }, { returned_on: '2026-10-06', reason: 'x', extra: 1 }]) {
+      expect((await call(`/api/payments/${p}/return`, { body: b })).status).toBe(422)
+    }
+    expect(await giveBack(p, '2026-10-04')).toMatchObject({ status: 422, error: expect.stringContaining('when it was received') })
+    expect((await giveBack(id('9', 9), '2026-10-06')).status).toBe(404)
+    expect((await call(`/api/payments/${id('9', 9)}/return`)).status).toBe(404)
+    expect((await call('/api/payments/nope/return')).status).toBe(422)
+    expect((await sb.request(`/api/payments/${p}/return`, { body: { returned_on: '2026-10-06', reason: 'x' }, admin: null })).status).toBe(401)
+    expect((await sql(`SELECT stripe_status FROM payments WHERE id = '${p}'`))[0].stripe_status).toBeNull()
+    expect(await call(`/api/payments/${p}/owe-back`, { body: { account_id: A(1, DUE) } })).toMatchObject({ status: 422, error: expect.stringContaining('has not been returned') })
+  })
+
+  it('autopay: the period a returned check paid is unpaid again; the reservation and the job agree', async () => {
+    await company(1, 'accrual')
+    const lease = L(1, 1)
+    await charge(lease, '2026-11-01', 'rent', 1000, 'auto')
+    const p = await pay(lease, '2026-11-02', 1000)
+    const reserve = async () => (await sql<{ r: Record<string, unknown> }>(`SELECT reserve_autopay_payment('${lease}', '2026-11-01', '2026-11-30', '2026-11-20', 't') AS r`))[0].r
+    expect(await reserve()).toMatchObject({ outcome: 'nothing_due', period_paid_cents: 100000 })
+    await giveBack(p, '2026-11-10')
+    expect(await reserve()).toMatchObject({ outcome: 'reserved', period_paid_cents: 0, amount_cents: 100000 })
+  })
+
+  it('delinquency: a returned check makes the old charge overdue again', async () => {
+    await company(1, 'accrual')
+    const day = (n: number) => new Date(Date.now() - n * 86_400_000).toISOString().slice(0, 10)
+    await charge(L(1, 1), day(45), 'rent', 1000)
+    const p = await pay(L(1, 1), day(40), 1000)
+    await charge(L(1, 2), day(45), 'rent', 10); await pay(L(1, 2), day(1), 10) // the payments feed is live
+    const job = async () => (await sb.request('/api/cron/delinquency-check', { method: 'POST', admin: null, headers: { Authorization: 'Bearer local-cron-secret' } })).json() as Promise<{ delinquent_count: number; payments_feed_absent: boolean; late_fees_posted: number }>
+    expect(await job()).toMatchObject({ delinquent_count: 0, payments_feed_absent: false })
+    await giveBack(p, day(2))
+    expect(await job()).toMatchObject({ delinquent_count: 1, late_fees_posted: 1 })
+  })
+})
+
+describe('the balance brought over from QuickBooks', () => {
+  it('counts a check until its return, in the preview and in the database', async () => {
+    await sb.pg.exec(`
+      INSERT INTO properties (id, name, address, city, state, zip, entity_llc) VALUES ('${id('b', 8)}', 'Forward Park', '1 Sample Way', 'Sampleton', 'OH', '43001', 'Forward LLC');
+      INSERT INTO units (id, property_id, suite, sf) VALUES ('${id('c', 81)}', '${id('b', 8)}', 'A', 10);
+      INSERT INTO tenants (id, name) VALUES ('${id('d', 81)}', 'Pool Supply Co');
+      INSERT INTO leases (id, unit_id, tenant_id, status, start_date, end_date, base_rent_monthly) VALUES ('${L(8, 1)}', '${id('c', 81)}', '${id('d', 81)}', 'active', '2025-01-01', '2029-12-31', 1000);`)
+    await charge(L(8, 1), '2026-10-01', 'rent', 2000)
+    const kept = await pay(L(8, 1), '2026-10-05', 700)
+    const gone = await pay(L(8, 1), '2026-10-06', 300)
+    await giveBack(kept, '2026-11-20') // after the cut-off: still paid on Nov 12
+    await giveBack(gone, '2026-10-09') // before it
+    const csv = [',Forward LLC', ',A/R Aging Summary', ',"As of November 12, 2026"', '', ',,Current,1 - 30,31 - 60,61 - 90,> 90,TOTAL',
+      'Pool Supply Co,,0.00,0.00,0.00,0.00,"1,500.00","1,500.00"', 'TOTAL,,0.00,0.00,0.00,0.00,"1,500.00","1,500.00"'].join('\r\n')
+    const plan = await call('/api/balance-forwards/plan', { body: { llc: 'Forward LLC', as_of: '2026-11-12', csv } })
+    expect(plan.data.rows).toEqual([expect.objectContaining({ app_cents: 130000, adjustment_cents: 20000 })])
+    const done = await call('/api/balance-forwards/plan', { body: { llc: 'Forward LLC', as_of: '2026-11-12', csv, file_name: 'a.csv', apply: true, expected_plan_hash: plan.data.plan_hash } })
+    expect(done.status).toBeLessThan(300)
+    expect(await owes(L(8, 1))).toBe(2200) // 1,500 in QuickBooks on Nov 12, plus the 700 that came back
+  })
+})
+
+describe('a returned check at the bank', () => {
+  it('is found from the bank line, then matched, with the deposit it came in', async () => {
+    await company(1, 'accrual')
+    await charge(L(1, 1), '2026-11-01', 'rent', 200); await charge(L(1, 2), '2026-11-01', 'rent', 300)
+    const bad = await pay(L(1, 1), '2026-11-03', 200)
+    await pay(L(1, 2), '2026-11-03', 300, { check_number: '77' })
+    await pay(L(1, 3), '2026-11-20', 200) // received after the bank line: not a candidate
+    const acct = (await call('/api/banking/accounts', { body: { entity_id: E(1), account_id: A(1, BANK), name: 'Operating', last4: '4321', opening_date: '2026-10-31', opening_balance: '10,000.00' } })).data.id as string
+    const file = { text: 'Date,Description,Amount\n11/04/2026,REMOTE DEPOSIT,500.00\n11/06/2026,RETURNED DEPOSITED ITEM,-200.00', file_name: 'nov.csv' }
+    const plan = await call(`/api/banking/accounts/${acct}/import`, { body: file })
+    expect(plan.data.errors).toEqual([])
+    expect((await call(`/api/banking/accounts/${acct}/import`, { body: { ...file, apply: true, expected_plan_hash: plan.data.plan_hash } })).status).toBe(201)
+    const lines = async () => (await call(`/api/banking/accounts/${acct}/suggestions`)).data.lines as { id: string; amount_cents: number; hint: string | null; suggestion: { transaction_ids: string[]; item_ids: string[]; certain: boolean } | null }[]
+    const back = (await lines()).find((l) => l.amount_cents === -20000)!
+    expect(back.hint).toContain('A tenant payment came back')
+    expect(back.hint).not.toContain('add an "other" charge')
+    const found = await call(`/api/payments/returnable?bank_transaction_id=${back.id}`)
+    expect(found.data).toEqual({ returned_on: '2026-11-06', payments: [{ id: bad, payment_date: '2026-11-03', amount_cents: 20000, method: 'check', check_number: '1042', tenant: 'Sample Tenant 11', property: 'Returned Park 1', suite: '1' }] })
+    expect((await call('/api/payments/returnable?bank_transaction_id=x')).status).toBe(422)
+
+    expect((await giveBack(bad, '2026-11-06')).status).toBe(201)
+    expect((await call(`/api/payments/returnable?bank_transaction_id=${back.id}`)).data.payments).toEqual([])
+    await run(1)
+    for (const cents of [50000, -20000]) {
+      const s = (await lines()).find((l) => l.amount_cents === cents)!.suggestion!
+      expect(s.item_ids).toHaveLength(cents > 0 ? 2 : 1)
+      expect((await call(`/api/banking/accounts/${acct}/matches`, { body: { transaction_ids: s.transaction_ids, item_ids: s.item_ids } })).status).toBe(201)
+    }
+    expect(await bal(1, UF)).toBe(20000) // only the later check
+    expect(await bal(1, BANK)).toBe(1000000 + 30000)
+  })
+})
+
+describe('a returned check, cash basis', () => {
+  it('a refunded deposit: the page asks, the tenant owes it back, and pays it back', async () => {
+    await company(2, 'cash')
+    const lease = L(2, 1)
+    await charge(lease, '2026-11-01', 'security_deposit', 1000); await charge(lease, '2026-11-01', 'rent', 500)
+    const p = await pay(lease, '2026-11-02', 1500)
+    await run(2)
+    expect((await call('/api/deposits/events', { body: { kind: 'refunded', id: id('f', 1), lease_id: lease, event_date: '2026-11-10', amount: '1000.00', account_id: A(2, BANK) } })).status).toBe(201)
+
+    const ask = await call(`/api/payments/${p}/return`)
+    expect(ask.data).toMatchObject({ deposit_paid_out_cents: 100000, deposit_short_cents: 100000, deposit_used_cents: 0, problem: null })
+    expect(ask.data.accounts.map((a: { id: string }) => a.id)).toEqual([A(2, BANK), A(2, DUE)]) // no bank account is set up here
+    expect(await giveBack(p, '2026-11-12')).toMatchObject({ status: 422, error: expect.stringContaining('Choose the account') })
+    expect(await owes(lease)).toBe(0) // refused as a whole
+    expect((await giveBack(p, '2026-11-12', { owe_back_account_id: A(2, DUE) })).status).toBe(201)
+    await run(2)
+    expect([await bal(2, DEP), await bal(2, DUE), await bal(2, RENT), await bal(2, UF)]).toEqual([0, 100000, 0, 0])
+    expect(await owes(lease)).toBe(1500)
+    const one = await call(`/api/deposits/leases/${lease}`)
+    expect(one.data.movements.map((m: { what: string }) => m.what)).toContain('owed_back')
+    expect(one.data.movements.at(-1).balance_cents).toBe(0)
+    await pay(lease, '2026-11-20', 1500, { check_number: '1043' })
+    await run(2)
+    expect([await bal(2, DEP), await bal(2, DUE), await bal(2, RENT)]).toEqual([0, 0, -50000])
+    expect(await sql(`SELECT ok FROM close_check_deposits('${E(2)}', '2026-11-30')`)).toEqual([{ ok: true }])
+  })
+
+  it('an online payment that failed after the refund: the run stops, says where to go, and the decision clears it', async () => {
+    await company(2, 'cash')
+    const lease = L(2, 1)
+    await charge(lease, '2026-11-01', 'security_deposit', 1000)
+    await sb.pg.exec(`INSERT INTO payments (id, lease_id, payment_date, amount, method, stripe_status) VALUES ('${id('5', 1)}', '${lease}', '2026-11-02', 1000, 'ach_stripe', 'succeeded')`)
+    await run(2)
+    await call('/api/deposits/events', { body: { kind: 'refunded', id: id('f', 2), lease_id: lease, event_date: '2026-11-10', amount: '1000.00', account_id: A(2, BANK) } })
+    await sb.pg.exec(`UPDATE payments SET stripe_status = 'returned' WHERE id = '${id('5', 1)}'`)
+    const today = (await sql<{ d: string }>('SELECT gl_today()::text AS d'))[0].d
+    expect(await run(2, today)).toMatchObject({ status: 422, error: expect.stringContaining('under Payments and record that the tenant owes the deposit back') })
+    expect(await giveBack(id('5', 1), today)).toMatchObject({ status: 422, error: expect.stringContaining('online payment') })
+    expect((await call(`/api/payments/${id('5', 1)}/owe-back`, { body: { account_id: A(2, DUE) } })).status).toBe(201)
+    expect((await call(`/api/payments/${id('5', 1)}/owe-back`, { body: { account_id: A(2, DUE) } })).status).toBe(409)
+    expect((await run(2, today)).status).toBe(201)
+    expect(await bal(2, DUE, today)).toBe(100000)
+  })
+})
+
+describe('random months, both bases', () => {
+  it.each(['accrual', 'cash'] as const)('%s: the planner, the database and a plain replay agree', async (basis) => {
+    await company(3, basis)
+    let s = basis === 'cash' ? 7 : 11
+    const rnd = (n: number) => { s = (s * 48271) % 2147483647; return s % n }
+    const day = (n: number) => `2026-${n < 31 ? '10' : '11'}-${String(n < 31 ? n + 1 : n - 30).padStart(2, '0')}`
+    const live: { id: string; lease: string; day: number; amount: number }[] = []
+    const want = { rows: [] as { lease: string; day: number; cents: number }[] }
+    for (let i = 0; i < 60; i++) {
+      const lease = L(3, 1 + rnd(3)), d = rnd(50), amount = 1 + rnd(900), k = rnd(10)
+      if (k < 4) { await charge(lease, day(d), rnd(3) ? 'rent' : 'security_deposit', amount); want.rows.push({ lease, day: d, cents: amount * 100 }) }
+      else if (k < 7) { live.push({ id: await pay(lease, day(d), amount, { method: ['check', 'wire', 'other'][rnd(3)] }), lease, day: d, amount }); want.rows.push({ lease, day: d, cents: -amount * 100 }) }
+      else if (k < 9 && live.length) {
+        const [p] = live.splice(rnd(live.length), 1)
+        const back = p.day + rnd(60 - p.day)
+        expect((await giveBack(p.id, day(back))).status).toBe(201)
+        want.rows.push({ lease: p.lease, day: back, cents: p.amount * 100 })
+      } else if (k === 9) expect((await run(3)).status).toBeLessThan(300)
+    }
+    await run(3)
+    const total = (lease: string | null, through: number) => want.rows.filter((r) => (!lease || r.lease === lease) && r.day <= through).reduce((a, r) => a + r.cents, 0)
+    for (const n of [1, 2, 3]) {
+      expect(Math.round((await owes(L(3, n))) * 100)).toBe(total(L(3, n), 99))
+      expect((await statement(L(3, n), '2026-10-10', '2026-10-31')).closingCents).toBe(total(L(3, n), 30))
+      expect((await statement(L(3, n), '2026-11-05', '2026-11-30')).closingCents).toBe(total(L(3, n), 99))
+    }
+    if (basis === 'accrual') expect([await bal(3, AR, '2026-10-31'), await bal(3, AR)]).toEqual([total(null, 30), total(null, 99)])
+    for (const m of ['2026-10-31', '2026-11-30']) {
+      expect(await sql(`SELECT ok FROM gl_close_check_tenant_balances('${E(3)}', '${m}')`)).toEqual([{ ok: true }])
+      expect(await sql(`SELECT ok FROM close_check_deposits('${E(3)}', '${m}')`)).toEqual([{ ok: true }])
+    }
+  }, 60_000)
+})

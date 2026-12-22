@@ -77,6 +77,8 @@ export interface Payment {
   payment_date: string
   /** NULL for check/wire/other payments recorded by the admin (0002); only ACH rows carry one. */
   stripe_status: string | null
+  /** The day the bank returned a check, wire or other payment (0051). */
+  returned_on?: string | null
   notes: string | null
 }
 

@@ -13,6 +13,7 @@ import { cronAuthMiddleware } from '../middleware/auth'
 import { checkRateLimit } from '../lib/rate-limit'
 import { fetchChunked, fetchAllPages, POSTGREST_MAX_ROWS } from '../lib/postgrest-paging'
 import { MAX_PAYMENT_CENTS } from '../lib/schemas'
+import { COUNTS_FILTER, paymentCounts } from '../lib/payment-status'
 import { resolveBillingPeriod } from '../lib/billing-period'
 import { ledgerToday } from '../lib/gl'
 
@@ -758,7 +759,7 @@ cronRouter.post('/monthly-billing', async (c) => {
       const paidByLease = new Map<string, number>()
       for (const p of periodPaymentsRes.data as { lease_id: string; amount: number; method: string; stripe_status?: string; autopay_period?: string | null }[]) {
         if (p.autopay_period != null && p.autopay_period !== periodStartStr) continue
-        const counts = (p.method === 'ach_stripe' && p.stripe_status === 'succeeded') || ['check', 'wire', 'other'].includes(p.method)
+        const counts = paymentCounts({ method: p.method, stripe_status: p.stripe_status ?? null }) // a returned check paid nothing (0051)
         const inFlight = p.method === 'ach_stripe' && (p.stripe_status === 'pending' || p.stripe_status === 'processing')
         if (counts || inFlight) paidByLease.set(p.lease_id, (paidByLease.get(p.lease_id) ?? 0) + Number(p.amount))
       }
@@ -1235,7 +1236,8 @@ cronRouter.post('/delinquency-check', async (c) => {
   // zero fees. The delinquency list is still computed and returned (flagged) so the digest shows
   // what WOULD have fired.
   //   - "Qualifying" = the SAME predicate ar_ledger's payment_totals sums (migration 0010, copied
-  //     verbatim by 0011): check/wire/other always; ach_stripe only when stripe_status='succeeded'.
+  //     verbatim by 0011): check/wire/other unless the bank returned it (0051); ach_stripe only when
+  //     stripe_status='succeeded'.
   //     Autopay (monthly-billing above) inserts ach_stripe rows as `processing` on the 1st and the
   //     portal (stripe.ts) inserts intents as pending; if those later fail/return they never reduce
   //     total_paid, so counting ANY row would lift the guard against balances that never moved.
@@ -1248,7 +1250,7 @@ cronRouter.post('/delinquency-check', async (c) => {
   const { data: recentPayments, error: payErr } = await db
     .from('payments')
     .select('id')
-    .or('method.in.(check,wire,other),and(method.eq.ach_stripe,stripe_status.eq.succeeded)')
+    .or(COUNTS_FILTER)
     .gte('payment_date', lookbackStr)
     .lte('payment_date', today)
     .limit(1)

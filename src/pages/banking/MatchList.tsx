@@ -11,6 +11,7 @@ import { EmptyState } from '../../components/ui/EmptyState'
 import { QueryState } from '../../components/QueryState'
 import { PickMatch } from './PickMatch'
 import { PostLineForm } from './PostLineForm'
+import { ReturnedLine } from './ReturnedLine'
 import { dollars, errorText, itemLabel, type BankLine, type LedgerAccount, type OpenItem, type WorkLine, type WorkList } from './banking-helpers'
 
 type AutoPlan = { matches: { line: BankLine; items: OpenItem[]; reason: string; posts_deposit: boolean }[]; plan_hash: string }
@@ -20,7 +21,7 @@ const likely = (n: number) => (n >= 75 ? { tone: 'active', word: 'Likely' } as c
 export function MatchList({ accountId, accounts, onChanged }: { accountId: string; accounts: LedgerAccount[]; onChanged: () => void }) {
   const list = useQuery({ queryKey: ['banking', 'work', accountId], queryFn: () => api.get<{ data: WorkList }>(`/banking/accounts/${accountId}/suggestions`) })
   const [plan, setPlan] = useState<AutoPlan | null>(null)
-  const [open, setOpen] = useState<{ id: string; how: 'pick' | 'post' } | null>(null)
+  const [open, setOpen] = useState<{ id: string; how: 'pick' | 'post' | 'returned' } | null>(null)
   const [shown, setShown] = useState(PAGE)
   const done = () => { setOpen(null); setPlan(null); onChanged() }
   const auto = useMutation({
@@ -97,10 +98,12 @@ export function MatchList({ accountId, accounts, onChanged }: { accountId: strin
                       {l.rule?.lines && <Button onClick={() => setOpen({ id: l.id, how: 'post' })}>Review and post</Button>}
                       <Button variant="ghost" onClick={() => setOpen({ id: l.id, how: 'pick' })}>Find it in the books</Button>
                       {!l.rule?.lines && <Button variant="ghost" onClick={() => setOpen({ id: l.id, how: 'post' })}>Post it to an account</Button>}
+                      {l.amount_cents < 0 && <Button variant="ghost" onClick={() => setOpen({ id: l.id, how: 'returned' })}>A tenant payment came back</Button>}
                     </div>
                   )}
                   {active === 'pick' && <PickMatch bankAccountId={accountId} line={l} otherLines={work?.lines.filter((x) => x.id !== l.id && Math.sign(x.amount_cents) === Math.sign(l.amount_cents)) ?? []}
                     items={work?.open_items ?? []} accounts={accounts} start={s && s.transaction_ids.length === 1 ? s.item_ids : []} onDone={done} onCancel={() => setOpen(null)} />}
+                  {active === 'returned' && <ReturnedLine line={l} onDone={done} onCancel={() => setOpen(null)} />}
                   {active === 'post' && <PostLineForm bankAccountId={accountId} line={l} accounts={accounts} rule={l.rule?.lines ? l.rule : null} onDone={done} onCancel={() => setOpen(null)} />}
                 </li>
               )
