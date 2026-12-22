@@ -114,6 +114,8 @@ export const FINANCIAL_SOURCE_PATHS: ReadonlySet<string> = new Set([
   // B8 slice 3: AR posting planner — chooses which charges, payments, voids and returns post when.
   'server/lib/gl-ar-posting.ts',
   'server/lib/gl-ar-cash-posting.ts',
+  // How much of a returned payment is still inside the late-fee grace window (delinquency check).
+  'server/lib/return-grace.ts',
   // Balance forward from QuickBooks (0030): each lease's starting balance — the CSV parse, the
   // customer-to-lease matching and the per-lease adjustment, and the route that applies them.
   'server/lib/balance-forward-import.ts',

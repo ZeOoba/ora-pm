@@ -3,6 +3,9 @@
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import { startPgliteSupabase, type PgliteSupabase } from '../fixtures/pglite-supabase'
 
+// The late-fee job is limited to 10 calls an hour; this file calls it more often.
+vi.mock('../../server/lib/rate-limit', () => ({ checkRateLimit: async () => ({ allowed: true, retryAfterMs: 0 }) }))
+
 let sb: PgliteSupabase
 beforeAll(async () => { sb = await startPgliteSupabase({ LATE_FEES_ENABLED: 'true' } as never) }, 120_000)
 afterAll(() => sb.stop())
@@ -138,21 +141,166 @@ describe('a returned check, accrual', () => {
     expect(await reserve()).toMatchObject({ outcome: 'reserved', period_paid_cents: 0, amount_cents: 100000 })
   })
 
-  it('delinquency: a returned check makes the old charge overdue again', async () => {
+  it('delinquency: a returned check makes the old charge overdue again, once the grace window since the return has passed', async () => {
     await company(1, 'accrual')
-    const day = (n: number) => new Date(Date.now() - n * 86_400_000).toISOString().slice(0, 10)
     await charge(L(1, 1), day(45), 'rent', 1000)
     const p = await pay(L(1, 1), day(40), 1000)
-    await charge(L(1, 2), day(45), 'rent', 10); await pay(L(1, 2), day(1), 10) // the payments feed is live
-    const job = async () => (await sb.request('/api/cron/delinquency-check', { method: 'POST', admin: null, headers: { Authorization: 'Bearer local-cron-secret' } })).json() as Promise<{ delinquent_count: number; payments_feed_absent: boolean; late_fees_posted: number }>
-    expect(await job()).toMatchObject({ delinquent_count: 0, payments_feed_absent: false })
+    await feedIsLive()
+    expect(await lateFeeJob()).toMatchObject({ delinquent_count: 0, late_fees_posted: 0, payments_feed_absent: false })
+    await giveBack(p, day(30))
+    expect(await lateFeeJob()).toMatchObject({ delinquent_count: 1, late_fees_posted: 1 })
+  })
+})
+
+const day = (n: number) => new Date(Date.now() - n * 86_400_000).toISOString().slice(0, 10)
+/** Another lease pays its own charge, so the late-fee job sees a live payments feed. */
+const feedIsLive = async () => { await charge(L(1, 2), day(45), 'rent', 10); await pay(L(1, 2), day(1), 10) }
+type Job = { delinquent_count: number; payments_feed_absent: boolean; late_fees_posted: number; email: { body: string } | null; error?: string }
+const lateFeeJob = async () => (await sb.request('/api/cron/delinquency-check', { method: 'POST', admin: null, headers: { Authorization: 'Bearer local-cron-secret' } })).json() as Promise<Job>
+
+describe('a late fee after a returned payment: the grace window restarts on the return date', () => {
+  const NONE = { delinquent_count: 0, late_fees_posted: 0 }, FEE = { delinquent_count: 1, late_fees_posted: 1 }
+  const lateFees = async () => Number((await sql<{ n: string }>(`SELECT count(*) AS n FROM charges WHERE type = 'late_fee' AND lease_id = '${L(1, 1)}'`))[0].n)
+  /** Old rent of 1,000 paid by a check. */
+  async function setUp(payAmount = 1000) {
+    await company(1, 'accrual')
+    await charge(L(1, 1), day(75), 'rent', 1000)
+    const p = await pay(L(1, 1), day(50), payAmount)
+    await feedIsLive()
+    return p
+  }
+
+  it.each([[2, NONE], [29, NONE], [30, FEE], [40, FEE]])('returned %i days ago', async (n, want) => {
+    await giveBack(await setUp(), day(n))
+    expect(await lateFeeJob()).toMatchObject(want)
+    expect(await lateFees()).toBe(want.late_fees_posted)
+  })
+
+  it('does not list the lease while it only owes what the bank sent back, as for a recent balance forward', async () => {
+    await giveBack(await setUp(), day(2))
+    expect((await lateFeeJob()).email).toBeNull()
+  })
+
+  it('other rent that was overdue anyway still draws the fee, and the digest shows the whole balance', async () => {
+    const p = await setUp()
+    await charge(L(1, 1), day(60), 'rent', 300)
     await giveBack(p, day(2))
-    expect(await job()).toMatchObject({ delinquent_count: 1, late_fees_posted: 1 })
+    const job = await lateFeeJob()
+    expect(job).toMatchObject(FEE)
+    expect(job.email!.body).toContain('$1350.00')
+    expect(await lateFeeJob()).toMatchObject({ delinquent_count: 1, late_fees_posted: 0 }) // still listed, one fee
+    expect(await lateFees()).toBe(1)
+  })
+
+  it('a check that paid only part of the rent protects only its own amount', async () => {
+    await giveBack(await setUp(400), day(2)) // 600 was never paid
+    expect(await lateFeeJob()).toMatchObject(FEE)
+  })
+
+  it('a check that also covered rent not yet overdue: nothing is counted twice', async () => {
+    const p = await setUp(1500)
+    await charge(L(1, 1), day(10), 'rent', 500)
+    await giveBack(p, day(2))
+    expect(await owes(L(1, 1))).toBe(1500)
+    expect(await lateFeeJob()).toMatchObject(NONE)
+  })
+
+  it('a late fee charged before the payment: no second one in its month, and an old unpaid one still draws the next', async () => {
+    const p = await setUp()
+    await charge(L(1, 1), day(0), 'late_fee', 50, 'auto')
+    await giveBack(p, day(35)) // the window has passed: overdue again
+    expect(await lateFeeJob()).toMatchObject({ delinquent_count: 1, late_fees_posted: 0 })
+    await sb.reset()
+    const q = await setUp()
+    await charge(L(1, 1), day(45), 'late_fee', 50, 'auto') // last period's fee, never paid
+    await giveBack(q, day(2))
+    expect(await lateFeeJob()).toMatchObject(FEE)
+  })
+
+  describe('paid again', () => {
+    it('in full: the return protects nothing any more, so other overdue rent draws the fee', async () => {
+      const p = await setUp()
+      await charge(L(1, 1), day(60), 'rent', 300)
+      await giveBack(p, day(10), { fee: '35.00' })
+      await pay(L(1, 1), day(8), 1035, { check_number: '1043' }) // the rent and the bank's fee together
+      expect(await owes(L(1, 1))).toBe(300)
+      expect(await lateFeeJob()).toMatchObject(FEE)
+    })
+    it('in full, nothing else owed: no fee', async () => {
+      await giveBack(await setUp(), day(10))
+      await pay(L(1, 1), day(10), 1000, { check_number: '1043' }) // the same day counts as after
+      expect(await owes(L(1, 1))).toBe(0)
+      expect(await lateFeeJob()).toMatchObject(NONE)
+    })
+    it('in part: the rest keeps its window', async () => {
+      await giveBack(await setUp(), day(10))
+      await pay(L(1, 1), day(8), 400, { check_number: '1043' })
+      expect(await lateFeeJob()).toMatchObject(NONE)
+      await charge(L(1, 1), day(31), 'rent', 1)
+      expect(await lateFeeJob()).toMatchObject(FEE)
+    })
+    it('the return was recorded by mistake and the payment entered again on that date: as if it never happened', async () => {
+      const p = await setUp()
+      await charge(L(1, 1), day(60), 'rent', 300)
+      await giveBack(p, day(2)); await pay(L(1, 1), day(2), 1000)
+      expect(await owes(L(1, 1))).toBe(300)
+      expect(await lateFeeJob()).toMatchObject(FEE)
+    })
+  })
+
+  describe('two returns on one lease', () => {
+    it('two different checks: each amount has its own window', async () => {
+      const p = await setUp()
+      await charge(L(1, 1), day(60), 'rent', 700)
+      const q = await pay(L(1, 1), day(49), 700)
+      await giveBack(p, day(5)); await giveBack(q, day(3))
+      expect(await lateFeeJob()).toMatchObject(NONE)
+    })
+    it('one of them past its window: the fee is due', async () => {
+      const p = await setUp()
+      await charge(L(1, 1), day(60), 'rent', 700)
+      const q = await pay(L(1, 1), day(49), 700)
+      await giveBack(p, day(35)); await giveBack(q, day(3))
+      expect(await lateFeeJob()).toMatchObject(FEE)
+    })
+    it('the replacement check is returned too: the rent is protected once, not twice', async () => {
+      const p = await setUp()
+      await giveBack(p, day(12))
+      const q = await pay(L(1, 1), day(10), 1000, { check_number: '1043' })
+      await giveBack(q, day(5))
+      expect(await lateFeeJob()).toMatchObject(NONE)
+      await charge(L(1, 1), day(60), 'rent', 300)
+      expect(await lateFeeJob()).toMatchObject(FEE)
+    })
+  })
+
+  it('a failed online payment gives no window: it may never have counted', async () => {
+    await company(1, 'accrual')
+    await charge(L(1, 1), day(75), 'rent', 1000)
+    await feedIsLive()
+    const { error } = await sb.client.from('payments').insert({ lease_id: L(1, 1), payment_date: day(5), amount: 1000, method: 'ach_stripe', stripe_status: 'returned' })
+    expect(error).toBeNull()
+    expect(await lateFeeJob()).toMatchObject(FEE)
+  })
+
+  it.each(['returned_on=gt.', 'order=id.asc'])('a failed read of returned payments (%s) stops the run before any fee', async (part) => {
+    await giveBack(await setUp(), day(2))
+    await charge(L(1, 3), day(75), 'rent', 1000) // overdue: would draw a fee
+    const real = globalThis.fetch
+    globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input instanceof Request ? input.url : input)
+      return url.includes('/payments?') && url.includes(part) ? new Response(JSON.stringify({ message: 'boom' }), { status: 400, headers: { 'Content-Type': 'application/json' } }) : real(input, init)
+    }) as typeof fetch
+    try {
+      const res = await sb.request('/api/cron/delinquency-check', { method: 'POST', admin: null, headers: { Authorization: 'Bearer local-cron-secret' } })
+      expect(res.status).toBe(500)
+      expect(await res.json()).toEqual({ error: 'Failed to read returned payments; no late fees posted' })
+    } finally { globalThis.fetch = real }
+    expect(await sql(`SELECT id FROM charges WHERE type = 'late_fee'`)).toEqual([])
   })
 })
 
 describe('found in review', () => {
-  const day = (n: number) => new Date(Date.now() - n * 86_400_000).toISOString().slice(0, 10)
   it('a fee for a return found weeks later draws no late fee from a tenant who has paid the rent again', async () => {
     await company(1, 'accrual')
     await charge(L(1, 1), day(45), 'rent', 1000)
@@ -160,8 +308,7 @@ describe('found in review', () => {
     await pay(L(1, 1), day(38), 1000, { check_number: '1043' })
     expect((await giveBack(p, day(40), { fee: '35.00' })).status).toBe(201)
     expect(await owes(L(1, 1))).toBe(35)
-    const job = await (await sb.request('/api/cron/delinquency-check', { method: 'POST', admin: null, headers: { Authorization: 'Bearer local-cron-secret' } })).json() as Record<string, unknown>
-    expect(job).toMatchObject({ payments_feed_absent: false, delinquent_count: 0, late_fees_posted: 0 })
+    expect(await lateFeeJob()).toMatchObject({ payments_feed_absent: false, delinquent_count: 0, late_fees_posted: 0 })
   })
 
   it('the wrong check was picked: recorded again, the tenant owes nothing and the pair clears with the next deposit', async () => {

@@ -14,6 +14,7 @@ import { checkRateLimit } from '../lib/rate-limit'
 import { fetchChunked, fetchAllPages, POSTGREST_MAX_ROWS } from '../lib/postgrest-paging'
 import { MAX_PAYMENT_CENTS } from '../lib/schemas'
 import { COUNTS_FILTER, paymentCounts } from '../lib/gl-ar-posting'
+import { returnedInGrace, type GracePayment } from '../lib/return-grace'
 import { resolveBillingPeriod } from '../lib/billing-period'
 import { ledgerToday } from '../lib/gl'
 
@@ -42,6 +43,8 @@ cronRouter.use('/*', cronAuthMiddleware)
 //   - ora-pm-daily-crons (cron 40 9 * * 1, WEEKLY despite the id) ->
 //     ping-crons.ps1 on the ORA laptop (critical-dates-alerts,
 //     delinquency-check);
+//   - GitHub Actions maintenance-schedules.yml (25 12 * * * UTC), the only
+//     scheduled caller of maintenance-schedules;
 //   - GitHub Actions backups monthly-billing-backup.yml (40 17 1 * * UTC) and
 //     delinquency-backup.yml (10 16 * * * UTC), scheduled in a later hour
 //     bucket than the laptop runs.
@@ -1309,6 +1312,7 @@ cronRouter.post('/delinquency-check', async (c) => {
   // every old invoice and owing only this month's not-yet-overdue rent got the $50 fee).
   // Payments now apply to the oldest charges first (standard AR aging):
   //     recent_i  = Σ charges.amount for lease i with due_date >  cutoffStr
+  //                 (+ a balance forward, 0030, and what a returned payment put back, 0052: both below)
   //     overdue_i = ar_ledger.balance_i − recent_i
   //     delinquent iff overdue_i > OVERDUE_EPSILON
   // `recent_i` must be summed over EXACTLY the charge population ar_ledger.balance counts. The
@@ -1374,6 +1378,34 @@ cronRouter.post('/delinquency-check', async (c) => {
     if (bf > 0 && typeof ar.balance_forward_as_of === 'string' && ar.balance_forward_as_of > cutoffStr) {
       recentByLease.set(ar.lease_id, (recentByLease.get(ar.lease_id) ?? 0) + bf)
     }
+  }
+
+  // A check, wire or other payment the bank returned (0052) makes its rent overdue again from the original
+  // due date. The tenant gets the grace window again from the return date: what the return put back is
+  // "recent" until then (return-grace.ts). First which leases have such a return, almost always none; then
+  // all their payments, because one received since then may have paid it again.
+  const { data: returnedRows, error: returnedErr } = await fetchChunked(leaseIds, BULK_QUERY_CHUNK_SIZE, (chunk) =>
+    db.from('payments').select('lease_id').in('lease_id', chunk).neq('method', 'ach_stripe').eq('stripe_status', 'returned').gt('returned_on', cutoffStr),
+    { maxRows: POSTGREST_MAX_ROWS })
+  if (returnedErr) return dbError(c, returnedErr, 'Failed to read returned payments; no late fees posted')
+  const returnedLeaseIds = [...new Set((returnedRows as { lease_id: string }[]).map((r) => r.lease_id))]
+  const returnedLeasePayments: GracePayment[] = []
+  for (let i = 0; i < returnedLeaseIds.length; i += BULK_QUERY_CHUNK_SIZE) {
+    const chunk = returnedLeaseIds.slice(i, i + BULK_QUERY_CHUNK_SIZE)
+    const { data, error } = await fetchAllPages<GracePayment>((after) => {
+      let q = db.from('payments').select('id, lease_id, payment_date, amount, method, stripe_status, returned_on').in('lease_id', chunk)
+      if (after !== null) q = q.gt('id', after)
+      return q.order('id').limit(POSTGREST_MAX_ROWS)
+    }, (p) => p.id)
+    if (error) return dbError(c, error, 'Failed to read returned payments; no late fees posted')
+    returnedLeasePayments.push(...data)
+  }
+  try {
+    for (const [leaseId, cents] of returnedInGrace(returnedLeasePayments, cutoffStr)) {
+      recentByLease.set(leaseId, (recentByLease.get(leaseId) ?? 0) + cents / 100)
+    }
+  } catch (e) {
+    return dbError(c, e as Error, 'Failed to read returned payments; no late fees posted')
   }
 
   // Half-cent tolerance: balances and amounts are 2dp NUMERIC in Postgres but arrive as IEEE

@@ -94,7 +94,8 @@ function makeCharges(stub: ChargesStub) {
 // behaviour is covered in cron-alerts.test.ts; these tests isolate the OI-234 overdue arithmetic.
 function livePayments() {
   const b: Record<string, unknown> = {}
-  for (const m of ['select', 'or', 'gte', 'lte']) b[m] = () => b
+  for (const m of ['select', 'or', 'gte', 'lte', 'neq', 'eq', 'gt']) b[m] = () => b
+  b.in = () => ({ ...b, then: (resolve: (v: unknown) => void) => resolve({ data: [], error: null }) }) // no returned payments
   b.limit = async () => ({ data: [{ id: 'p' }], error: null })
   return b
 }
