@@ -22,6 +22,7 @@ function trialSwaps(): Plugin {
     enforce: 'pre',
     resolveId(source, importer) {
       if (/(^|\/)lib\/supabase$|^\.\/supabase$/.test(source) && importer?.startsWith(path.join(root, 'src'))) return here('src/browser-supabase.ts')
+      if (source === './pages/banking/BankingPage') return here('src/BankingWithSample.tsx')
       if (source === './portal/PortalApp') return here('src/PortalNotice.tsx')
       if (source === 'unpdf') return here('src/lease-pdf-stub.ts')
       return null

@@ -3,8 +3,8 @@
 import { addDays, dateIn, type Lease, type SeedContext, type SeedModule } from './context'
 
 /** A check or wire received from a tenant, entered the day it came in. */
-export async function receive(ctx: SeedContext, l: Lease, date: string, cents: number, notes?: string): Promise<void> {
-  const check = ctx.random() < 0.7
+export async function receive(ctx: SeedContext, l: Lease, date: string, cents: number, notes?: string, how?: 'check' | 'wire'): Promise<void> {
+  const check = how ? how === 'check' : ctx.random() < 0.7
   await ctx.at(date, () => ctx.api('POST', '/api/payments', {
     lease_id: l.id, payment_date: date, amount: cents / 100, method: check ? 'check' : 'wire',
     check_number: check ? String(1000 + Math.floor(ctx.random() * 8000)) : null, notes: notes ?? null,
@@ -41,8 +41,13 @@ export const rent: SeedModule = {
           continue
         }
         if (l.key === 'tents' && i === 11) continue
-        await receive(ctx, l, dateIn(month, day), due)
-        if (l.key === 'lantern' && i === 11) await receive(ctx, l, dateIn(month, 28), due, 'Next month, paid early')
+        // Last month at the first company, whose statement the visitor imports: three checks in one bank deposit, and two
+        // equal wires a day apart, which the matching leaves to a person.
+        const how = i === 11 && l.company.key === 'maple' ? (l.key === 'lantern' ? 'wire' : 'check') : undefined
+        if (l.key === 'lantern' && i === 11) {
+          await receive(ctx, l, dateIn(month, 27), due, undefined, how)
+          await receive(ctx, l, dateIn(month, 28), due, 'Next month, paid early', how)
+        } else await receive(ctx, l, dateIn(month, day), due, undefined, how)
       }
       if (i % 3 === 2) {
         const water = 14_000 + Math.floor(ctx.random() * 9_000)

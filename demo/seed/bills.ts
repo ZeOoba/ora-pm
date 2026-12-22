@@ -69,6 +69,12 @@ export const bills: SeedModule = {
     const roofDate = dateIn(ctx.months[10], 9)
     const roof = await ctx.bill(copper, { vendor: 'Example Roofing Co', number: 'ER-1187', date: roofDate, due: addDays(roofDate, 90), cents: 18_400_00, account: '1510', text: 'Replace roof section over suites 103 and 104', category: 'capital', recoverable: false, box: 'nec' })
     await ctx.payBill(copper, 'Example Roofing Co', dateIn(ctx.months[11], 6), roof, 9_200_00)
+    // Entered twice, once from the mail and once from an emailed statement. QuickBooks has it once: this is the
+    // difference the QuickBooks comparison for last month shows.
+    const twice = dateIn(ctx.months[11], 14)
+    const { data: utility } = await ctx.api<{ data: { bill_number: string; total_cents: number }[] }>('GET', `/api/ap/bills?entity_id=${copper.id}&vendor_id=${ctx.vendors['Sample City Utilities']}&view=open`)
+    await ctx.bill(copper, { vendor: 'Sample City Utilities', number: `Statement ${twice.slice(5).replace('-', '/')}`, date: twice, due: addDays(twice, 21), cents: utility[0].total_cents, account: '5300', text: 'Common area power and water', category: 'utilities' })
+
     const legalDate = dateIn(ctx.months[6], 16)
     const legal = await ctx.bill(maple, { vendor: 'Fictional Law Office', number: 'FLO-442', date: legalDate, due: addDays(legalDate, 30), cents: 2_850_00, account: '5450', text: 'Lease review', category: 'other', recoverable: false, box: 'nec' })
     await ctx.payBill(maple, 'Fictional Law Office', addDays(legalDate, 22), legal, 2_850_00)

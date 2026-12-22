@@ -26,7 +26,7 @@ export type SeedContext = {
   api: <T = unknown>(method: 'GET' | 'POST' | 'PUT' | 'DELETE', path: string, body?: unknown) => Promise<T>
   /** POST /api/cron/... with the scheduler's secret. */
   cron: <T = unknown>(path: string) => Promise<T>
-  /** Runs `work` as if it were 9 am Central on `date`: the API, `now()` in the database and gl_today() all agree. */
+  /** Runs `work` as if it were 9 am Central on `date` (or now, if that is later): the API, `now()` in the database and gl_today() all agree. */
   at: <T>(date: string, work: () => Promise<T>) => Promise<T>
   /** The twelve months of activity, oldest first, as YYYY-MM. The last is the month before this one. */
   months: string[]
@@ -43,7 +43,12 @@ export type SeedContext = {
   bill: (c: Company, b: Bill) => Promise<string>
   /** Records what was paid at the bank, against bills of one vendor. */
   payBill: (c: Company, vendor: string, date: string, billId: string, cents: number) => Promise<void>
+  /** Files for the visitor to import, offered on the Bank matching page (demo/src/BankingWithSample.tsx). */
+  files: SampleFile[]
 }
+
+/** `open` is the page of the app that takes it. */
+export type SampleFile = { name: string; title: string; open: string; text: string }
 
 export type Bill = {
   vendor: string; number: string; date: string; due: string; cents: number; account: string; text: string
@@ -66,14 +71,4 @@ export function addDays(iso: string, days: number): string {
 export function addMonths(month: string, n: number): string {
   const [y, m] = month.split('-').map(Number)
   return new Date(Date.UTC(y, m - 1 + n, 1)).toISOString().slice(0, 7)
-}
-
-/** A manual journal entry through POST /api/gl/journal. Positive cents = debit, negative = credit. */
-export async function journal(ctx: SeedContext, company: Company, date: string, memo: string, lines: [account: string, cents: number][]): Promise<void> {
-  await ctx.api('POST', '/api/gl/journal', {
-    entity_id: company.id, entry_date: date, memo,
-    lines: lines.filter(([, c]) => c !== 0).map(([number, cents]) => ({
-      account_id: company.accounts[number], ...(cents > 0 ? { debit: dollars(cents) } : { credit: dollars(-cents) }),
-    })),
-  })
 }

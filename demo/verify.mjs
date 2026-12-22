@@ -141,6 +141,54 @@ for (const width of [1280, 375]) {
   await page.getByRole('dialog').getByRole('button', { name: 'Stay' }).click()
   await page.getByRole('dialog').waitFor({ state: 'detached' })
 
+  // Last month's close, start to finish. Maple: import the sample statement, settle every line, reconcile, answer, sign.
+  const press = (name, root = main) => root.getByRole('button', { name }).first().click()
+  const lastMonth = await page.evaluate(() => { const d = new Date(); return new Date(Date.UTC(d.getFullYear(), d.getMonth(), 0)).toISOString().slice(0, 10) })
+  await go('/books/banking')
+  await press('Use this statement')
+  await press(/^Import 9 lines/)
+  const applyCertain = async () => { await press('Look them over'); await press(/^(Match|Apply)/); await expect('the matches applied', page.getByText(/\d matched/)) }
+  await applyCertain()
+  await picture('bank-to-settle')
+  const settled = (n) => expect(`${n} lines left to settle`, main.getByText(new RegExp(`^${n} lines? for you to settle`)))
+  await settled(5)
+  await press('Review and post'); await press('Post'); await settled(4) // the loan, by its saved split
+  await press('Post it to an account')
+  await main.getByLabel('Account 1').selectOption({ label: '5200 Repairs and Maintenance' })
+  await press('Post'); await settled(3)
+  await press('Yes, post this deposit'); await settled(1) // one of two equal wires; the other is then certain
+  await applyCertain()
+  await press('Review and post'); await press('Post')
+  await expect('every bank line matched', main.getByText('Every bank line is matched'))
+  await main.getByRole('tab', { name: 'Reconcile' }).click()
+  await expect('the statement to agree', main.getByText('Everything agrees to the cent.'))
+  await picture('bank-reconciled')
+  await press('Finish reconciliation')
+  await expect('the finished reconciliation', page.getByText('Reconciliation finished'))
+  const sign = async (company) => { await press(/^Sign and lock/); await press(/^Sign/, page.getByRole('dialog')); await expect(`${company} closed`, page.getByText(/is closed$/)) }
+  await go('/books/close')
+  await press('Sample Maple Holdings LLC')
+  await main.getByLabel(/say why/).fill('A tenant paid ahead.')
+  await press('Save reason')
+  await picture('close-ready')
+  await sign('Maple')
+  // Copper: QuickBooks shows a bill entered twice. Void it in its own month, then sign.
+  await go('/books/bills')
+  await main.getByLabel(/company/i).or(main.locator('select')).first().selectOption({ label: 'Sample Copper Works LLC' })
+  await main.getByRole('row', { name: /Statement \d/ }).getByRole('button').first().click()
+  await press(/^Void/)
+  await page.getByRole('dialog').getByLabel(/Why/).fill('Entered twice')
+  await page.getByRole('dialog').locator('#void-date').fill(lastMonth)
+  await press('Void', page.getByRole('dialog'))
+  await expect('the void', page.getByText(/^Voided as of/))
+  await page.waitForTimeout(31_000) // the close page keeps what it loaded for 30 seconds
+  await go('/books/close')
+  await press('Sample Copper Works LLC')
+  await sign('Copper')
+  await press('All companies')
+  await expect('three companies closed', main.getByText(/3 of 3/).or(main.locator('p', { hasText: '3 of 3' })))
+  await picture('all-closed')
+
   // Saving a file goes through the host; signing out has nowhere to go.
   await go('/tenants')
   await main.getByRole('button', { name: 'Export CSV' }).click()
