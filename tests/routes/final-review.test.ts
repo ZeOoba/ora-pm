@@ -48,6 +48,17 @@ describe.each(['accrual', 'cash'] as const)('undeposited funds, %s company', (ba
     const day = (await sql<{ d: string }>(`SELECT (gl_today() + 40)::text d`))[0].d // both sides are old by then
     expect(await undeposited(day)).toMatchObject({ ok: true })
   })
+
+  it('a returned check is two bank lines, and the close waits for both', async () => {
+    await company(basis)
+    await sb.pg.exec(`INSERT INTO payments (id, lease_id, payment_date, amount, method, idempotency_key) VALUES ('${id('5', 1)}', '${id('1', 1)}', '2026-10-05', 1000, 'check', 'p1')`)
+    await run('2026-10-31')
+    await ok(`/payments/${id('5', 1)}/return`, { returned_on: '2026-10-12', reason: 'Not enough funds' })
+    await run((await sql<{ d: string }>(`SELECT gl_today()::text d`))[0].d)
+    const r = await undeposited('2026-11-30')
+    expect(r.ok).toBe(false)
+    expect((r.items as { cents: number }[]).map((x) => x.cents).sort((x, y) => x - y)).toEqual([-100000, 100000])
+  })
 })
 
 describe('account roles', () => {
