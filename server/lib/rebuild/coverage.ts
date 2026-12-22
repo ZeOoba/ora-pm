@@ -164,7 +164,7 @@ export function coverageMarkdown(setup: Setup, r: RebuildResult, months: Coverag
     for (const g of mine) {
       const sums = new Map<string, number>()
       for (const e of g.effects) if (e.amount_cents !== null) sums.set(e.account, (sums.get(e.account) ?? 0) + e.amount_cents)
-      const known = [...sums].map(([a, n]) => `${a} ${usd(n)}`)
+      const known = [...sums].map(([a, n]) => `${a} ${g.effects.some((e) => e.account === a && e.about) ? 'about ' : ''}${usd(n)}`)
       const open = [...new Set(g.effects.filter((e) => e.amount_cents === null).map((e) => e.account))]
       const loose = g.unplaced.length ? [`${usd(g.unplaced.reduce((s, u) => s + u.amount_cents, 0))} on accounts the paper will tell`] : []
       out.push(`- **${g.months.length > 1 ? `${g.months[0]} to ${g.months[g.months.length - 1]}` : g.month}** \`${g.id}\` ${g.paper}.${known.length ? ` Known: ${known.join(', ')}.` : ''}${loose.length ? ` ${loose.join(', ')}.` : ''}${open.length ? ` May change: ${open.join(', ')}.` : ''}`)

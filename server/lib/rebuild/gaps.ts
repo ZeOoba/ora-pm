@@ -17,6 +17,8 @@ export type Effect = {
   account: string; amount_cents: number | null; from: string; to: string | null
   /** The last day new income or expense from this paper can fall on; a yearly bill can be spread into the next year. */
   lasts: string
+  /** The closing it is read from does not add up, and the line not read may be for this account too. */
+  about?: true
 }
 export type Gap = {
   id: string; company: string
@@ -244,9 +246,10 @@ export function gaps(setup: Setup, r: RebuildResult, months: CoverageMonth[]): {
     const checked = new Map<string, (month: string) => { cents: number; fact: string; rounding: number; /** Printed once, and nothing else confirms it was read right. */ once: boolean } | null>()
     for (const b of r.balances.filter((x) => x.company === c.id).sort((x, y) => Number(y.kind === 'bank_statement') - Number(x.kind === 'bank_statement'))) {
       // The days whose lines were read: only papers that show this account. A schedule expects payments and shows none,
-      // and a monthly statement that prints no escrow balance does not say what the lender paid out.
+      // a monthly statement that prints no escrow balance does not say what the lender paid out, and an escrow history
+      // does not say what was paid on the loan.
       const escrow = b.kind === 'loan_statement' && c.loans.some((l) => l.escrow_account === b.account)
-      const ps = mine.filter((p) => p.subject === b.subject && p.kind === b.kind && p.status !== 'unreadable' && p.facts.length && (!escrow || p.facts.some((f) => f.type === 'escrow_payment' || (f.type === 'loan_balance' && f.escrow_cents !== undefined))))
+      const ps = mine.filter((p) => p.subject === b.subject && p.kind === b.kind && p.status !== 'unreadable' && p.facts.length && (b.kind !== 'loan_statement' || p.facts.some((f) => (escrow ? f.type === 'escrow_payment' || (f.type === 'loan_balance' && f.escrow_cents !== undefined) : f.type === 'loan_payment' || (f.type === 'loan_balance' && f.principal_cents !== undefined)))))
       const lines = b.lines
       const rounds = lines.filter((l) => l.rounding)
       /** What rounding in the papers can explain over these lines. */
@@ -347,7 +350,9 @@ export function gaps(setup: Setup, r: RebuildResult, months: CoverageMonth[]): {
         const turn = h && h.first.slice(0, 4) < h.last.slice(0, 4) ? `${Number(h.last.slice(0, 4)) + 1}-01-01` : null
         const during = (a: string | undefined, n: number | null) => (turn && a && n !== null && ['income', 'expense'].includes(type.get(a) ?? '')
           ? [...effect(a, null, h!.first, turn, h!.last), ...effect(a, n, addDays(turn, -1))] : effect(a, n, h ? h.last : date, null, f.type === 'bill' && f.service_to ? f.service_to : undefined))
-        together(`${s.document}|${u.reason}`, { month: u.month, status: /different|copy|already states/.test(u.reason) ? 'conflicting' : 'not_posted', paper: `${cited}: ${u.reason}; needs ${u.needs}`, document: s.document, effects: wouldPost(c, r, f).map(([a, n]) => [a, u.reason === ALREADY_STATED ? null : n] as const).flatMap(([a, n]) => during(a, n)).concat(h && monthOf(h.first) < monthOf(h.last) ? unknown(wouldPost(c, r, f).map(([a]) => a), h.first, h.last) : []), unplaced: [] }, u.amount_cents)
+        // A closing has several lines for one account, so the one not read may belong with one that was.
+        const about = f.type === 'closing_line' && / do not balance/.test(u.reason) ? { about: true as const } : {}
+        together(`${s.document}|${u.reason}`, { month: u.month, status: /different|copy|already states/.test(u.reason) ? 'conflicting' : 'not_posted', paper: `${cited}: ${u.reason}; needs ${u.needs}`, document: s.document, effects: wouldPost(c, r, f).map(([a, n]) => [a, u.reason === ALREADY_STATED ? null : n] as const).flatMap(([a, n]) => during(a, n)).map((e) => (e.amount_cents === null ? e : { ...e, ...about })).concat(h && monthOf(h.first) < monthOf(h.last) ? unknown(wouldPost(c, r, f).map(([a]) => a), h.first, h.last) : []), unplaced: [] }, u.amount_cents)
         continue
       }
       const text = f.description
@@ -385,14 +390,14 @@ export function gaps(setup: Setup, r: RebuildResult, months: CoverageMonth[]): {
       together(`${sayNobody(text) || u.fact}|${out}|${needs}`, { month: u.month, status: 'not_posted', paper: `${cited} ("${text}"): ${u.reason}; needs ${needs}`, document: s.document,
         effects: [...feeEarlier, ...effect(bank, f.amount_cents, date), ...unknown(accounts, since, null, rule && accounts.includes(rule.expense) ? lastDay(setup.through) : early && accounts.includes(c.roles.prepaid) ? addDays(date, 366) : date), ...(early && since < date ? unknown([c.roles.payable], since, date) : [])], unplaced: [{ amount_cents: -f.amount_cents, from: since < start ? start : since, to: null }] }, u.amount_cents)
     }
-    // An opening sheet or a CPA entry balances on paper. When the lines read do not, one was skipped or misread, and by how much is known.
+    // An opening sheet, a CPA entry or a closing balances on paper. When the lines read do not, one was skipped or misread, and by how much is known.
     for (const p of mine) {
       const sides = new Map<string, number>()
-      for (const f of p.facts) if (f.type === 'opening_line' || f.type === 'cpa_line') { const k = f.type === 'cpa_line' ? f.entry : ''; sides.set(k, (sides.get(k) ?? 0) + (f.side === 'debit' ? f.amount_cents : -f.amount_cents)) }
+      for (const f of p.facts) if (f.type === 'opening_line' || f.type === 'cpa_line' || (f.type === 'closing_line' && !f.shared_with)) { const k = f.type === 'opening_line' ? '' : `${f.type}|${f.entry}`; sides.set(k, (sides.get(k) ?? 0) + (f.side === 'debit' ? f.amount_cents : -f.amount_cents)) }
       for (const [k, net] of sides) if (net) {
-        const f = p.facts.find((x) => (x.type === 'opening_line' && k === '') || (x.type === 'cpa_line' && x.entry === k))! as Extract<Fact, { type: 'opening_line' | 'cpa_line' }>
+        const f = p.facts.find((x) => (x.type === 'opening_line' && k === '') || ((x.type === 'cpa_line' || (x.type === 'closing_line' && !x.shared_with)) && `${x.type}|${x.entry}` === k))! as Extract<Fact, { type: 'opening_line' | 'cpa_line' | 'closing_line' }>
         const g = groups.get(`${f.source.document}|${r.unposted.find((u) => u.fact === f.id)?.reason}`)?.gap
-        if (!g) continue
+        if (!g || !/ do not balance/.test(g.paper)) continue
         g.unplaced.push({ amount_cents: -net, from: f.date < start ? start : f.date, to: null })
         g.paper += `; the lines read are ${usd(net)} short on the ${net < 0 ? 'debit' : 'credit'} side, so a line was skipped or misread`
       }
@@ -539,13 +544,14 @@ export function gaps(setup: Setup, r: RebuildResult, months: CoverageMonth[]): {
     for (const month of monthRange(c.books_from, setup.through)) {
       const e = lastDay(month)
       const year = `${month.slice(0, 4)}-01-01`
-      const sums = new Map<string, { amount: number | null; about?: number; gaps: Set<string> }>()
+      const sums = new Map<string, { amount: number | null; about?: number; vague?: boolean; gaps: Set<string> }>()
       for (const g of list) for (const x of g.effects) {
         if (x.from > e || (x.to !== null && x.to <= e)) continue
         const pl = type.get(x.account) === 'income' || type.get(x.account) === 'expense'
         const accounts = pl && x.from < year ? (x.amount_cents === null && x.lasts >= year ? [re, x.account] : [re]) : [x.account]
         for (const a of accounts) {
           const s = sums.get(a) ?? { amount: 0, gaps: new Set<string>() }
+          if (x.about) s.vague = true
           s.amount = s.amount === null || x.amount_cents === null ? null : s.amount + x.amount_cents
           s.gaps.add(g.id)
           sums.set(a, s)
@@ -577,9 +583,9 @@ export function gaps(setup: Setup, r: RebuildResult, months: CoverageMonth[]): {
         else if (s && !t.rounding_cents) s.amount = t.unexplained_cents
       }
       // An amount is exact only when nothing else on the account is rounded, or on its way between the manager and the bank.
-      for (const [account, s] of sums) if (s.amount) {
+      for (const [account, s] of sums) if (s.amount !== null && (s.amount || s.vague)) {
         const holds = r.clearing.some((x) => x.company === c.id && x.from <= e && `${monthOf(x.to)}-01` > e && c.managers.some((m) => m.key === x.manager && m.account === account))
-        if (holds || roundedFrom.some((x) => x.date <= e && (x.account === account || (account === re && x.date < year && ['income', 'expense'].includes(type.get(x.account)!))))) { s.about = s.amount; s.amount = null }
+        if (s.vague || holds || roundedFrom.some((x) => x.date <= e && (x.account === account || (account === re && x.date < year && ['income', 'expense'].includes(type.get(x.account)!))))) { s.about = s.amount; s.amount = null }
       }
       const corrections = [...sums].filter(([, s]) => s.amount !== 0).map(([account, s]) => ({ account, amount_cents: s.amount, ...(s.about !== undefined ? { about_cents: s.about } : {}), gaps: [...s.gaps] }))
       const unplaced = list.flatMap((g) => g.unplaced.filter((x) => x.from <= e && (x.to === null || x.to > e)).map((x) => ({ amount_cents: x.amount_cents, gap: g.id, ...(x.waiting ? { waiting: x.waiting } : {}), ...(x.rounding_cents ? { rounding_cents: x.rounding_cents } : {}) })))

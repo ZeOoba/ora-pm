@@ -164,6 +164,21 @@ describe('what is said about a missing amount', () => {
     const x = books([bill, bank('01', 0, [['2023-01-09', 500_00, 'ZELLE MOSS TOOLS']])], leasing, [], '2023-01')
     expect(x.gapList.find((g) => /MOSS TOOLS/.test(g.paper))!.effects.map((e) => e.account)).toContain('Rent')
   })
+  it('a closing with a line missing gives no exact amount for an account the missing line may be in', () => {
+    const cl = (category: string, side: string, amount_cents: number): F => ({ type: 'closing_line', entry: 'buy', date: '2023-01-10', category, side, amount_cents, description: category })
+    const x = books([sheet('close', 'closing_statement', ['2023-01-10', '2023-01-10'], [cl('building', 'debit', 2_000_00), cl('cash', 'credit', 90_000_00)])], noManager, [], '2023-01')
+    expect(x.at('01').corrections.find((k) => k.account === 'Building')).toMatchObject({ amount_cents: null, about_cents: 2_000_00 })
+    expect(x.at('01').unplaced.map((u) => u.amount_cents)).toEqual([88_000_00])
+  })
+  it('an escrow history for the year does not stand in for a loan statement: the principal is not proved by it', () => {
+    const withLoan = { ...noManager, accounts: [...willow().accounts, { name: 'Escrow', type: 'asset' as const }], loans: [{ key: 'note', lender: 'Fernhill Bank', principal_account: 'Note', escrow_account: 'Escrow', from: '2023-01' }] }
+    const st = (m: string, balance: number) => sheet(`note-${m}`, 'loan_statement', month(m), [{ type: 'loan_payment', date: `2023-${m}-01`, total_cents: 150_00, principal_cents: 100_00, interest_cents: 50_00, escrow_cents: 0, fees_cents: 0 }, { type: 'loan_balance', date: month(m)[1], principal_cents: balance }], { subject: 'note' })
+    const open = sheet('open', 'opening_balance', ['2022-12-31', '2022-12-31'], [['Bank', 'debit', 600_00], ['Capital', 'debit', 400_00], ['Note', 'credit', 1_000_00]].map(([account, side, amount_cents]) => ({ type: 'opening_line', date: '2022-12-31', account, side, amount_cents }) as F))
+    const history = sheet('escrow', 'loan_statement', ['2023-01-01', '2023-02-28'], [{ type: 'loan_balance', date: '2023-02-28', escrow_cents: 0 }], { subject: 'note' })
+    const x = books([open, st('01', 900_00), history, bank('01', 600_00, [['2023-01-02', -150_00, 'FERNHILL BANK']]), bank('02', 450_00, [['2023-02-02', -150_00, 'FERNHILL BANK']])], withLoan, [], '2023-02')
+    expect(x.proof('01', 'Note')).toMatchObject({ grade: 'cent' })
+    expect(x.proof('02', 'Note')).toMatchObject({ grade: 'not_proved' })
+  })
   it('a year with no escrow history, between years that have one, is named, and its balance is not worked out', () => {
     const withLoan = { ...noManager, accounts: [...willow().accounts, { name: 'Escrow', type: 'asset' as const }], loans: [{ key: 'note', lender: 'Fernhill Bank', principal_account: 'Note', escrow_account: 'Escrow', from: '2023-01' }] }
     const pays = Array.from({ length: 13 }, (_, i) => { const m = i < 12 ? `2023-${String(i + 1).padStart(2, '0')}` : '2024-01'; return sheet(`note-${m}`, 'loan_statement', [`${m}-01`, `${m}-28`], [{ type: 'loan_payment', date: `${m}-01`, total_cents: 200_00, principal_cents: 100_00, interest_cents: 50_00, escrow_cents: 50_00, fees_cents: 0 }], { subject: 'note' }) })
