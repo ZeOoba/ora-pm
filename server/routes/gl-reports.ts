@@ -47,8 +47,8 @@ const LedgerQuery = z.object({ entity_id: uuid, account_id: uuid, from: date, to
 function query<S extends z.ZodTypeAny>(c: Ctx, schema: S): { data: z.output<S>; error?: undefined } | { data?: undefined; error: Response } {
   const p = schema.safeParse(c.req.query())
   if (p.success) return { data: p.data as z.output<S> }
-  const first = p.error.issues[0]
-  return { error: c.json({ error: `${first.path.join('.') || 'request'}: ${first.message}` }, 422) }
+  const { fieldErrors, formErrors } = p.error.flatten()
+  return { error: c.json({ error: Object.keys(fieldErrors).length ? fieldErrors : formErrors.join('. ') }, 422) }
 }
 
 // ── Loading ──────────────────────────────────────────────────────────────────────────────────────
