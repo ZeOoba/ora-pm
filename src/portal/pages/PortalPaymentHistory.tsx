@@ -1,6 +1,6 @@
 import { useQuery } from '@tanstack/react-query'
 import { portalApi } from '../lib/portal-api'
-import { formatCurrency } from '../../lib/format'
+import { formatCurrency, formatDate } from '../../lib/format'
 import type { Payment } from '../lib/portal-api'
 import { Card } from '../../components/ui/Card'
 import { QueryState } from '../../components/QueryState'
@@ -53,6 +53,7 @@ export function PortalPaymentHistory() {
                         <span className={`inline-block px-2 py-0.5 rounded-full text-xs ${STATUS_BADGE[status] ?? 'bg-status-neutral/10 text-status-neutral'}`}>
                           {status}
                         </span>
+                        {p.returned_on && <p className="mt-1 text-xs text-status-danger">Returned by the bank on {formatDate(p.returned_on)}. This amount is due again.</p>}
                       </td>
                       <td className="px-4 py-3 text-status-neutral text-xs">{p.notes ?? '—'}</td>
                     </tr>

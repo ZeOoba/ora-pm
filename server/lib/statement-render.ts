@@ -80,7 +80,7 @@ export function renderStatementEmail(s: Statement, h: StatementHeader): { subjec
 <tr><td ${TD}>Opening balance (${usDate(s.start)})</td><td ${TDR}>${formatCents(s.openingCents)}</td></tr>
 <tr><td ${TD}>Charges</td><td ${TDR}>${formatCents(s.chargesCents)}</td></tr>
 <tr><td ${TD}>Payments received</td><td ${TDR}>(${formatCents(s.paymentsCents)})</td></tr>
-${s.forwardCents !== 0 ? `<tr><td ${TD}>${esc(BALANCE_FORWARD_LABEL)}</td><td ${TDR}>${s.forwardCents < 0 ? `(${formatCents(-s.forwardCents)})` : formatCents(s.forwardCents)}</td></tr>\n` : ''}<tr><td ${TD}><strong>Closing balance (${usDate(s.end)})</strong></td><td ${TDR}><strong>${formatCents(s.closingCents)}</strong></td></tr>
+${s.returnsCents !== 0 ? `<tr><td ${TD}>Payments returned by the bank</td><td ${TDR}>${formatCents(s.returnsCents)}</td></tr>\n` : ''}${s.forwardCents !== 0 ? `<tr><td ${TD}>${esc(BALANCE_FORWARD_LABEL)}</td><td ${TDR}>${s.forwardCents < 0 ? `(${formatCents(-s.forwardCents)})` : formatCents(s.forwardCents)}</td></tr>\n` : ''}<tr><td ${TD}><strong>Closing balance (${usDate(s.end)})</strong></td><td ${TDR}><strong>${formatCents(s.closingCents)}</strong></td></tr>
 </table>
 <p style="margin:16px 0 4px"><strong>Activity</strong></p>
 <table style="border-collapse:collapse;font-size:14px">

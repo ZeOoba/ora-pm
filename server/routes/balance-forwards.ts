@@ -8,6 +8,7 @@ import { dbError } from '../lib/api-error'
 import { fetchAllPages, fetchChunked, POSTGREST_MAX_ROWS } from '../lib/postgrest-paging'
 import { toCents } from '../lib/ar-aging'
 import { ledgerToday } from '../lib/gl'
+import { paymentCountsOn } from '../lib/gl-ar-posting'
 import { MAX_AGING_CHARS, parseAgingSummary, planBalanceForwards, type BfLease, type BfPlan } from '../lib/balance-forward-import'
 
 type Env = { SUPABASE_URL: string; SUPABASE_SERVICE_ROLE_KEY: string }
@@ -72,9 +73,9 @@ async function loadLeases(db: Db, llc: string, asOf: string): Promise<Loaded> {
         if (after !== null) q = q.gt('id', after)
         return q.order('id').limit(POSTGREST_MAX_ROWS)
       }, (r) => r.id), { maxRows: Infinity }),
-    fetchChunked<{ id: string; lease_id: string; amount: unknown; method: string; stripe_status: string | null }>(ids, CHUNK, (chunk) =>
-      fetchAllPages<{ id: string; lease_id: string; amount: unknown; method: string; stripe_status: string | null }>((after) => {
-        let q = db.from('payments').select('id, lease_id, amount, method, stripe_status').in('lease_id', chunk).lte('payment_date', asOf)
+    fetchChunked<{ id: string; lease_id: string; amount: unknown; method: string; stripe_status: string | null; returned_on: string | null }>(ids, CHUNK, (chunk) =>
+      fetchAllPages<{ id: string; lease_id: string; amount: unknown; method: string; stripe_status: string | null; returned_on: string | null }>((after) => {
+        let q = db.from('payments').select('id, lease_id, amount, method, stripe_status, returned_on').in('lease_id', chunk).lte('payment_date', asOf)
         if (after !== null) q = q.gt('id', after)
         return q.order('id').limit(POSTGREST_MAX_ROWS)
       }, (r) => r.id), { maxRows: Infinity }),
@@ -93,7 +94,8 @@ async function loadLeases(db: Db, llc: string, asOf: string): Promise<Loaded> {
   for (const p of payments.data) {
     const cents = toCents(p.amount)
     if (cents === null || cents <= 0) return { ok: false, error: { message: `non-numeric or non-positive payments.amount on payment ${p.id}` }, publicMsg: 'Failed to load payments' }
-    const counted = p.method === 'check' || p.method === 'wire' || p.method === 'other' || (p.method === 'ach_stripe' && p.stripe_status === 'succeeded')
+    // As of the cut-off: a check the bank returned later was still paid that day (balance_forward_app_cents).
+    const counted = paymentCountsOn(p, asOf)
     if (counted) app.set(p.lease_id, (app.get(p.lease_id) ?? 0) - cents)
     // 0032 REFUTE-10 C3 (mirrors the insert trigger): any ACH not settled blocks the import.
     else if (p.method === 'ach_stripe' && !SETTLED_ACH.has(p.stripe_status ?? '')) pending.add(p.lease_id)

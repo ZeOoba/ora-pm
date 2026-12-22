@@ -300,7 +300,7 @@ function hintFor(l: BankLine, items: OpenItem[], cls: LineClass, gap: (l: BankLi
     return `${who(near[0])} is ${money(near[0].amount_cents)} in the books and ${money(l.amount_cents)} at the bank; the digits look swapped. Correct the entry, then match it.`
   }
   if (cls === 'return' && l.amount_cents < 0) {
-    return 'This looks like a returned payment. An online payment is marked returned by itself: post tenant activity, then match it here. For a paper check, add an "other" charge to the tenant for the same amount, post tenant activity, then post this line to the account that charge goes to.'
+    return 'This looks like a returned payment. An online payment is marked returned by itself: post tenant activity, then match it here. For a paper check, wire or other payment, choose "A tenant payment came back" below (or find it under Payments), post tenant activity, then match this line to it.'
   }
   return null
 }

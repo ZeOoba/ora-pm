@@ -163,6 +163,14 @@ describe('ar_ledger view — balance arithmetic under multiple charges + payment
     expect(Number(row.balance)).toBe(1000)
   })
 
+  it('a check, wire or other payment stops counting once the bank returned it, and only then (0052)', () => {
+    db.none(`INSERT INTO charges (id, lease_id, amount) VALUES ('c0000000-0000-0000-0000-000000000001', '${LEASE}', 1000)`)
+    const rows = ['check', 'wire', 'other'].flatMap((m, i) => [[i * 2 + 1, 100, m, 'NULL'], [i * 2 + 2, 10, m, "'returned'"]])
+    for (const [n, amount, method, status] of rows) db.none(`INSERT INTO payments (id, lease_id, amount, method, stripe_status) VALUES ('a0000000-0000-0000-0000-00000000000${n}', '${LEASE}', ${amount}, '${method}', ${status})`)
+    const [row] = db.many(`SELECT total_paid, balance FROM ar_ledger WHERE lease_id = '${LEASE}'`)
+    expect([Number(row.total_paid), Number(row.balance)]).toEqual([300, 700])
+  })
+
   it('returns the property name, not just property_id (cron.ts and reports.ts read ar.property_name)', () => {
     const [row] = db.many(`SELECT property_name FROM ar_ledger WHERE lease_id = '${LEASE}'`)
     expect(row.property_name).toBe('100 Example')

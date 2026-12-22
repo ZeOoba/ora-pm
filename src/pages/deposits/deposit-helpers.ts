@@ -17,6 +17,7 @@ export const kindOf = (k: DepositKind) => KINDS.find((x) => x.kind === k)!
 
 const WHAT: Record<string, string> = {
   opening: 'Carried in from the old books', received: 'Received', interest: 'Interest owed', refunded: 'Refunded', applied_rent: 'Used for unpaid charges',
+  owed_back: 'Owed back: refunded, then its payment was returned', owed_back_paid: 'Owed back, now settled',
   applied_damages: 'Used for damages', transferred_lease: 'Moved to another lease', transferred_owner: 'Transferred to a new owner', transferred_in: 'Moved in from another lease',
   billed_charge: 'Billed to the tenant', billed_charge_void: 'Billed deposit voided', billed_charge_void_pre: 'Earlier billed deposit voided', billed_before_start: 'Billed and paid before the ledger start',
   billed_cash_payment: 'Paid by the tenant', billed_cash_payment_return: 'Payment returned', billed_cash_charge: 'Tenant credit used', billed_cash_charge_void: 'Billed deposit voided',

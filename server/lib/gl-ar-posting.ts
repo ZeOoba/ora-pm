@@ -12,11 +12,41 @@
 //   charge_void_pre a pre-start charge counted at the tie-out, voided; dated max(void date, start)
 //   payment         received (ACH succeeded; check/wire/other), dated payment_date ≥ start; or a
 //                   pre-start payment the tie-out did NOT count (cleared later), dated the start date
-//   payment_return  a posted payment now failed/returned; dated by the status change (else through)
+//   payment_return  a posted payment now failed/returned; dated by the status change (else through), or for a
+//                   check, wire or other payment by the bank's date (returned_on, 0052). Such a payment did come
+//                   in, so when neither has posted yet both do, each on its own day
 //   payment_return_pre  a pre-start payment counted at the tie-out, now failed/returned
 // Any of these dated in a locked month posts on the first day of the next open month.
 // Anything the rules cannot place (a pre-start charge or payment created after the tie-out, a
 // counted payment now back in a pending state) is listed under `attention` and never posted.
+
+// ── Does a payment count? One place for every reader (the SQL twins are in migration 0052) ───────
+// A check, wire or other manual payment has no status until the bank returns it: then stripe_status is
+// 'returned' and returned_on is the bank's date. It counted until that day, so earlier months do not change.
+// An online (ACH) payment counts only while it reads 'succeeded', as always.
+export type PaymentState = { method: string; stripe_status: string | null; returned_on?: string | null }
+
+const MANUAL = new Set(['check', 'wire', 'other'])
+export const isManualPayment = (p: { method: string }) => MANUAL.has(p.method)
+
+/** A manual payment the bank sent back. Never true for ACH. */
+export const isReturnedManual = (p: PaymentState) => isManualPayment(p) && p.stripe_status === 'returned'
+
+/** Counts as paid today: ar_ledger's rule. */
+export const paymentCounts = (p: PaymentState) => (p.method === 'ach_stripe' ? p.stripe_status === 'succeeded' : isManualPayment(p) && p.stripe_status !== 'returned')
+
+/** Counted at the end of a day (gl_payment_counts_on): a returned manual payment counts until its return. */
+export const paymentCountsOn = (p: PaymentState, asOf: string) => paymentCounts(p) || (isReturnedManual(p) && !!p.returned_on && p.returned_on > asOf)
+
+/** The date of a returned manual payment, or an error: without it nothing can say which month changes. */
+export function returnDate(p: PaymentState & { id: string }): string | null {
+  if (!isReturnedManual(p)) return null
+  if (!p.returned_on) throw new Error(`malformed returned_on date on payment ${p.id}`)
+  return p.returned_on
+}
+
+/** PostgREST filter for "counts today" (ar_ledger's rule), for queries that only need to know one exists. */
+export const COUNTS_FILTER = 'and(method.in.(check,wire,other),or(stripe_status.is.null,stripe_status.neq.returned)),and(method.eq.ach_stripe,stripe_status.eq.succeeded)'
 
 export const CHARGE_TYPES = ['rent', 'cam_estimate', 'cam_true_up', 'late_fee', 'security_deposit', 'utility_water', 'utility_gas', 'utility_electric', 'utility_other', 'percentage_rent', 'other'] as const
 // 'balance_forward' (0032): income when cash pays a balance forward from QuickBooks on a cash-basis
@@ -47,7 +77,7 @@ export function uncountedForwardMessage(bf: LiveBalanceForward, startDate: strin
 export type ArKind = 'charge' | 'charge_void' | 'charge_void_pre' | 'payment' | 'payment_return' | 'payment_return_pre'
 
 export type ArCharge = { id: string; lease_id: string; charge_date: string; type: string; amount: number | string; description?: string | null; voided_at: string | null }
-export type ArPayment = { id: string; lease_id: string; payment_date: string; amount: number | string; method: string; stripe_status: string | null; status_changed_at: string | null }
+export type ArPayment = { id: string; lease_id: string; payment_date: string; amount: number | string; method: string; stripe_status: string | null; status_changed_at: string | null; returned_on?: string | null }
 export type ArPlanInput = {
   startDate: string
   through: string
@@ -85,8 +115,10 @@ export function exactCents(amount: number | string): number | null {
   return Number.isSafeInteger(cents) ? cents : null
 }
 
-const counts = (p: ArPayment) => (p.method === 'ach_stripe' ? p.stripe_status === 'succeeded' : true)
-const failed = (p: ArPayment) => p.method === 'ach_stripe' && (p.stripe_status === 'failed' || p.stripe_status === 'returned')
+export const counts = (p: ArPayment) => (p.method === 'ach_stripe' ? p.stripe_status === 'succeeded' : !isReturnedManual(p))
+export const failed = (p: ArPayment) => (p.method === 'ach_stripe' && (p.stripe_status === 'failed' || p.stripe_status === 'returned')) || isReturnedManual(p)
+/** The day a payment failed or came back (gl_payment_ended_on). */
+export const endedOn = (p: ArPayment) => p.returned_on ?? (p.status_changed_at ? centralDate(p.status_changed_at) : null)
 const max = (a: string, b: string) => (a > b ? a : b)
 const RANK: Record<ArKind, number> = { charge: 0, payment: 1, charge_void: 2, charge_void_pre: 2, payment_return: 3, payment_return_pre: 3 }
 
@@ -152,7 +184,7 @@ export function planArRun(input: ArPlanInput): ArPlan {
     const cents = exactCents(p.amount)
     const what = `payment ${p.id} (${p.payment_date})`
     const label = `${p.method === 'ach_stripe' ? 'ACH' : p.method} payment ${p.payment_date}`
-    const statusDate = p.status_changed_at ? centralDate(p.status_changed_at) : null
+    const statusDate = endedOn(p)
     const counted = p.payment_date < start ? snap.get(`payment:${p.id}`) : undefined
     if (p.payment_date < start && counted === undefined) {
       plan.attention.push({ source_id: p.id, kind: 'payment', message: `${label}: dated before the ledger start date but added after the AR tie-out. Record it in QuickBooks for that period, or post a manual journal entry.` })
@@ -175,7 +207,12 @@ export function planArRun(input: ArPlanInput): ArPlan {
       }
       continue
     }
-    if (isPosted && !posted.has(`payment_return:${p.id}`)) {
+    let postsNow = false
+    if (!isPosted && isReturnedManual(p) && p.payment_date >= start) {
+      add({ kind: 'payment', source_id: p.id, lease_id: p.lease_id, date: firstOpen(p.payment_date), cents, label, debit_role: 'undeposited_funds', credit_role: 'ar' }, what, p.amount)
+      postsNow = true // its return is dated the same day or later, so it never posts without the payment
+    }
+    if ((isPosted || postsNow) && !posted.has(`payment_return:${p.id}`)) {
       add({ kind: 'payment_return', source_id: p.id, lease_id: p.lease_id, date: firstOpen(max(statusDate ?? through, max(p.payment_date, start))), cents, label: `${label} ${p.stripe_status}`, debit_role: 'ar', credit_role: 'undeposited_funds' }, what, p.amount)
     } else if (counted === true && !posted.has(`payment_return_pre:${p.id}`)) {
       add({ kind: 'payment_return_pre', source_id: p.id, lease_id: p.lease_id, date: firstOpen(max(statusDate ?? start, start)), cents, label: `${label} ${p.stripe_status} (opening AR)`, debit_role: 'ar', credit_role: 'undeposited_funds' }, what, p.amount)

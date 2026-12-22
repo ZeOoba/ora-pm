@@ -38,7 +38,7 @@ export function TenantLedger({ leases }: { leases: LedgerLease[] }) {
 
   const s = stmt.data?.statement
   const lines = (s?.lines ?? [])
-    .filter((l) => filter === 'All' || (filter === 'Charges' ? l.kind === 'charge' : l.kind === 'payment'))
+    .filter((l) => filter === 'All' || (filter === 'Charges' ? l.kind === 'charge' : l.kind === 'payment' || l.kind === 'payment_return'))
     .slice()
     .reverse()
 
@@ -65,7 +65,7 @@ export function TenantLedger({ leases }: { leases: LedgerLease[] }) {
               <span className="font-mono text-xs text-muted-foreground">{formatDate(l.date).replace(/, \d{4}$/, '')}</span>
               <span className="truncate">{l.label}</span>
               <span className="text-right font-mono">{l.kind === 'charge' ? cents(l.amountCents) : ''}</span>
-              <span className="text-right font-mono text-status-active">{l.kind === 'payment' ? cents(Math.abs(l.amountCents)) : ''}</span>
+              <span className={cn('text-right font-mono', l.kind === 'payment_return' ? 'text-status-danger' : 'text-status-active')}>{l.kind === 'payment' ? cents(l.amountCents) : l.kind === 'payment_return' ? cents(-l.amountCents) : ''}</span>
               <span className="text-right font-mono font-semibold">{cents(l.balanceCents)}</span>
             </div>
           ))}

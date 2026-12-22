@@ -37,7 +37,7 @@ export function LeaseDeposit({ leaseId, onClose, onChanged }: { leaseId: string;
           <ol className="divide-y divide-border">
             {d.movements.map((m, i) => {
               const e = events.get(m.source_id)
-              const canVoid = e && !e.voided_on && e.kind !== 'opening' && !m.what.startsWith('void_')
+              const canVoid = e && !e.voided_on && e.kind !== 'opening' && !e.kind.startsWith('owed_back') && !m.what.startsWith('void_')
               return (
                 <li key={`${m.source_id}-${m.what}-${i}`} className="flex items-start justify-between gap-3 py-2 text-sm">
                   <div className="min-w-0">

@@ -3,10 +3,12 @@
 // Balances follow ar_ledger exactly (supabase/migrations/0016_charges_void.sql), so a statement
 // whose `end` is on or after the lease's latest activity closes on ar_ledger.balance:
 //   * charges: the caller passes only non-voided rows (voided_at IS NULL); a void is not a credit.
-//   * payments: check/wire/other always count; ach_stripe counts only when stripe_status is
+//   * payments: check/wire/other count until the bank returns them (0052); ach_stripe counts only when stripe_status is
 //     'succeeded'. 'pending'/'processing' ACH is listed as a memo that does NOT reduce the balance
 //     (Gabriel ruling 2026-11-09). Anything else (failed, returned, canceled, unknown) is excluded.
 //     Status is today's status — the schema keeps no status history.
+//   * a returned check, wire or other payment stays on its own date and comes back as a "returned by
+//     the bank" line on the return date, so a statement for an earlier period reads as it did then.
 //   * no credits: charges.amount is CHECK (>= 0) and there is no credit table.
 //   * balance forward (0030): the lease's one live opening-balance adjustment from QuickBooks
 //     (signed; ar_ledger.balance_forward) counts on its as_of date. Before `start` it is part of
@@ -16,10 +18,11 @@
 //
 // Period membership is by posting date: charges.charge_date, payments.payment_date.
 //   opening = Σ charges before start − Σ counted payments before start
-//   closing = opening + Σ period charges − Σ period counted payments   (the balance as of `end`)
+//   closing = opening + Σ period charges − Σ period payments + Σ period returns   (the balance as of `end`)
 // Aging is as of `end`, oldest-first (OI-234) via allocateOldestFirst over the charges posted on
 // or before `end`, so the closing balance sits on the newest charges and the buckets sum to it.
 import { allocateOldestFirst, balanceForwardAgingCharge, daysPastDue, type AgingBucketsCents } from './ar-aging'
+import { isReturnedManual, paymentCounts, returnDate } from './gl-ar-posting'
 
 export interface StatementCharge {
   id: string
@@ -36,17 +39,17 @@ export interface StatementPayment {
   method: string
   stripe_status: string | null
   check_number: string | null
+  /** The bank's date for a returned check, wire or other payment (0052). */
+  returned_on?: string | null
   amountCents: number
 }
 
-export type PaymentClass = 'counted' | 'pending' | 'excluded'
+export type PaymentClass = 'counted' | 'pending' | 'returned' | 'excluded'
 
 export function classifyPayment(p: { method: string; stripe_status: string | null }): PaymentClass {
-  if (p.method === 'check' || p.method === 'wire' || p.method === 'other') return 'counted'
-  if (p.method === 'ach_stripe') {
-    if (p.stripe_status === 'succeeded') return 'counted'
-    if (p.stripe_status === 'pending' || p.stripe_status === 'processing') return 'pending'
-  }
+  if (paymentCounts(p)) return 'counted'
+  if (isReturnedManual(p)) return 'returned'
+  if (p.method === 'ach_stripe' && (p.stripe_status === 'pending' || p.stripe_status === 'processing')) return 'pending'
   return 'excluded'
 }
 
@@ -60,10 +63,10 @@ export const BALANCE_FORWARD_LABEL = 'Balance forward from prior system'
 
 export interface StatementLine {
   date: string
-  kind: 'charge' | 'payment' | 'balance_forward'
+  kind: 'charge' | 'payment' | 'payment_return' | 'balance_forward'
   id: string
   label: string
-  amountCents: number // charges and payments: positive; balance_forward: signed
+  amountCents: number // charges, payments and returns: positive; balance_forward: signed
   balanceCents: number
 }
 
@@ -72,7 +75,7 @@ export function lineEffectCents(l: Pick<StatementLine, 'kind' | 'amountCents'>):
   return l.kind === 'payment' ? -l.amountCents : l.amountCents
 }
 
-const KIND_ORDER: Record<StatementLine['kind'], number> = { charge: 0, payment: 1, balance_forward: 2 }
+const KIND_ORDER: Record<StatementLine['kind'], number> = { charge: 0, payment: 1, payment_return: 2, balance_forward: 3 }
 
 export interface PendingLine {
   date: string
@@ -86,6 +89,7 @@ export interface Statement {
   openingCents: number
   chargesCents: number
   paymentsCents: number
+  returnsCents: number // payments the bank returned inside the period (0 otherwise)
   forwardCents: number // the balance forward when it falls inside the period (0 otherwise)
   closingCents: number
   lines: StatementLine[]
@@ -121,6 +125,10 @@ export function paymentLabel(p: Pick<StatementPayment, 'method' | 'check_number'
   return 'Payment'
 }
 
+export function returnLabel(p: Pick<StatementPayment, 'method' | 'check_number'>): string {
+  return `${paymentLabel(p).replace(/^Payment/, 'Returned by the bank')}`
+}
+
 function assertDate(label: string, d: string): void {
   // daysPastDue returns NaN when either side is malformed (strict YYYY-MM-DD, no rollover).
   if (Number.isNaN(daysPastDue(d, d))) throw new Error(`malformed ${label} date: ${d}`)
@@ -146,6 +154,8 @@ export function buildStatement(input: {
   for (const p of payments) {
     if (!Number.isInteger(p.amountCents) || p.amountCents <= 0) throw new Error(`payment ${p.id}: amount is not positive integer cents: ${p.amountCents}`)
     assertDate(`payment ${p.id} payment_date`, p.payment_date)
+    const back = returnDate(p)
+    if (back !== null) assertDate(`payment ${p.id} returned_on`, back)
   }
   if (bf) {
     if (!Number.isInteger(bf.amountCents) || bf.amountCents === 0) throw new Error(`balance forward ${bf.id}: amount is not non-zero integer cents: ${bf.amountCents}`)
@@ -155,6 +165,7 @@ export function buildStatement(input: {
   let openingCents = 0
   let chargesCents = 0
   let paymentsCents = 0
+  let returnsCents = 0
   const period: Omit<StatementLine, 'balanceCents'>[] = []
   const pending: PendingLine[] = []
 
@@ -171,7 +182,15 @@ export function buildStatement(input: {
       if (p.payment_date <= end) pending.push({ date: p.payment_date, id: p.id, amountCents: p.amountCents })
       continue
     }
-    if (cls !== 'counted') continue
+    if (cls === 'excluded') continue
+    const back = returnDate(p)
+    if (back !== null) {
+      if (back < start) openingCents += p.amountCents
+      else if (back <= end) {
+        returnsCents += p.amountCents
+        period.push({ date: back, kind: 'payment_return', id: p.id, label: returnLabel(p), amountCents: p.amountCents })
+      }
+    }
     if (p.payment_date < start) openingCents -= p.amountCents
     else if (p.payment_date <= end) {
       paymentsCents += p.amountCents
@@ -188,7 +207,7 @@ export function buildStatement(input: {
     }
   }
 
-  // Date ascending; on the same day charges, then payments, then the balance forward; then id.
+  // Date ascending; on the same day charges, then payments, then returns, then the balance forward; then id.
   period.sort((a, b) =>
     a.date !== b.date ? (a.date < b.date ? -1 : 1)
       : a.kind !== b.kind ? KIND_ORDER[a.kind] - KIND_ORDER[b.kind]
@@ -199,7 +218,7 @@ export function buildStatement(input: {
     running += lineEffectCents(l)
     return { ...l, balanceCents: running }
   })
-  const closingCents = openingCents + chargesCents - paymentsCents + forwardCents
+  const closingCents = openingCents + chargesCents - paymentsCents + returnsCents + forwardCents
   if (running !== closingCents) throw new Error(`statement does not foot: running ${running} != closing ${closingCents}`)
 
   pending.sort((a, b) => (a.date !== b.date ? (a.date < b.date ? -1 : 1) : a.id < b.id ? -1 : 1))
@@ -208,7 +227,7 @@ export function buildStatement(input: {
   const aging = allocateOldestFirst(closingCents, agingCharges, end)
 
   return {
-    start, end, openingCents, chargesCents, paymentsCents, forwardCents, closingCents, lines,
+    start, end, openingCents, chargesCents, paymentsCents, returnsCents, forwardCents, closingCents, lines,
     pending, pendingCents: pending.reduce((a, p) => a + p.amountCents, 0), aging,
   }
 }

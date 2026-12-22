@@ -506,7 +506,7 @@ describe('POST /api/cron/delinquency-check', () => {
     // Minimal evaluator for the PostgREST logical-filter grammar the probe's `.or()` uses, so the
     // stub evaluates the handler's ACTUAL filter string against each fixture row rather than
     // re-implementing the predicate the test is supposed to be checking:
-    //   expr := and(expr,...) | or(expr,...) | col.eq.value | col.in.(v1,v2,...)
+    //   expr := and(expr,...) | or(expr,...) | col.eq.value | col.neq.value | col.is.null | col.in.(v1,v2,...)
     // Anything outside that grammar throws — a handler that emits a filter the stub can't
     // evaluate fails loudly instead of silently passing.
     function splitTopLevel(s: string): string[] {
@@ -531,6 +531,10 @@ describe('POST /api/cron/delinquency-check', () => {
       if (inList) return row[inList[1]] != null && inList[2].split(',').includes(String(row[inList[1]]))
       const eq = expr.match(/^([a-z_]+)\.eq\.(.*)$/)
       if (eq) return row[eq[1]] != null && String(row[eq[1]]) === eq[2]
+      const neq = expr.match(/^([a-z_]+)\.neq\.(.*)$/) // SQL: NULL <> x is not true
+      if (neq) return row[neq[1]] != null && String(row[neq[1]]) !== neq[2]
+      const isNull = expr.match(/^([a-z_]+)\.is\.null$/)
+      if (isNull) return row[isNull[1]] == null
       throw new Error(`payments stub: unsupported filter expression "${expr}"`)
     }
 
@@ -702,6 +706,12 @@ describe('POST /api/cron/delinquency-check', () => {
       const insertSpy = vi.fn().mockResolvedValue({ error: null })
       installDb([{ payment_date: daysAgo(10), method: 'check' }], insertSpy)
       await expectLive(insertSpy)
+    })
+
+    it.each(['check', 'wire', 'other'])('does NOT treat a %s the bank returned as a live feed (0052)', async (method) => {
+      const insertSpy = vi.fn().mockResolvedValue({ error: null })
+      installDb([{ payment_date: daysAgo(10), method, stripe_status: 'returned' }], insertSpy)
+      await expectAbsent(insertSpy, 1)
     })
 
     // Fix 2 (IMPORTANT): a future-dated typo must not lift the guard — the window is bounded above

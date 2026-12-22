@@ -39,7 +39,7 @@ type Db = ReturnType<typeof getDb>
 type ReadErr = { message: string; code?: string }
 type Read<T> = { data: T[]; error: ReadErr | null }
 
-const PAYMENT_COLS = 'id, lease_id, payment_date, method, stripe_status, amount, check_number, notes'
+const PAYMENT_COLS = 'id, lease_id, payment_date, method, stripe_status, returned_on, amount, check_number, notes'
 const EXPENSE_COLS = 'id, property_id, expense_date, category, amount, vendor, description, bill_line_id, properties(name)'
 const BILL_CASH_COLS = 'id, property_id, property_name, paid_on, category, amount, vendor, description'
 const CHARGE_COLS = 'id, lease_id, charge_date, type, amount'
@@ -75,6 +75,15 @@ async function readLeaseRows<T extends { id: string }>(
   }, (r) => r.id)
   if (leaseIds === null) return page(null)
   return fetchChunked(leaseIds, BULK_QUERY_CHUNK_SIZE, page, { maxRows: Infinity })
+}
+
+/** Payments received in a window, and earlier ones the bank returned in it (0052). Each once. */
+async function readPayments<T extends { id: string; payment_date: string }>(db: Db, leaseIds: string[] | null, from: string, to: string): Promise<Read<T>> {
+  const received = await readLeaseRows<T>(db, 'payments', PAYMENT_COLS, 'payment_date', leaseIds, from, to)
+  if (received.error) return received
+  const returned = await readLeaseRows<T>(db, 'payments', PAYMENT_COLS, 'returned_on', leaseIds, from, to)
+  if (returned.error) return returned
+  return { data: [...received.data, ...returned.data.filter((p) => p.payment_date < from || p.payment_date > to)], error: null }
 }
 
 async function readExpenses(db: Db, propertyIds: string[] | null, from: string, to: string): Promise<Read<ActivityExpense>> {
@@ -141,7 +150,7 @@ reportsRouter.get('/cash-activity', async (c) => {
     if (l.error) return dbError(c, l.error, 'Failed to load cash activity')
     leaseIds = l.data
   }
-  const payments = await readLeaseRows<ActivityPayment>(db, 'payments', PAYMENT_COLS, 'payment_date', leaseIds, range.from, range.to)
+  const payments = await readPayments<ActivityPayment>(db, leaseIds, range.from, range.to)
   if (payments.error) return dbError(c, payments.error, 'Failed to load cash activity')
   const expenses = await readExpenses(db, f.propertyIds, range.from, range.to)
   if (expenses.error) return dbError(c, expenses.error, 'Failed to load cash activity')
@@ -176,7 +185,7 @@ reportsRouter.get('/financials', async (c) => {
   }
   const charges = await readLeaseRows<StmtCharge>(db, 'charges', CHARGE_COLS, 'charge_date', leaseIds, readFrom, range.to)
   if (charges.error) return dbError(c, charges.error, 'Failed to load financial report')
-  const payments = await readLeaseRows<StmtPayment>(db, 'payments', PAYMENT_COLS, 'payment_date', leaseIds, readFrom, range.to)
+  const payments = await readPayments<StmtPayment>(db, leaseIds, readFrom, range.to)
   if (payments.error) return dbError(c, payments.error, 'Failed to load financial report')
   const expenses = await readExpenses(db, f.propertyIds, readFrom, range.to)
   if (expenses.error) return dbError(c, expenses.error, 'Failed to load financial report')

@@ -309,7 +309,7 @@ async function loadArState(db: Db, entityId: string) {
   const leaseIds = el.data.leaseIds
   const charges = await selectIn<CashCharge>(db, 'charges', 'id, lease_id, charge_date, due_date, type, amount, description, voided_at', 'lease_id', leaseIds)
   if (charges.error) return { error: charges.error }
-  const payments = await selectIn<ArPayment>(db, 'payments', 'id, lease_id, payment_date, amount, method, stripe_status, status_changed_at', 'lease_id', leaseIds)
+  const payments = await selectIn<ArPayment>(db, 'payments', 'id, lease_id, payment_date, amount, method, stripe_status, status_changed_at, returned_on', 'lease_id', leaseIds)
   if (payments.error) return { error: payments.error }
   const postings = await fetchAllPages<{ id: string; kind: ArKind; source_id: string }>((after) => {
     let q = db.from('gl_ar_postings').select('id, kind, source_id').eq('entity_id', entityId)
