@@ -86,7 +86,7 @@ export function scoreTrialBalances(rebuilt: Map<string, Balances>, hidden: Map<s
 }
 
 /** One month of gaps.json: what the rebuild says is missing from its own balances. Cents are what to add, debit positive. */
-export type StatedGaps = { company: string; month: string; corrections: { account: string; amount_cents: number | null; gaps: string[] }[]; unplaced: { amount_cents: number; gap: string }[]; grade?: string; /** What the rebuild says rounding in whole-dollar papers can do to an account. */ rounding?: { account: string; cents: number }[] }
+export type StatedGaps = { company: string; month: string; corrections: { account: string; amount_cents: number | null; gaps: string[] }[]; unplaced: { amount_cents: number; gap: string; rounding_cents?: number }[]; grade?: string; /** What the rebuild says rounding in whole-dollar papers can do to an account. */ rounding?: { account: string; cents: number }[] }
 export type ExplainedScore = {
   months: number; tied: number
   /** Not to the cent, but every difference is within the rounding the rebuild states for that account, and never more than MOST_ROUNDING. */
@@ -114,9 +114,10 @@ export type ExplainedScore = {
 export const MOST_ROUNDING = 5_000
 
 /** Can the listed amounts, each used once, add up to this difference? */
-function takes(pool: number[], want: number): number[] | null {
-  if (pool.includes(want)) return pool.filter((_, i) => i !== pool.indexOf(want))
-  for (let i = 0; i < pool.length && pool.length <= 60; i++) for (let j = i + 1; j < pool.length; j++) if (pool[i] + pool[j] === want) return pool.filter((_, k) => k !== i && k !== j)
+function takes(pool: number[], want: number, slack = 0): number[] | null {
+  const at = pool.findIndex((n) => Math.abs(n - want) <= slack)
+  if (at >= 0) return pool.filter((_, i) => i !== at)
+  for (let i = 0; i < pool.length && pool.length <= 60; i++) for (let j = i + 1; j < pool.length; j++) if (Math.abs(pool[i] + pool[j] - want) <= slack) return pool.filter((_, k) => k !== i && k !== j)
   return null
 }
 
@@ -155,7 +156,7 @@ export function scoreExplained(rebuilt: Map<string, Balances>, hidden: Map<strin
     for (const [n, cents] of off) {
       if (named.has(n)) { const c = named.get(n)!; if (c !== null && c !== cents) open.push(n); continue }
       exact = false
-      const left: number[] | null = takes(pool, cents)
+      const left: number[] | null = takes(pool, cents, Math.min(MOST_ROUNDING, (slack.get(n) ?? 0) + Math.max(0, ...(g?.unplaced ?? []).map((u) => u.rounding_cents ?? 0))))
       if (left) pool = left
       else open.push(n)
     }

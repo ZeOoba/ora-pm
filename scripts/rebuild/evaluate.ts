@@ -51,6 +51,17 @@ export function damage(papers: Paper[], seed: number): Paper[] {
   })
 }
 
+/** In one company of three, a run of bank statements nobody has: 6 to 17 months in a row. */
+export function loseBankRun(papers: Paper[], seed: number): Paper[] {
+  return [...new Set(papers.map((p) => p.company))].reduce((left, c, i) => {
+    if ((seed + i) % 3) return left
+    const months = left.filter((p) => p.company === c && p.kind === 'bank_statement').map((p) => p.id).sort()
+    const from = (seed * 5 + i * 7) % Math.max(1, months.length - 6)
+    const lost = new Set(months.slice(from, from + 6 + ((seed + i * 3) % 12)))
+    return left.filter((p) => !lost.has(p.id))
+  }, papers)
+}
+
 export type Evaluation = { worlds: number; months: number; tied: number; damagedMonths: number; damagedTied: number; silentlyWrong: string[]; explained: ExplainedScore; fullDoubted: number; findings: FindingScore; cleanFalseAlarms: number
   /** Every paper present, by the three grades: what is true, and what the engine says. */
   whole: ExplainedScore; claimed: { cent: number; dollar: number; not_proved: number } }
@@ -74,7 +85,7 @@ export function evaluate(seeds: number[], heldOut: boolean, reports = false): Ev
     out.whole.open.push(...f.open.map((o) => ({ ...o, company: `${seed}/${o.company}` })))
     for (const m of whole.stated) out.claimed[m.grade]++
     out.months += full.months; out.tied += full.tied
-    const broken = rebuiltBalances(setup, damage(papers, seed))
+    const broken = rebuiltBalances(setup, reports ? loseBankRun(damage(papers, seed), seed) : damage(papers, seed))
     const part = scoreTrialBalances(broken.balances, hidden)
     out.damagedMonths += part.months; out.damagedTied += part.tied
     const x = scoreExplained(lower(broken.balances), lower(hidden), broken.stated)

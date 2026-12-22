@@ -31,7 +31,7 @@ export type CoverageMonth = {
   accounts: Proof[]
   /** What is known about the difference each open gap leaves in this month's balances. Never posted. */
   corrections: MonthGaps['corrections']
-  unplaced: { amount_cents: number; gap: string }[]
+  unplaced: MonthGaps['unplaced']
   needs: PaperNeed[]
   unposted_count: number
   unposted_cents: number

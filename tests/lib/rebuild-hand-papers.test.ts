@@ -370,6 +370,11 @@ describe('money a manager sends out', () => {
     expect(x.proof('01', 'Held by Pinecrest')).toMatchObject({ grade: 'cent' })
     const off = books([plain('01'), plain('02'), plain('03'), year(290_00)])
     expect(off.months.map((m) => m.needs[0].status)).toEqual(['partial', 'partial', 'partial'])
+    // Balances on two year reports that the months between them do not lead to.
+    const opened = sheet('early', 'manager_statement', month('01'), [{ type: 'manager_receipt', category: 'rent', amount_cents: 100_00, period: { from: '2023-01-01', to: '2023-01-31' } }, { type: 'manager_balance', when: 'closing', date: '2023-01-31', amount_cents: 100_00 }], { subject: 'pine', use: 'control' })
+    const later = books([plain('01'), plain('02'), plain('03'), opened, year(290_00)])
+    expect(later.months.map((m) => m.grade)).toEqual(['cent', 'not_proved', 'not_proved'])
+    expect(later.gapList.map((g) => g.paper).join()).toMatch(/\$10\.00 was skipped or misread/)
   })
 })
 
