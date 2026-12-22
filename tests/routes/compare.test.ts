@@ -92,6 +92,16 @@ describe('compare with QuickBooks', () => {
     expect((await importTb('2025-02-01', bare)).status).toBe(201)
   })
 
+  it('finds the month that uses a file behind any number of replaced imports of it', async () => {
+    await setup()
+    const bare = csv({ Checking: 500, Rent: -500 }).split('\n').slice(4).join('\n')
+    const hash = [...new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(bare)))].map((b) => b.toString(16).padStart(2, '0')).join('')
+    const past = (month: string, sha: string) => `SELECT qb_import_trial_balance('${E}', '${month}', 'a.csv', '${sha}', 't', '[{"account_id":"${acct(1)}","debit_cents":500},{"account_id":"${acct(6)}","credit_cents":500}]')`
+    await sb.pg.exec([...Array.from({ length: 24 }, () => past('2025-01-01', hash)), past('2025-01-01', 'f'.repeat(64)), past('2025-03-01', hash)].join(';\n'))
+    const r = await importTb('2025-02-01', bare)
+    expect([r.status, r.body.data.errors[0]]).toEqual([422, expect.stringContaining('already imported for 2025-03')])
+  })
+
   it('needs a preview hash, a document, a reason and an account of this company', async () => {
     await setup()
     const text = csv({ Checking: 500, Rent: -500 })

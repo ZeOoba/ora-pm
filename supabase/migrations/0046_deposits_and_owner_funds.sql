@@ -1835,6 +1835,7 @@ $$;
 -- the same items tenant by tenant, through the same functions and with every check at once, and keeps back only the
 -- tenants that are refused, each with the reason. Leases do not share any balance the run reads. The close still
 -- fails while anything waits (gl_close_check_tenant_activity), and with nobody else to post it is refused as before.
+-- Every item must be on the lease it is listed under: split over two, a cash company's order would no longer hold.
 -- p_items: as for gl_post_ar_batch, plus lease_id. Returns {posted, waiting: [{lease_id, items, message}]}.
 CREATE OR REPLACE FUNCTION gl_post_ar_by_tenant(p_entity_id UUID, p_through DATE, p_items JSONB, p_posted_by TEXT) RETURNS JSONB
 LANGUAGE plpgsql
@@ -1847,11 +1848,19 @@ DECLARE
   v_posted INTEGER := 0;
   v_waiting JSONB := '[]'::jsonb;
   v_first TEXT;
+  v_label TEXT;
+  v_msg TEXT;
 BEGIN
   SELECT accounting_basis INTO v_basis FROM gl_entities WHERE id = p_entity_id FOR UPDATE;
   IF NOT FOUND THEN RAISE EXCEPTION 'gl: company not found' USING ERRCODE = 'no_data_found'; END IF;
   IF jsonb_typeof(p_items) IS DISTINCT FROM 'array' THEN
     RAISE EXCEPTION 'gl: items must be a JSON array' USING ERRCODE = 'check_violation';
+  END IF;
+  IF EXISTS (SELECT 1 FROM jsonb_to_recordset(p_items) AS i(kind TEXT, source_id UUID, lease_id UUID)
+               LEFT JOIN charges c ON c.id = i.source_id AND i.kind LIKE 'charge%'
+               LEFT JOIN payments p ON p.id = i.source_id AND i.kind LIKE 'payment%'
+              WHERE coalesce(c.lease_id, p.lease_id) IS DISTINCT FROM i.lease_id) THEN
+    RAISE EXCEPTION 'gl: an item is not on that lease; preview again' USING ERRCODE = 'check_violation';
   END IF;
   FOR x IN SELECT i.value OPERATOR(pg_catalog.->>) 'lease_id'::text AS lease, jsonb_agg(i.value ORDER BY i.ordinality) AS items
              FROM jsonb_array_elements(p_items) WITH ORDINALITY i GROUP BY 1 ORDER BY min(i.ordinality) LOOP
@@ -1863,7 +1872,11 @@ BEGIN
     EXCEPTION WHEN check_violation OR restrict_violation THEN
       IF SQLERRM NOT LIKE 'gl: %' THEN RAISE; END IF;
       v_first := coalesce(v_first, SQLERRM);
-      v_waiting := v_waiting || jsonb_build_object('lease_id', x.lease, 'items', jsonb_array_length(x.items), 'message', pg_catalog.substr(SQLERRM, 5));
+      v_label := deposit_lease_label(x.lease::uuid);
+      v_msg := pg_catalog.substr(SQLERRM, 5);
+      -- Not every rule names the tenant (an inactive account, for one), and the page lists these by message.
+      IF v_label IS NOT NULL AND pg_catalog.strpos(v_msg, v_label) = 0 THEN v_msg := v_label || ': ' || v_msg; END IF;
+      v_waiting := v_waiting || jsonb_build_object('lease_id', x.lease, 'items', jsonb_array_length(x.items), 'message', v_msg);
     END;
   END LOOP;
   IF v_posted = 0 AND v_first IS NOT NULL THEN

@@ -148,7 +148,11 @@ compareRouter.post('/:entityId/trial-balance', async (c) => {
   // The same file for two months means one of them is the wrong date, which a file without its title rows cannot show.
   // Only a month still compared with that file counts: one put in the wrong month and since replaced is not in the way.
   const hash = await sha256Hex(b.csv)
-  const same = await db.from('qb_trial_balances').select('month').eq('entity_id', id).eq('file_sha256', hash).neq('month', b.month).order('month').limit(24)
+  const same = await fetchAllPages<{ id: string; month: string }>((after) => {
+    let q = db.from('qb_trial_balances').select('id, month').eq('entity_id', id).eq('file_sha256', hash).neq('month', b.month)
+    if (after !== null) q = q.gt('id', after)
+    return q.order('id').limit(POSTGREST_MAX_ROWS)
+  }, (r) => r.id)
   if (same.error) return dbError(c, same.error, 'Failed to check earlier imports')
   const inUse = await Promise.all([...new Set(same.data.map((r) => String(r.month)))].map((month) => latestImport(db, id, month, 'month, file_sha256')))
   const failed = inUse.find((r) => r.error)
