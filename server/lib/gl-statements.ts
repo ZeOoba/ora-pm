@@ -16,7 +16,7 @@ export type AccountType = 'asset' | 'liability' | 'equity' | 'income' | 'expense
 export type Basis = 'accrual' | 'cash'
 export interface StEntity { id: string; name: string; accounting_basis: Basis; ledger_start_date: string | null }
 export interface StAccount { id: string; entity_id: string; number: string | null; qb_name: string; account_type: AccountType; qb_account_type: string | null }
-/** Debits and credits of one account over [start, end]; a bucket never crosses a month. */
+/** Debits and credits of one account over [start, end]; netByAccount throws if one crosses a period it adds up. */
 export interface Bucket { account_id: string; start: string; end: string; debit_cents: number; credit_cents: number }
 export interface Book {
   entity: StEntity
@@ -250,7 +250,7 @@ export function placeBalanceSheet(a: StAccount, roles: Book['roles']): Placed {
 function isUndeposited(a: StAccount, roles: Book['roles']): boolean {
   return a.account_type === 'asset' && (roles.undeposited_funds === a.id || /^undeposited funds$/i.test(leaf(a.qb_name)))
 }
-/** Cash on the cash-flow statement: bank accounts plus undeposited funds, as QuickBooks counts it. */
+/** Cash on the cash-flow statement: bank accounts plus undeposited funds. Believed to match QuickBooks; not yet confirmed against a real QuickBooks cash flow report. */
 export function isCash(a: StAccount, roles: Book['roles']): boolean {
   return a.account_type === 'asset' && (isUndeposited(a, roles) || placeBalanceSheet(a, roles).section === 'bank')
 }
@@ -259,36 +259,51 @@ const RX = {
   depreciation: /\bdepreciation\b/i,
   amortization: /\bamortization\b/i,
   interest: /\binterest\b|\b(loan|financing|mortgage) (fees?|costs?|expenses?)\b|\bdebt service\b/i,
+  /** Costs that belong in net operating income, or words that show an account mixes them with interest. */
+  operatingCost: /\b(insurance|repairs?|maintenance|utilit(y|ies)|management|landscap\w*|janitorial|penalt(y|ies)|tax(es)?)\b/i,
+  operatingIncome: /\b(rents?|cam|reimburse\w*|recover(y|ies)|fees?|parking|storage)\b/i,
   incomeTax: /\bincome tax(es)?\b/i,
   capital: /\bcapital (improvement|expenditure|expense|project|item|reserve)s?\b|\bcap ?ex\b|\b(tenant|building) improvements?\b|\bleasing commissions?\b/i,
   // Never bare "distribution" inside a longer name: a building can be a distribution center.
+  sale: /\b(gain|loss)(es)?\b.*\b(sales?|sold|dispos\w*)\b|\b(sales?|dispos\w*)\b.*\b(gain|loss)(es)?\b/i,
   owner: /\b(owner|member|partner|shareholder)s?['’]?s? (distribution|draw)s?\b|(^|:)\s*(distributions?|draws?)\s*(:|$)/i,
-  maybeNotOperating: /\b(replacements?|improvements?|commissions?|asset management|roof|repav\w*|legal settlement)\b/i,
+  maybeNotOperating: /\b(replacements?|improvements?|commissions?|asset management|roof|repav\w*|legal settlement|mortgages?|loans?|principal|notes? payable|financing|lender|franchise tax)\b/i,
   maybeNotRent: /\b(gain|proceeds|settlement|forgiveness|sale of)\b/i,
 }
+/** The name mentions interest together with an operating word: in the account's own name, or else in a parent's. */
+const mixedInterest = (name: string, rx: RegExp, operating: RegExp) => operating.test(rx.test(leaf(name)) ? leaf(name) : name)
 /** Income statement section. Anything not clearly below the line stays in operating, and doubtful names are marked for review. */
 export function placeIncome(a: StAccount, roles: Book['roles']): Placed {
   const n = a.qb_name
   const by = (section: string, reason: string, review = false): Placed => ({ section, reason, review })
   if (a.account_type === 'income') {
     if (roles.interest_income === a.id) return by('interest_income', 'Chosen as the interest income account')
-    if (/\binterest\b/i.test(n) && !/\b(late|tenant)\b/i.test(n)) return by('interest_income', 'Name mentions interest')
+    const interest = /\binterest\b/i
+    let mixed = false
+    if (interest.test(n) && !/\b(late|tenant)\b/i.test(n)) {
+      mixed = mixedInterest(n, interest, RX.operatingIncome)
+      if (!mixed) return by('interest_income', 'Name mentions interest')
+    }
     if (a.qb_account_type === 'EXINC') return by('other_income', 'QuickBooks type Other Income')
-    return by('operating_income', a.qb_account_type ? 'QuickBooks type Income' : 'Income account', RX.maybeNotRent.test(n))
+    return by('operating_income', a.qb_account_type ? 'QuickBooks type Income' : 'Income account', mixed || RX.maybeNotRent.test(n))
   }
   if (RX.depreciation.test(n)) return by('depreciation', 'Name says depreciation')
   if (RX.amortization.test(n)) return by('amortization', 'Name says amortization')
-  if (RX.interest.test(n)) return by('interest_expense', 'Name mentions interest or loan costs')
+  const mixed = RX.interest.test(n) && mixedInterest(n, RX.interest, RX.operatingCost)
+  // Debt service usually includes principal, which is not an expense at all.
+  if (RX.interest.test(n) && !mixed) return by('interest_expense', 'Name mentions interest or loan costs', /\bdebt service\b/i.test(n))
   if (RX.incomeTax.test(n)) return by('income_tax', 'Name says income tax')
   if (RX.owner.test(n)) return by('owner_distributions', 'Name says owner distributions, booked as an expense', true)
   if (RX.capital.test(n)) return by('capital_items', 'Name says a capital item', true)
-  if (a.qb_account_type === 'EXEXP') return by('other_expense', 'QuickBooks type Other Expense')
-  if (a.qb_account_type === 'COGS') return by('cost_of_sales', 'QuickBooks type Cost of Goods Sold')
-  return by('operating_expense', a.qb_account_type ? 'QuickBooks type Expense' : 'Expense account', RX.maybeNotOperating.test(n))
+  if (a.qb_account_type === 'EXEXP') return by('other_expense', 'QuickBooks type Other Expense', mixed)
+  if (a.qb_account_type === 'COGS') return by('cost_of_sales', 'QuickBooks type Cost of Goods Sold', mixed)
+  return by('operating_expense', a.qb_account_type ? 'QuickBooks type Expense' : 'Expense account', mixed || RX.maybeNotOperating.test(n))
 }
 
 const CONTRA = /\baccum(ulated|\.)? ?(depreciation|deprec|dep|amortization|amort)\b/i
 const LOAN = /\b(loans?|mortgages?|notes? payable|line of credit|loc)\b/i
+const LENT = /\b(loans?|notes?) receivable\b|\bloans? to\b/i
+const ESCROW = /\b(escrows?|impounds?|reserves?|restricted)\b/i
 const DEPOSIT = /\b(security|tenant) deposits?\b/i
 /** Cash-flow section of a balance sheet account that is not cash. */
 export function placeCashFlow(a: StAccount, roles: Book['roles'], affiliate: 'from' | 'to' | null): Placed {
@@ -299,6 +314,9 @@ export function placeCashFlow(a: StAccount, roles: Book['roles'], affiliate: 'fr
   if (CONTRA.test(a.qb_name)) return by('contra', 'Accumulated depreciation or amortization')
   const s = placeBalanceSheet(a, roles).section
   if (a.account_type === 'asset') {
+    if (s !== 'receivable' && LENT.test(a.qb_name)) return by('investing', 'Name says it is a loan to someone', true)
+    // GAAP counts restricted cash as cash (ASU 2016-18); QuickBooks goes by the account type.
+    if (ESCROW.test(a.qb_name)) return by(s === 'fixed_asset' || s === 'other_asset' ? 'investing' : 'working_capital', 'Escrow or reserve that is not a bank account; GAAP counts restricted cash as cash', true)
     if (s === 'fixed_asset' || s === 'other_asset') return by('investing', 'Fixed or other long-term asset')
     return by('working_capital', s === 'untyped_asset' ? 'No QuickBooks account type; treated as operating' : 'Current asset', s === 'untyped_asset')
   }
@@ -492,9 +510,20 @@ class Treatments {
   list() { return [...this.m.values()].sort((a, b) => Number(b.review) - Number(a.review) || a.shown_as.localeCompare(b.shown_as) || a.account.localeCompare(b.account)) }
 }
 
+/** Doubtful placements that change a subtotal, in the notes where they are seen; the full list is folded away. */
+function reviewWarning(kind: Statement['kind'], list: Treatment[]): string[] {
+  const doubtful = list.filter((t) => t.review)
+  if (!doubtful.length || kind === 'balance_sheet' || kind === 'trial_balance') return []
+  const names = doubtful.slice(0, 8).map((t) => `${t.account} (${t.shown_as})`).join(', ')
+  const more = doubtful.length > 8 ? ` and ${doubtful.length - 8} more, listed under "How accounts were treated"` : ''
+  return [`${kind === 'cash_flow' ? 'Check the section of these accounts' : 'Check these accounts, because where they are shown changes net operating income'}: ${names}${more}.`]
+}
+const ELIMINATION_NOTE = 'Eliminations assume every affiliate balance is with a company in this report. A balance with a company left out is removed too, so include every affiliated company.'
+
 interface Draft { kind: Statement['kind']; title: string; period: string; books: Book[]; specs: ColumnSpec[]; rows: () => Row[]; checks: Checks; warnings: string[]; treatments: Treatments }
 function finish(d: Draft): Statement {
   const basis = basisOf(d.books)
+  const treatments = d.treatments.list()
   const usable = d.specs.some((c) => c.status !== 'unavailable')
   const failed = d.checks.problems()
   const notes = [...new Set(d.specs.map((c) => c.note).filter((n): n is string => !!n))]
@@ -508,9 +537,9 @@ function finish(d: Draft): Statement {
     warnings: [...new Set([
       ...(usable ? notes : []),
       ...(usable && d.books.length > 1 && total?.status === 'unavailable' ? ['The combined column is blank because a company has no figures for this period. Leave that company out to see a total.'] : []),
-      ...d.warnings, ...bookWarnings(d.books),
+      ...d.warnings, ...reviewWarning(d.kind, treatments), ...bookWarnings(d.books),
     ])],
-    treatments: d.treatments.list(),
+    treatments,
   }
 }
 
@@ -571,6 +600,7 @@ export function balanceSheet(books: Book[], o: { asOf: string; compareAsOf?: str
         treatments.add(book, a, BS_LABEL[pl.section], pl)
         const s = side(a)
         if (many && s) {
+          warnings.push(ELIMINATION_NOTE)
           grid.add(pl.section, pathOf(a), rawKey(p, 'x'), -shown, { account: a })
           if (s === 'from') from = safe(from + shown)
           else to = safe(to + shown)
@@ -704,7 +734,7 @@ const CF_LABEL: Record<string, string> = { working_capital: 'Operating', investi
 const CF_LAYOUT: LayoutItem[] = [
   { t: 'heading', label: 'Operating activities' },
   { t: 'section', key: 'cf_income', label: '', bare: true },
-  { t: 'section', key: 'noncash', label: 'Add back expenses that used no cash', total: 'Total added back' },
+  { t: 'section', key: 'noncash', label: 'Adjustments to net income', total: 'Total adjustments' },
   { t: 'section', key: 'working_capital', label: 'Changes in operating accounts', total: 'Total changes in operating accounts' },
   { t: 'total', key: 'operating', label: 'Cash from operating activities', of: plus(CF_OPERATING) },
   { t: 'heading', label: 'Investing activities' },
@@ -750,6 +780,11 @@ export function cashFlow(books: Book[], o: { from: string; to: string; view?: Vi
           grid.add('noncash', pathOf(a), raw, d, { account: a })
           treatments.add(book, a, 'Added back to net income', pl)
           addedBack = safe(addedBack + d)
+        } else if (d !== 0 && RX.sale.test(a.qb_name)) {
+          // The gain or loss is part of the sale proceeds, which are investing (ASC 230-10-45-28).
+          grid.add('noncash', pathOf(a), raw, d, { account: a })
+          grid.add('investing', ['Gain or loss on sales, part of the proceeds'], raw, -d, { order: 1 })
+          treatments.add(book, a, 'Moved from operating to investing', { section: 'investing', reason: 'Name says a gain or loss on a sale', review: true })
         }
         continue
       }
@@ -759,7 +794,7 @@ export function cashFlow(books: Book[], o: { from: string; to: string; view?: Vi
         const end = ending.net.get(a.id) ?? 0
         bsCash = safe(bsCash + end)
         grid.add('cash_end', pathOf(a), raw, end, { account: a })
-        if (end !== 0 || d !== 0) treatments.add(book, a, CF_LABEL.cash, isUndeposited(a, book.roles) ? { section: 'cash', reason: 'Undeposited funds count as cash, as in QuickBooks', review: false } : placeBalanceSheet(a, book.roles))
+        if (end !== 0 || d !== 0) treatments.add(book, a, CF_LABEL.cash, isUndeposited(a, book.roles) ? { section: 'cash', reason: 'Payments received but not yet deposited count as cash', review: false } : placeBalanceSheet(a, book.roles))
         continue
       }
       if (d === 0) continue
@@ -769,6 +804,7 @@ export function cashFlow(books: Book[], o: { from: string; to: string; view?: Vi
       if (pl.section === 'contra') { contra = safe(contra - d); continue }
       grid.add(pl.section, pathOf(a), raw, -d, { account: a })
       if (many && s) {
+        warnings.push(ELIMINATION_NOTE)
         grid.add(pl.section, pathOf(a), rawKey(0, 'x'), d, { account: a })
         unmatched = safe(unmatched - d)
       }
