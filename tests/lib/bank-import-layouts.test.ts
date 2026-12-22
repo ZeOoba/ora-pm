@@ -145,3 +145,36 @@ describe('account numbers', () => {
     expect(JSON.stringify(f)).not.toMatch(/12345/)
   })
 })
+
+describe('random layouts', () => {
+  it('a file is read exactly right, or the page asks or refuses', () => {
+    let seed = 7
+    const r = () => { seed = (seed * 1103515245 + 12345) & 0x7fffffff; return seed / 0x7fffffff }
+    const pick = <T,>(a: T[]) => a[Math.floor(r() * a.length)]
+    const cell = (s: string) => (/[",]/.test(s) || r() < 0.3 ? `"${s.replace(/"/g, '""')}"` : s)
+    let silent = 0
+    for (let k = 0; k < 3000; k++) {
+      const n = 2 + Math.floor(r() * 9)
+      const month = 1 + Math.floor(r() * 12)
+      let bal = Math.floor(r() * 5e6)
+      const comma = r() < 0.5
+      const show = (c: number) => { const s = (Math.abs(c) / 100).toFixed(2); return comma ? s.replace(/\B(?=(\d{3})+(?!\d))/g, ',') : s }
+      const truth = Array.from({ length: n }, () => ({ d: 1 + Math.floor(r() * 28), c: (r() < 0.5 ? 1 : -1) * (1 + Math.floor(r() * 900000)) })).sort((a, b) => a.d - b.d)
+        .map((t) => { bal += t.c; return { ...t, bal, text: t.c > 0 ? pick(['DEPOSIT', 'HARBOR TILE, LLC', 'WIRE "A"']) : pick(['CHECK 1043', 'CITY WATER', 'FEE']) } })
+      const [kind, withBal, flip, status, newest] = [pick(['signed', 'two', 'type']), r() < 0.5, r() < 0.2, r() < 0.2, r() < 0.5]
+      const head = ['Posting Date', 'Description', ...(kind === 'two' ? ['Withdrawals', 'Deposits'] : kind === 'type' ? ['Amount', 'Type'] : ['Amount']), ...(withBal ? ['Balance'] : []), ...(status ? ['Status'] : [])]
+      const day = (d: number) => (month % 2 ? `${String(month).padStart(2, '0')}/${String(d).padStart(2, '0')}/2026` : `2026-${String(month).padStart(2, '0')}-${String(d).padStart(2, '0')}`)
+      const neg = pick([(s: string) => `-${s}`, (s: string) => `(${s})`, (s: string) => `-$${s}`, (s: string) => `${s}-`])
+      const signed = (c: number) => (c < 0 ? neg(show(c)) : show(c))
+      const rows = truth.map((t) => [day(t.d), t.text, ...(kind === 'two' ? (t.c < 0 ? [flip ? neg(show(t.c)) : show(t.c), ''] : ['', show(t.c)]) : kind === 'type' ? [show(t.c), t.c < 0 ? 'DEBIT' : 'CREDIT'] : [signed(flip ? -t.c : t.c)]), ...(withBal ? [signed(t.bal)] : []), ...(status ? ['Posted'] : [])])
+      if (newest) rows.reverse()
+      const text = [...Array.from({ length: Math.floor(r() * 4) }, (_, i) => `Title ${i}`), ...[head, ...rows].map((x) => x.map(cell).join(','))].join(pick(['\n', '\r\n']))
+      const f = readCsvStatement(text, { last4: '4321' })
+      if (f.errors.length || f.questions.length) continue
+      silent++
+      const want = truth.map((t) => `2026-${String(month).padStart(2, '0')}-${String(t.d).padStart(2, '0')} ${t.c}`).sort()
+      expect(f.lines.map((l) => `${l.posted_date} ${l.amount_cents}`).sort(), text).toEqual(want)
+    }
+    expect(silent).toBeGreaterThan(1500)
+  })
+})
