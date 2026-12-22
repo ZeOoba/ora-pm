@@ -264,6 +264,12 @@ AS $$
      AND NOT EXISTS (SELECT 1 FROM gl_journal_entries r WHERE r.reverses_entry_id = o.id)
 $$;
 
+-- Deposits the tenant tie-out of a cash LLC already matched to leases (never on the opening list).
+CREATE OR REPLACE FUNCTION deposit_billed_before_start(p_entity_id UUID) RETURNS TABLE (lease_id UUID, cents BIGINT)
+LANGUAGE sql STABLE
+SET search_path = public, pg_temp
+AS $$ SELECT m.lease_id, sum(m.cents)::bigint FROM deposit_movements(p_entity_id, NULL) m WHERE m.what = 'billed_before_start' GROUP BY m.lease_id $$;
+
 -- ── Lines and verification ─────────────────────────────────────────────────────────────────────
 CREATE OR REPLACE FUNCTION deposit_event_lines(p_event_id UUID) RETURNS TABLE (line_no INTEGER, account_id UUID, debit_cents BIGINT, credit_cents BIGINT)
 LANGUAGE plpgsql STABLE
