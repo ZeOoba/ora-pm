@@ -10,14 +10,16 @@
 --   W2. Every change is written to work_order_events by trigger, with who made it. Events are insert-only
 --       and work orders are never deleted. An update must raise version by one and name its actor.
 --   W3. Work whose estimate or recorded cost is above the approval limit cannot be scheduled, started,
---       finished or closed until an administrator has approved at least that amount.
+--       finished or closed until an administrator has approved at least that amount; nor cancelled when the
+--       recorded cost is. A closed or cancelled order takes no cost that would put it above.
 --   W4. A schedule occurrence creates one work order, ever: UNIQUE (schedule_id, schedule_due_on).
 --   W5. Costs are integer cents, fixed once recorded, corrected by voiding. work_orders.cost_cents is
 --       always recomputed from them.
 --   W6. A work order has at most one live tenant charge. The link names an 'other' charge of the same
---       lease, cents and key, and that charge can then only be voided, never edited, revived or deleted.
+--       lease, cents and key, and that charge can then only be voided, never edited (due date and wording
+--       included), revived or deleted.
 --   W7. A tenant's actions reach only a request of that tenant that is shared with it, and can only add a
---       note or cancel it before work is assigned.
+--       note while it is open, or cancel a request the tenant opened before work is assigned or paid for.
 --
 -- ORDERING: requires 0016, 0023 (gl_today) and 0042 (vendors). Re-runnable. SECURITY INVOKER functions
 -- with search_path = public, pg_temp. Messages for the user start with 'gl: '.
@@ -298,6 +300,7 @@ BEGIN
   -- W7
   IF NEW.last_actor_kind = 'tenant' AND (
        NEW.status <> 'cancelled' OR OLD.status NOT IN ('new', 'triaged') OR NOT OLD.tenant_visible
+       OR OLD.opened_by_kind <> 'tenant' OR OLD.cost_cents > 0
        OR ROW(NEW.urgency, NEW.category, NEW.tenant_visible, NEW.vendor_id, NEW.assignee, NEW.scheduled_start, NEW.scheduled_end,
               NEW.estimate_cents, NEW.approved_cents, NEW.payer, NEW.payer_reason)
           IS DISTINCT FROM
@@ -318,7 +321,10 @@ BEGIN
   NEW.respond_by := OLD.respond_by;
   NEW.complete_by := OLD.complete_by;
   IF NEW.urgency <> OLD.urgency AND NEW.schedule_id IS NULL THEN
-    NEW.respond_by := NEW.created_at + make_interval(hours => v_respond);
+    -- An answer already given is judged by the target it was given under.
+    IF OLD.responded_at IS NULL THEN
+      NEW.respond_by := NEW.created_at + make_interval(hours => v_respond);
+    END IF;
     NEW.complete_by := NEW.created_at + make_interval(hours => v_complete);
   END IF;
   NEW.responded_at := OLD.responded_at;
@@ -353,8 +359,9 @@ BEGIN
     NEW.completed_at := CASE WHEN NEW.status = 'done' THEN now() WHEN NEW.status = 'closed' THEN OLD.completed_at ELSE NULL END;
     NEW.closed_at := CASE WHEN NEW.status IN ('closed', 'cancelled') THEN now() ELSE NULL END;
     v_limit := COALESCE(v_set.approval_limit_cents, 0);
-    v_need := GREATEST(COALESCE(NEW.estimate_cents, 0), NEW.cost_cents);
-    IF NEW.status IN ('scheduled', 'in_progress', 'done', 'closed') AND v_need > v_limit AND COALESCE(NEW.approved_cents, 0) < v_need THEN
+    -- Cancelled work costs what was already spent, not what was estimated.
+    v_need := GREATEST(CASE WHEN NEW.status = 'cancelled' THEN 0 ELSE COALESCE(NEW.estimate_cents, 0) END, NEW.cost_cents);
+    IF NEW.status IN ('scheduled', 'in_progress', 'done', 'closed', 'cancelled') AND v_need > v_limit AND COALESCE(NEW.approved_cents, 0) < v_need THEN
       RAISE EXCEPTION 'gl: approve % first; it is above your limit of %', wo_dollars(v_need), wo_dollars(v_limit) USING ERRCODE = 'check_violation';
     END IF;
   END IF;
@@ -440,8 +447,17 @@ CREATE OR REPLACE FUNCTION wo_guard_cost() RETURNS trigger
 LANGUAGE plpgsql
 SET search_path = public, pg_temp
 AS $$
+DECLARE
+  v_wo work_orders%ROWTYPE;
+  v_limit BIGINT;
 BEGIN
   IF TG_OP = 'INSERT' THEN
+    -- W3: finished orders leave the open list, so a cost that needs approval must reopen one first.
+    SELECT * INTO v_wo FROM work_orders WHERE id = NEW.work_order_id FOR UPDATE;
+    SELECT COALESCE(approval_limit_cents, 0) INTO v_limit FROM work_order_settings WHERE id;
+    IF v_wo.status IN ('closed', 'cancelled') AND v_wo.cost_cents + NEW.amount_cents > GREATEST(v_limit, COALESCE(v_wo.approved_cents, 0)) THEN
+      RAISE EXCEPTION 'gl: this brings the cost to %, which needs approval; reopen the work order first', wo_dollars(v_wo.cost_cents + NEW.amount_cents) USING ERRCODE = 'check_violation';
+    END IF;
     IF NEW.cost_date > gl_today() THEN
       RAISE EXCEPTION 'gl: the cost date % is in the future', NEW.cost_date USING ERRCODE = 'check_violation';
     END IF;
@@ -541,8 +557,7 @@ BEGIN
   IF TG_OP = 'DELETE' THEN
     RAISE EXCEPTION 'gl: this charge came from a work order; void it there instead' USING ERRCODE = 'restrict_violation';
   END IF;
-  IF NEW.id <> OLD.id OR NEW.amount IS DISTINCT FROM OLD.amount OR NEW.lease_id IS DISTINCT FROM OLD.lease_id OR NEW.type IS DISTINCT FROM OLD.type
-     OR NEW.charge_date IS DISTINCT FROM OLD.charge_date OR NEW.idempotency_key IS DISTINCT FROM OLD.idempotency_key
+  IF to_jsonb(NEW) - ARRAY['voided_at', 'void_reason'] IS DISTINCT FROM to_jsonb(OLD) - ARRAY['voided_at', 'void_reason']
      OR (OLD.voided_at IS NOT NULL AND NEW.voided_at IS DISTINCT FROM OLD.voided_at) THEN
     RAISE EXCEPTION 'gl: this charge came from a work order; void it there and charge again' USING ERRCODE = 'restrict_violation';
   END IF;
@@ -571,7 +586,8 @@ BEGIN
     RAISE EXCEPTION 'gl: a schedule''s place, first date and interval cannot change; pause it and add a new one' USING ERRCODE = 'restrict_violation';
   END IF;
   -- What came due while it was paused is skipped, not created in a burst.
-  NEW.active_from := CASE WHEN NEW.is_active AND NOT OLD.is_active THEN GREATEST(OLD.active_from, gl_today()) ELSE OLD.active_from END;
+  -- The same when a schedule that had ended is given a later last date.
+  NEW.active_from := CASE WHEN (NEW.is_active AND NOT OLD.is_active) OR (OLD.ends_on < gl_today() AND NEW.ends_on IS DISTINCT FROM OLD.ends_on) THEN GREATEST(OLD.active_from, gl_today()) ELSE OLD.active_from END;
   RETURN NEW;
 END;
 $$;
@@ -639,7 +655,8 @@ BEGIN
     SELECT * INTO s FROM work_order_schedules WHERE id = o.schedule_id;
     INSERT INTO work_orders (request_id, property_id, unit_id, opened_by_kind, opened_by, title, description, category, urgency, estimate_cents,
                              schedule_id, schedule_due_on, requested_urgency, complete_by, last_actor_kind, last_actor)
-      VALUES (gen_random_uuid(), s.property_id, s.unit_id, 'system', 'Maintenance schedule (run by ' || p_actor || ')', s.title, s.description, s.category,
+      -- A unit moved to another property takes its maintenance along.
+      VALUES (gen_random_uuid(), COALESCE((SELECT u.property_id FROM units u WHERE u.id = s.unit_id), s.property_id), s.unit_id, 'system', 'Maintenance schedule (run by ' || p_actor || ')', s.title, s.description, s.category,
               s.urgency, s.estimate_cents, s.id, o.due_on, s.urgency, now(), 'system', 'Maintenance schedule')
       RETURNING id INTO v_id;
     IF s.vendor_id IS NOT NULL AND EXISTS (SELECT 1 FROM vendors WHERE id = s.vendor_id AND is_active) THEN
@@ -710,7 +727,8 @@ BEGIN
   IF v_id IS NULL THEN
     SELECT * INTO v_old FROM work_orders WHERE request_id = p_request_id;
     IF v_old.opened_by_kind <> v_kind OR v_old.lease_id IS DISTINCT FROM p_lease_id OR v_old.property_id <> v_property
-       OR v_old.unit_id IS DISTINCT FROM p_unit_id OR v_old.title <> p_title OR v_old.description <> p_description THEN
+       OR v_old.unit_id IS DISTINCT FROM p_unit_id OR v_old.title <> p_title OR v_old.description <> p_description
+       OR v_old.requested_urgency <> p_urgency OR v_old.access_notes IS DISTINCT FROM p_access_notes THEN
       RAISE EXCEPTION 'gl: this form was already sent; reload the page and start again' USING ERRCODE = 'unique_violation';
     END IF;
     RETURN v_old.id;
@@ -788,12 +806,19 @@ CREATE OR REPLACE FUNCTION wo_tenant_action(p_id UUID, p_tenant_id UUID, p_actio
 LANGUAGE plpgsql
 SET search_path = public, pg_temp
 AS $$
+DECLARE
+  v_status TEXT;
 BEGIN
-  PERFORM 1 FROM work_orders WHERE id = p_id AND tenant_id = p_tenant_id AND tenant_visible FOR UPDATE;
+  SELECT status INTO v_status FROM work_orders WHERE id = p_id AND tenant_id = p_tenant_id AND tenant_visible FOR UPDATE;
   IF NOT FOUND THEN
     RAISE EXCEPTION 'gl: request not found' USING ERRCODE = 'no_data_found';
   END IF;
-  IF p_action = 'cancel' THEN
+  IF p_action = 'cancel' AND v_status = 'cancelled' THEN
+    RETURN;
+  ELSIF p_action = 'note' AND v_status IN ('closed', 'cancelled') THEN
+    -- Nobody watches a closed request: say so instead of filing the note.
+    RAISE EXCEPTION 'gl: this request is closed; please send a new request' USING ERRCODE = 'check_violation';
+  ELSIF p_action = 'cancel' THEN
     UPDATE work_orders SET status = 'cancelled', version = version + 1, last_actor_kind = 'tenant', last_actor = p_actor WHERE id = p_id;
   ELSIF p_action IS DISTINCT FROM 'note' THEN
     RAISE EXCEPTION 'gl: unknown action' USING ERRCODE = 'check_violation';
@@ -824,7 +849,8 @@ BEGIN
     ON CONFLICT (request_id) DO NOTHING RETURNING id INTO v_id;
   IF v_id IS NULL THEN
     SELECT * INTO v_old FROM work_order_costs WHERE request_id = p_request_id;
-    IF v_old.work_order_id <> p_id OR v_old.amount_cents <> p_amount_cents OR v_old.cost_date <> p_cost_date OR v_old.voided_at IS NOT NULL THEN
+    IF v_old.work_order_id <> p_id OR v_old.amount_cents <> p_amount_cents OR v_old.cost_date <> p_cost_date OR v_old.description <> p_description
+       OR v_old.invoice_number IS DISTINCT FROM p_invoice_number OR v_old.vendor_id IS DISTINCT FROM p_vendor_id OR v_old.voided_at IS NOT NULL THEN
       RAISE EXCEPTION 'gl: this form was already sent; reload the page and start again' USING ERRCODE = 'unique_violation';
     END IF;
     RETURN v_old.id;

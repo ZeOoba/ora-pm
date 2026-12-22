@@ -171,8 +171,10 @@ workOrdersRouter.post('/schedules', async (c) => {
   const { data, error } = await db.from('work_order_schedules').insert({ ...s, estimate_cents: estimate ?? null, created_by: by, updated_by: by }).select('id').single()
   if (error) {
     if (error.code === '23505') {
-      const prior = await db.from('work_order_schedules').select('id, title').eq('request_id', s.request_id).maybeSingle()
-      if (prior.data && prior.data.title === s.title) return c.json({ data: { id: prior.data.id } })
+      const prior = await db.from('work_order_schedules').select('id, title, description, property_id, unit_id, every_n, every_unit, first_due_on').eq('request_id', s.request_id).maybeSingle()
+      const p0 = prior.data
+      if (p0 && p0.title === s.title && p0.description === s.description && p0.property_id === s.property_id && p0.unit_id === (s.unit_id ?? null)
+        && p0.every_n === s.every_n && p0.every_unit === s.every_unit && p0.first_due_on === s.first_due_on) return c.json({ data: { id: p0.id } })
       return c.json({ error: 'This form was already sent; reload the page and start again' }, 409)
     }
     return writeError(c, error, 'Failed to add the schedule')
