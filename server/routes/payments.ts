@@ -78,7 +78,7 @@ paymentsRouter.post('/', async (c) => {
 type Ctx = Context<{ Bindings: Env }>
 type DbErr = { message: string; code?: string }
 type Preview = {
-  payment_id: string; lease: string; payment_date: string; amount_cents: number; method: string; status: string | null; returned_on: string | null
+  payment_id: string; lease: string; payment_date: string; amount_cents: number; method: string; check_number: string | null; status: string | null; returned_on: string | null
   entity_id: string | null; company: string | null; accounting_basis: 'accrual' | 'cash' | null; earliest: string; earliest_why: string | null; today: string; problem: string | null
   locked_through: string | null; deposit_paid_out_cents: number; deposit_short_cents: number; deposit_used_cents: number; owed_back_recorded: boolean; owed_back_account_id: string | null
 }

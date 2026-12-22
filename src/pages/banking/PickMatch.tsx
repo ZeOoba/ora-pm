@@ -30,8 +30,10 @@ export function PickMatch({ bankAccountId, line, otherLines, items, accounts, st
   const list = useMemo(() => {
     const text = q.trim().toLowerCase()
     const far = (i: OpenItem) => Math.abs(Date.parse(i.date) - Date.parse(line.posted_date))
-    return items.filter((i) => picked.has(i.id) || (Math.sign(i.amount_cents) === Math.sign(line.amount_cents) && (!text || `${itemLabel(i)} ${i.description} ${centsText(i.amount_cents)}`.toLowerCase().includes(text))))
-      .sort((a, b) => Number(picked.has(b.id)) - Number(picked.has(a.id)) || far(a) - far(b))
+    const same = (i: OpenItem) => Math.sign(i.amount_cents) === Math.sign(line.amount_cents)
+    // A deposit may also take a returned payment, which cancels the same payment recorded again. Those come last.
+    return items.filter((i) => picked.has(i.id) || ((same(i) || (line.amount_cents > 0 && i.source === 'undeposited' && !i.can_split)) && (!text || `${itemLabel(i)} ${i.description} ${centsText(i.amount_cents)}`.toLowerCase().includes(text))))
+      .sort((a, b) => Number(picked.has(b.id)) - Number(picked.has(a.id)) || Number(same(b)) - Number(same(a)) || far(a) - far(b))
   }, [items, picked, q, line])
 
   const save = useMutation({
