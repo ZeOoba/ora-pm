@@ -98,7 +98,9 @@ type HeadCountResult = { count: number | null; error: { message: string; code?: 
 /**
  * Error path shared by every paged list route. With `count: 'exact'`, PostgREST
  * answers 416 / PGRST103 ("Requested range not satisfiable") when `offset` is
- * past the filtered total; that is an empty page, not a failure. Re-run the
+ * past the filtered total; that is an empty page, not a failure. The HTTP status
+ * decides: PostgREST 13 and 14 send that response with a Content-Length of 2, so
+ * its body arrives cut to `{"` and supabase-js reports an error with no code. Re-run the
  * same filtered query as a head-only count (no range) for the real total and
  * return `{ data: [], total }`. Every other error (and a failed head count)
  * goes to dbError unchanged.
@@ -109,10 +111,11 @@ type HeadCountResult = { count: number | null; error: { message: string; code?: 
 export async function listErrorResponse(
   c: Context,
   error: { message: string; code?: string },
+  status: number,
   publicMsg: string,
   headCount: () => PromiseLike<HeadCountResult>,
 ) {
-  if (error.code !== 'PGRST103') return dbError(c, error, publicMsg)
+  if (status !== 416 && error.code !== 'PGRST103') return dbError(c, error, publicMsg)
   const head = await headCount()
   if (head.error) return dbError(c, head.error, publicMsg)
   return c.json({ data: [], total: head.count ?? 0 })

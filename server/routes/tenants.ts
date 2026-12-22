@@ -17,12 +17,12 @@ tenantsRouter.get('/', async (c) => {
     searchColumns: ['name', 'contact_name', 'contact_email'],
   })
   const applyFilters = <Q extends { or(f: string): Q }>(q: Q): Q => (lq.searchFilter ? q.or(lq.searchFilter) : q)
-  const { data, error, count } = await applyFilters(db.from('tenants').select('*', { count: 'exact' }))
+  const { data, error, count, status: httpStatus } = await applyFilters(db.from('tenants').select('*', { count: 'exact' }))
     .order(lq.sort, { ascending: lq.ascending })
     .order('id')
     .range(...lq.range!)
   if (error) {
-    return listErrorResponse(c, error, 'Failed to load tenants', () =>
+    return listErrorResponse(c, error, httpStatus, 'Failed to load tenants', () =>
       applyFilters(db.from('tenants').select('id', { count: 'exact', head: true })))
   }
   return c.json({ data, total: count ?? 0 })

@@ -24,12 +24,12 @@ leasesRouter.get('/', async (c) => {
   const base = db
     .from('leases')
     .select('*, tenants(name), units(suite, sf, properties(name))', { count: 'exact' })
-  const { data, error, count } = await (status ? base.eq('status', status) : base)
+  const { data, error, count, status: httpStatus } = await (status ? base.eq('status', status) : base)
     .order(lq.sort, { ascending: lq.ascending })
     .order('id')
     .range(...lq.range!)
   if (error) {
-    return listErrorResponse(c, error, 'Failed to load leases', () => {
+    return listErrorResponse(c, error, httpStatus, 'Failed to load leases', () => {
       const head = db.from('leases').select('id', { count: 'exact', head: true })
       return status ? head.eq('status', status) : head
     })
