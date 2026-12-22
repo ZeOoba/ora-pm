@@ -174,5 +174,28 @@ describe('work order costs on bills', () => {
       expect(await changed()).toHaveLength(1)
       expect((await sb.client.from('cam_cost_settlements').update({ reason: 'edited' }).eq('reconciliation_id', rec)).error?.message).toMatch(/cannot be edited/)
     })
+
+    it('one credit does not settle two changes', async () => {
+      const credit = async (k: string) => (await sb.client.from('payments').insert({ lease_id: l, payment_date: '2026-04-01', amount: 150, method: 'other', idempotency_key: k }).select().single()).data!.id
+      const link = { kind: 'payment', id: await credit('k1') }
+      await settle({ link })
+      const [row] = await settled()
+      await call(`/cam/changed-since-billed/settled/${row.settlement_id}/undo`, { body: {} })
+      await settle({ link, reason: 'Same credit, better reason' })
+      await approved({ bill_number: 'INV-2' }, { amount: '5000.00' })
+      expect((await settle({ current_total: '7500.00', link }, 422)).error).toMatch(/already settled another change/)
+      await settle({ current_total: '7500.00', link: { kind: 'payment', id: await credit('k2') } })
+      // nor another year of the same lease
+      await sb.pg.query(`INSERT INTO cam_reconciliations (lease_id, reconciliation_year, total_property_recoverable_expenses, tenant_pro_rata_share_pct, status, billed_date) VALUES ($1, 2025, 10, 0.1, 'billed', '2026-01-01')`, [l])
+      const [old] = await changed()
+      expect((await settle({ reconciliation_ids: [old.id], current_total: '0', link: (await settled()).map((s) => ({ kind: 'payment', id: s.link_id }))[0] }, 422)).error).toMatch(/already settled another change/)
+    })
+
+    it('settles one property and year at a time, whatever totals happen to match', async () => {
+      const l2 = (await lease()).id
+      const other = (await sb.pg.query<{ id: string }>(`INSERT INTO cam_reconciliations (lease_id, reconciliation_year, total_property_recoverable_expenses, tenant_pro_rata_share_pct, status, billed_date) VALUES ($1, 2026, 2000, 0.1, 'billed', '2026-01-01') RETURNING id`, [l2])).rows[0].id
+      expect((await settle({ reconciliation_ids: [rec, other] }, 422)).error).toMatch(/same change/)
+      expect(await changed()).toHaveLength(2)
+    })
   })
 })
