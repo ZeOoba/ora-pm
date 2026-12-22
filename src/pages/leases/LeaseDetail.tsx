@@ -5,6 +5,7 @@ import { api } from '../../lib/api'
 import { useSaveMutation } from '../../lib/mutations'
 import { EntityPage, SectionCard } from '../../components/EntityPage'
 import { QueryState } from '../../components/QueryState'
+import { SourceList } from '../../components/SourceList'
 import { StatusBadge } from '../../components/StatusBadge'
 import { Button } from '../../components/ui/Button'
 import { EmptyState } from '../../components/ui/EmptyState'
@@ -343,6 +344,7 @@ export function LeaseDetail() {
                     </dl>
                   </SectionCard>
                 </div>
+                <SourceList table="leases" id={data.id} />
                 </div>
               ),
             },
@@ -368,6 +370,7 @@ export function LeaseDetail() {
                           <div>
                             <p className="font-medium text-navy">{a.description}</p>
                             <p className="text-xs text-status-neutral">Effective {formatDate(a.effective_date)}</p>
+                            {typeof a.changes?.what_changed === 'string' && <p className="mt-0.5 text-sm">{a.changes.what_changed} <span className="text-xs text-status-neutral">(not shown to the tenant)</span></p>}
                           </div>
                         </div>
                       ))}

@@ -12,7 +12,7 @@
 
 - [At a glance](#at-a-glance)
 - [Architecture](#architecture)
-- [How it works](#how-it-works): [requests and auth](#requests-and-auth) · [monthly billing and payments](#monthly-billing-and-payments) · [lease intake](#lease-intake) · [CAM and the ledger](#cam-and-the-ledger)
+- [How it works](#how-it-works): [requests and auth](#requests-and-auth) · [monthly billing and payments](#monthly-billing-and-payments) · [lease intake](#lease-intake) · [loading company data](#loading-company-data) · [CAM and the ledger](#cam-and-the-ledger)
 - [Tech stack](#tech-stack)
 - [Repository layout](#repository-layout)
 - [Getting started](#getting-started)
@@ -241,6 +241,16 @@ flowchart TB
 <!-- diagram-verified: 2026-12-22 -->
 
 The default **Full abstract** mode extracts the whole lease with a page and quote behind each billing value; a person must confirm every one before approval. Edits are rechecked against the PDF without another model call. Approval re-validates the abstract against the PDF, stores the PDF, then writes the lease, its billing schedules and critical dates in one database transaction (`approve_lease_abstract`). **Quick extract** only pre-fills the lease form. The default model is set in [`server/lib/models.ts`](server/lib/models.ts), and `INTAKE_MODEL` accepts only the ids allowlisted in [`server/routes/intake.ts`](server/routes/intake.ts). Uploads are limited to 10 MB PDFs.
+
+### Loading company data
+
+**Load company data** (Portfolio menu) takes CSV files, or one zip of them, that list the company's own records: companies, properties, units, tenants, leases, rent steps, options, amendments, vendors, loans, insurance, property tax, and where papers disagree. The columns are in [`server/lib/company-data/files.ts`](server/lib/company-data/files.ts).
+
+- Existing records are matched first. Each row shows as new, same, different (old value beside new), or not matched, and only a person can settle a close match or two papers that disagree. The app's value stays unless someone accepts the file's.
+- Each lease shows what its next bill goes from and to, worked out by the billing engine from the result. Changes start on the first of next month; no earlier month is billed.
+- `apply_company_load()` (`0056`) writes everything or nothing, to a fixed list of tables and columns. It cannot write a charge, a payment, a ledger entry or a lease's status, and it deletes nothing. The same files a second time change nothing.
+- Loans, the owner's insurance and property tax sit on each property's page. They are records with reminders and post nothing.
+- To try real files privately first: `npx tsx scripts/company-data/load.ts --files <folder> --db <new folder>` runs the same code on a database in a folder. It refuses any address, and any folder inside this repository.
 
 ### CAM and the ledger
 

@@ -90,7 +90,7 @@ describe('check-refute-required — financial-source classification', () => {
     // 25 on main (#67 ar-aging-report, #71 gl.ts lib + route, #76 qb-iif-accounts, #81 gl-opening-balance) + server/lib/lease-abstract.ts from this PR.
     // + server/lib/balance-forward-import.ts and server/routes/balance-forwards.ts (0030).
     // + server/routes/portal.ts, server/lib/portal-data.ts, server/lib/financial-report.ts (audit 2026-11-23).
-    expect(FINANCIAL_SOURCE_PATHS.size).toBe(76)
+    expect(FINANCIAL_SOURCE_PATHS.size).toBe(86)
     for (const p of [
       'server/routes/cron.ts',
       'server/routes/stripe.ts',
@@ -134,6 +134,7 @@ describe('check-refute-required — financial-source classification', () => {
       'server/lib/api-error.ts', // error-response shaping
       'server/lib/rate-limit.ts', // abuse throttle
       'server/lib/list-query.ts', // list-endpoint sort/page params (display, not totals)
+      'server/lib/confidentiality.ts', // confidential-name matching for imported text (no imports, no money)
       'server/lib/upstream-error.ts', // Worker-log diagnostics for a failed Anthropic call (no imports, no money)
     ])
     // Every relative import form: `from '...'` / `from "..."` (incl. `import type` and

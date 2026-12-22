@@ -161,6 +161,9 @@ const NOTICE_TITLES: Partial<Record<CriticalDateRow['date_type'], string>> = {
   notice_deadline: 'notice deadline',
   termination_notice: 'termination notice deadline',
   cpi_adjustment: 'CPI rent adjustment',
+  loan_maturity: 'loan maturity',
+  policy_expiration: 'policy end',
+  property_tax_due: 'due date',
 }
 
 function noticeItems(dates: CriticalDateRow[]): QueueItem[] {
