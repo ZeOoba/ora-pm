@@ -182,7 +182,7 @@ describe('one company, several properties', () => {
 describe('control papers', () => {
   const exact = (m: string, rent: number, repairs: number, held: number, over: Record<string, unknown> = {}) => sheet(`pine-${m}`, 'manager_statement', month(m), [
     { type: 'manager_receipt', category: 'rent', amount_cents: rent, date: month(m)[1] }, { type: 'manager_payment', category: 'repairs', amount_cents: repairs, date: month(m)[1] },
-    { type: 'manager_balance', when: 'closing', date: month(m)[1], amount_cents: held }], { subject: 'pine', ...over })
+    { type: 'manager_balance', when: 'opening', date: month(m)[0], amount_cents: held - rent + repairs }, { type: 'manager_balance', when: 'closing', date: month(m)[1], amount_cents: held }], { subject: 'pine', ...over })
   const quarter = (rent: number, repairs: number) => sheet('quarter', 'manager_statement', ['2023-01-01', '2023-03-31'], [
     { type: 'manager_receipt', category: 'rent', amount_cents: rent, period: { from: '2023-01-01', to: '2023-03-31' } }, { type: 'manager_payment', category: 'repairs', amount_cents: repairs, period: { from: '2023-01-01', to: '2023-03-31' } }], { subject: 'pine', use: 'control' })
   const all = () => [exact('01', 1_000_10, 100_00, 900_10), exact('02', 1_100_20, 90_00, 1_910_30), exact('03', 1_200_30, 80_00, 3_030_60)]
@@ -203,6 +203,17 @@ describe('control papers', () => {
     expect(rent('03')).toMatchObject({ amount_cents: -2_100_30 })
     expect(x.tb('03')).toMatchObject({ Rent: -1_200_30 }) // and nothing is posted for it
   })
+  it('gives no exact amount when another month was misread too, or nothing proves it was read in full', () => {
+    const jan = all()[0]
+    jan.facts = jan.facts.filter((f) => f.id !== 'f2') // the repairs line was skipped
+    const x = books([jan, all()[2], quarter(3_300_60, 270_00)])
+    expect(x.controls[1]).toMatchObject({ missing_months: ['2023-01', '2023-02'] })
+    expect(x.at('02').corrections.find((c) => c.account === 'Repairs')).toMatchObject({ amount_cents: null })
+    const plain = [all()[0], all()[2]].map((p) => ({ ...p, facts: p.facts.filter((f) => f.type !== 'manager_balance') }))
+    const y = books([...plain, quarter(3_300_60, 270_00)])
+    expect(y.controls[0]).toMatchObject({ sure: false, note: expect.stringContaining('if the other months were read in full') })
+    expect(y.at('02').corrections.find((c) => c.account === 'Rent')).toMatchObject({ amount_cents: null })
+  })
   it('puts every month in doubt when all are here and the total differs, until someone decides', () => {
     const papers = [...all(), quarter(3_300_60, 275_00)]
     const x = books(papers)
@@ -214,10 +225,11 @@ describe('control papers', () => {
     expect(done.controls.find((k) => k.result === 'differs')).toMatchObject({ decided: true })
   })
   it('notices a cost the months have and the total leaves out', () => {
-    const feb = all()[1]
+    const feb = exact('02', 1_100_20, 78_00, 1_910_30) // 90.00 of costs, 12.00 of it for a lamp
+    Object.assign(feb.facts[2], { amount_cents: 900_10 }); feb.facts[2].source.quote = 'opening 900.10'
     const lamp = sheet('x', 'manager_statement', month('02'), [{ type: 'manager_payment', category: 'utilities', amount_cents: 12_00, date: '2023-02-20' }], { subject: 'pine' }).facts[0]
     feb.facts.push({ ...lamp, id: 'f9', source: { ...lamp.source, document: feb.document, sha256: feb.sha256 } })
-    expect(books([all()[0], feb, all()[2], quarter(3_300_60, 270_00)]).controls.find((c) => c.category === 'utilities')).toMatchObject({ result: 'differs', stated_cents: 0, found_cents: 12_00 })
+    expect(books([all()[0], feb, all()[2], quarter(3_300_60, 258_00)]).controls.find((c) => c.category === 'utilities')).toMatchObject({ result: 'differs', stated_cents: 0, found_cents: 12_00 })
   })
   it('checks one account of the books against a yearly form', () => {
     const form = (cents: number) => sheet('form', 'tax_return', ['2023-01-01', '2023-03-31'], [{ type: 'control_total', account: 'Rent', side: 'credit', amount_cents: cents, period: { from: '2023-01-01', to: '2023-03-31' } }], { use: 'control' })

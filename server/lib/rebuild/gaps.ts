@@ -137,7 +137,7 @@ export function gaps(setup: Setup, r: RebuildResult, months: CoverageMonth[]): {
     /** One report per account, so two reports over the same months are not added together. Only amounts exact to the cent. */
     const bounds: { subject: string; account: string; cents: number; missing: string[]; note: string }[] = []
     const billed = new Set(facts.flatMap((f) => (f.type === 'bill' ? [f.category] : [])))
-    for (const x of r.controls) if (x.company === c.id && x.against === 'months' && x.result === 'months_missing' && !x.rounding_cents && !x.property && x.account && x.missing_months.length) {
+    for (const x of r.controls) if (x.company === c.id && x.against === 'months' && x.result === 'months_missing' && x.sure && !x.rounding_cents && !x.property && x.account && x.missing_months.length) {
       const pl = ['income', 'expense'].includes(type.get(x.account) ?? '')
       // The other side of each amount follows the basis; an invoiced cost on the accrual basis settles payables instead.
       const fits = x.type === 'manager_payment' ? c.basis === 'cash' || !billed.has(x.category!) : x.type === 'manager_charge' ? c.basis === 'accrual' : x.type === 'manager_receipt' && c.basis === 'cash'
