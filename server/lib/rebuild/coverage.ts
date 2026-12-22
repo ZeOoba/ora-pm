@@ -1,8 +1,10 @@
 // Source-paper rebuild: which papers each company-month has, and what a missing one prevents.
-import type { Company, Setup } from './facts'
+import { isControl, type Company, type Setup } from './facts'
+import { covers, liveProperties } from './controls'
 import { addDays, monthRange, type RebuildResult } from './engine'
-import { gaps } from './gaps'
+import { gaps, type MonthGaps } from './gaps'
 import { lastDay } from './ledger'
+import { proofs, type Grade, type Proof } from './proof'
 
 export type PaperNeed = {
   kind: string; subject: string | null
@@ -19,8 +21,16 @@ export type CoverageMonth = {
    * carried: this month's own papers are all here and posted, but a gap from an earlier month is still in its balances.
    */
   state: 'complete' | 'carried' | 'incomplete'
+  /**
+   * cent: complete, every printed balance agrees to the cent and no amount in it is rounded.
+   * dollar: complete, and some amounts came from whole-dollar papers; the allowance is stated per account.
+   * not_proved: anything else.
+   */
+  grade: Grade
+  /** Each balance with what stands behind it. Even in a complete month some accounts are stated by no paper. */
+  accounts: Proof[]
   /** What is known about the difference each open gap leaves in this month's balances. Never posted. */
-  corrections: { account: string; amount_cents: number | null; gaps: string[] }[]
+  corrections: MonthGaps['corrections']
   unplaced: { amount_cents: number; gap: string }[]
   needs: PaperNeed[]
   unposted_count: number
@@ -44,6 +54,8 @@ const PREVENTS: Record<string, string> = {
   deposit_detail: 'A bank deposit cannot be broken down by tenant.',
   owner_record: 'Payments to and from the owners cannot be told apart from other transfers.',
   cpa_schedule: 'Depreciation, amortization and year-end reclassifications are missing for the year.',
+  amortization_schedule: 'The expected split of each loan payment is unknown.',
+  tax_return: 'The year-end balances and totals cannot be checked against the return.',
   opening_balance: 'Every balance-sheet account starts from zero instead of its real balance.',
 }
 
@@ -56,12 +68,15 @@ function dayGaps(spans: { from: string; to: string }[], from: string, to: string
 export function coverage(setup: Setup, r: RebuildResult): CoverageMonth[] {
   const months = monthsAlone(setup, r)
   const g = gaps(setup, r, months)
+  const proved = proofs(setup, r, g.months)
   return months.map((m, i) => {
     const own = g.gaps.some((x) => x.company === m.company && x.month === m.month)
     const { corrections, unplaced } = g.months[i]
     // A printed balance the books miss, and no gap says so.
     const stray = m.unexplained_cents !== 0 && !corrections.length && !unplaced.length
-    return { ...m, corrections, unplaced, state: m.state === 'incomplete' || own || stray ? 'incomplete' : corrections.length || unplaced.length ? 'carried' : 'complete' }
+    const state = m.state === 'incomplete' || own || stray ? 'incomplete' : corrections.length || unplaced.length ? 'carried' : 'complete'
+    const accounts = proved.get(`${m.company}/${m.month}`) ?? []
+    return { ...m, corrections, unplaced, state, accounts, grade: state !== 'complete' ? 'not_proved' : accounts.some((a) => a.rounding_cents || a.grade === 'dollar') ? 'dollar' : 'cent' }
   })
 }
 
@@ -69,16 +84,19 @@ export function coverage(setup: Setup, r: RebuildResult): CoverageMonth[] {
 function monthsAlone(setup: Setup, r: RebuildResult): CoverageMonth[] {
   const out: CoverageMonth[] = []
   const need = (c: Company, kind: string, subject: string | null, from: string, to: string, everyDay: boolean): PaperNeed => {
-    const ps = r.papers.filter((p) => p.company === c.id && p.kind === kind && (subject === null || p.subject === subject) && p.period_start <= to && p.period_end >= from)
+    const ps = r.papers.filter((p) => p.company === c.id && p.kind === kind && (subject === null || p.subject === subject) && p.period_start <= to && p.period_end >= from && !isControl(p))
     const usable = ps.filter((p) => p.status !== 'unreadable' && !p.note?.includes('[set aside'))
     const readable = usable.filter((p) => p.status === 'readable')
-    const gap = everyDay && usable.length ? dayGaps(usable.map((p) => ({ from: p.period_start, to: p.period_end })), from, to) : null
+    const days = everyDay && usable.length ? dayGaps(usable.map((p) => ({ from: p.period_start, to: p.period_end })), from, to) : null
+    // Papers that come one property at a time: every property needs its own.
+    const without = kind === 'manager_statement' && usable.length && !days ? liveProperties(c, from.slice(0, 7)).filter((x) => !covers(c, usable, from, to, x)) : []
+    const gap = days ?? (without.length ? `property ${without.join(', ')}` : null)
     // Without its closing balance a statement cannot prove that every line was read.
     const unproved = everyDay && usable.some((p) => !p.facts.some((f) => 'when' in f && f.when === 'closing'))
     const status = !ps.length ? 'missing' : !usable.length ? 'unreadable' : gap || unproved || (everyDay ? readable.length < usable.length : !readable.length) ? 'partial' : 'present'
     const detail = status === 'missing' ? 'not in the folder'
       : status === 'unreadable' ? (ps[0].note || 'here, but it cannot be read')
-        : gap ? `nothing covers ${gap}` : unproved ? 'its closing balance was not read' : status === 'partial' ? (usable.find((p) => p.status === 'partial')?.note || 'part of it cannot be read') : ''
+        : gap ? `nothing covers ${gap}` : unproved ? (usable.some((p) => p.facts.some((f) => f.type === 'manager_balance' || f.type === 'bank_balance' || f.type === 'manager_remittance')) || !usable.some((p) => p.facts.length) ? 'its closing balance was not read' : 'it states no balance for the money the manager holds, and none sent to the owner') : status === 'partial' ? (usable.find((p) => p.status === 'partial')?.note || 'part of it cannot be read') : ''
     return { kind, subject, status, papers: ps.map((p) => p.id), detail, prevents: status === 'present' ? '' : PREVENTS[kind] }
   }
   for (const c of setup.companies) for (const m of monthRange(c.books_from, setup.through)) {
@@ -102,7 +120,7 @@ function monthsAlone(setup: Setup, r: RebuildResult): CoverageMonth[] {
     out.push({
       unexplained_later_payments: later,
       company: c.id, month: m, needs, unposted_count: unposted.length, unposted_cents: unposted.reduce((s, u) => s + Math.abs(u.amount_cents), 0),
-      open_conflicts: conflicts.length, unexplained_cents: gap, corrections: [], unplaced: [],
+      open_conflicts: conflicts.length, unexplained_cents: gap, corrections: [], unplaced: [], accounts: [], grade: 'not_proved',
       state: needs.every((n) => n.status === 'present') && !unposted.length && !conflicts.length && !later ? 'complete' : 'incomplete',
     })
   }
@@ -115,13 +133,16 @@ const usd = (cents: number) => `${cents < 0 ? '-' : ''}$${(Math.abs(cents) / 100
 export function coverageMarkdown(setup: Setup, r: RebuildResult, months: CoverageMonth[]): string {
   const name = new Map(setup.companies.map((c) => [c.id, c.name]))
   const count = (state: CoverageMonth['state'], ms = months) => ms.filter((m) => m.state === state).length
+  const graded = (g: Grade, ms = months) => ms.filter((m) => m.grade === g).length
   const list = gaps(setup, r, months).gaps
-  const out = ['# Rebuild coverage', '', `Through ${setup.through}. Of ${months.length} company-months, ${count('complete')} are complete, ${count('carried')} lack only what an earlier month lacks, and ${count('incomplete')} have a paper of their own missing or in doubt.`, '']
-  out.push('| Company | Complete | Earlier gap only | Papers missing | Unreadable or partial | Not posted | Open conflicts |', '|---|---|---|---|---|---|---|')
+  const out = ['# Rebuild coverage', '', `Through ${setup.through}. Of ${months.length} company-months, ${count('complete')} are complete, ${count('carried')} lack only what an earlier month lacks, and ${count('incomplete')} have a paper of their own missing or in doubt.`, '',
+    `Tied to the cent: ${graded('cent')}. Tied to the dollar, from papers that print no cents: ${graded('dollar')}. Not proved: ${graded('not_proved')}.`, '',
+    'Tied means that every paper is here and every balance a paper prints agrees. It does not mean that a paper prints every balance: the Proof column of each trial balance says what checked each account, and NOT PROVED where nothing did.', '']
+  out.push('| Company | To the cent | To the dollar | Not proved | Earlier gap only | Papers missing | Unreadable or partial | Not posted | Open conflicts |', '|---|---|---|---|---|---|---|---|---|')
   for (const c of setup.companies) {
     const ms = months.filter((m) => m.company === c.id)
     const n = (s: string[]) => ms.flatMap((m) => m.needs).filter((x) => s.includes(x.status)).length
-    out.push(`| ${c.name} | ${count('complete', ms)} of ${ms.length} | ${count('carried', ms)} | ${n(['missing'])} | ${n(['unreadable', 'partial'])} | ${usd(ms.reduce((s, m) => s + m.unposted_cents, 0))} | ${ms.reduce((s, m) => s + m.open_conflicts, 0)} |`)
+    out.push(`| ${c.name} | ${graded('cent', ms)} of ${ms.length} | ${graded('dollar', ms)} | ${graded('not_proved', ms)} | ${count('carried', ms)} | ${n(['missing'])} | ${n(['unreadable', 'partial'])} | ${usd(ms.reduce((s, m) => s + m.unposted_cents, 0))} | ${ms.reduce((s, m) => s + m.open_conflicts, 0)} |`)
   }
   if (r.rejected.length) out.push('', '## Papers refused', '', ...r.rejected.map((x) => `- ${x.document} (${x.paper}): ${x.problems.join('; ')}`))
   if (list.length) out.push('', '## What to find or decide', '', 'Each item keeps later months open until it is settled. Amounts are what the books still need, debit positive. None of this is posted.')
@@ -138,6 +159,20 @@ export function coverageMarkdown(setup: Setup, r: RebuildResult, months: Coverag
       out.push(`- **${g.month}** \`${g.id}\` ${g.paper}.${known.length ? ` Known: ${known.join(', ')}.` : ''}${loose.length ? ` ${loose.join(', ')}.` : ''}${open.length ? ` May change: ${open.join(', ')}.` : ''}`)
     }
   }
+  const loose = r.papers.filter((p) => !p.sha256)
+  if (loose.length) out.push('', '## Not hashed', '', `${loose.length} papers are known only by their address. If a file changes at that address, nothing here will notice.`, '', ...loose.slice(0, 50).map((p) => `- ${p.document}: ${p.source_uri}`), ...(loose.length > 50 ? [`- and ${loose.length - 50} more, listed in \`not-hashed.json\``] : []))
+  if (r.controls.length) {
+    const agree = r.controls.filter((x) => x.result === 'agrees' || x.result === 'agrees_to_the_dollar')
+    out.push('', '## Papers that check others', '', `Year, year-to-date and trailing reports post nothing. ${agree.length} of ${r.controls.length} amounts on them agree.`, '')
+    for (const x of r.controls) if (!agree.includes(x) || x.missing_months.length) out.push(`- ${name.get(x.company)}, ${x.document}: ${x.note}.`)
+  }
+  // The same account unproved for years is one line, not one line a month.
+  out.push('', '## Balances nothing has checked', '')
+  for (const c of setup.companies) {
+    const last = months.filter((m) => m.company === c.id).pop()
+    const open = last?.accounts.filter((a) => a.grade === 'not_proved') ?? []
+    if (last) out.push(`- ${c.name}, ${last.month}: ${open.length} of ${last.accounts.length} accounts${open.length ? `: ${open.map((a) => a.account).join(', ')}` : ''}.`)
+  }
   const odd = r.notUsed.filter((u) => u.reason.startsWith('dated') || u.reason.startsWith('no receipt'))
   if (odd.length) out.push('', '## Read but not used', '', 'Check these dates; a misread year puts a paper outside the books. The full list is in `not-used.json`.', '', ...odd.map((u) => `- ${name.get(u.company)}: ${usd(u.amount_cents)}, ${r.facts.get(u.fact)?.source.document ?? u.fact}: ${u.reason}`))
   const open = months.filter((m) => m.state !== 'complete')
@@ -148,7 +183,7 @@ export function coverageMarkdown(setup: Setup, r: RebuildResult, months: Coverag
     if (m.unexplained_later_payments) out.push(`- ${m.unexplained_later_payments} payment(s) in the next 60 days have no bill. If a bill is dated in this month, its cost is missing here.`)
     for (const t of r.tieouts) if (t.company === m.company && t.month === m.month && t.unexplained_cents) out.push(`- ${t.what} (${t.subject}) on ${t.date}: the paper says ${usd(t.paper_cents)}, the books ${usd(t.books_cents)}, ${usd(t.waiting_cents)} is waiting, ${usd(t.unexplained_cents)} is unexplained.`)
     const known = m.corrections.filter((x) => x.amount_cents !== null).map((x) => `${x.account} ${usd(x.amount_cents!)}`)
-    const vague = m.corrections.filter((x) => x.amount_cents === null).map((x) => x.account)
+    const vague = m.corrections.filter((x) => x.amount_cents === null).map((x) => `${x.account}${x.about_cents !== undefined ? ` (about ${usd(x.about_cents)})` : ''}`)
     if (known.length) out.push(`- The books still need: ${known.join(', ')}.`)
     if (vague.length) out.push(`- Not known: ${vague.join(', ')}.`)
     const ids = [...new Set([...m.corrections.flatMap((x) => x.gaps), ...m.unplaced.map((u) => u.gap)])]

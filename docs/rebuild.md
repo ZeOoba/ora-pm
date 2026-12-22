@@ -23,18 +23,28 @@ npx tsx scripts/rebuild/run.ts rebuild --data /private/papers-data --out /privat
 npx tsx scripts/rebuild/run.ts detect  --data /private/papers-data --books /private/qb-journals --out /private/findings
 ```
 
+Keep the folders side by side, never one inside another:
+
+```
+/private/rebuild-work/
+  data/       companies.json, facts/, papers/     (--data)
+  out/        empty before each run               (--out)
+  qb/         <company id>.csv journals           (--books)
+/private/closed/                                  (--hidden, for whoever scores)
+```
+
 The data folder:
 
 | Path | What it is |
 |---|---|
 | `companies.json` | The setup: companies, charts, which account each category uses, bank accounts, managers, loans, expected papers |
 | `facts/**/*.json` | One file per paper, in the format below |
-| `papers/<document>` | Optional. The paper itself; when present, its SHA-256 must match the facts file |
+| `papers/<document>` | Optional. The paper itself; when present and the facts file states a SHA-256, they must match |
 | `resolutions.json` | Optional. Decisions on conflicts |
 
 `detect` reads `<company id>.csv`: QuickBooks Desktop's Journal report with the columns Trans #, Type, Date, Num, Name, Memo, Account, Debit, Credit.
 
-Output: `coverage.md` (start here), `ledger.json`, `trial-balances/<company>/<YYYY-MM>.csv`, `gaps.json`, `not-posted.json`, `not-used.json`, `conflicts.json`, `balance-checks.json`, `papers-refused.json`, `duplicate-papers.json`. Use an empty output folder for each run.
+Output: `coverage.md` (start here), `ledger.json`, `trial-balances/<company>/<YYYY-MM>.csv`, `gaps.json`, `controls.json`, `not-hashed.json`, `not-posted.json`, `not-used.json`, `conflicts.json`, `balance-checks.json`, `papers-refused.json`, `duplicate-papers.json`. Use an empty output folder for each run.
 
 ## The facts format (`rebuild-facts/1`)
 
@@ -61,24 +71,42 @@ One JSON file per paper. The exact schema is `server/lib/rebuild/facts.ts`; unkn
 
 Rules for whoever extracts:
 
-1. Every fact names its document, hash and page, and quotes the text. **Every amount in a fact must be printed in its quote**, with cents, a dollar sign or a thousands comma, or the paper is refused. A bare `1043` is a check number, not $1,043. A "readable" paper with no facts is refused too.
+1. Every fact names its document, the same hash or address as its paper, and a `page` or a `section` (a heading or line, when the text came without pages), and quotes the text. **Every amount in a fact must be printed in its quote**, with cents, a dollar sign or a thousands comma, or the paper is refused. A bare `1043` is a check number, not $1,043. A "readable" paper with no facts is refused too.
 2. Amounts are whole cents. Read what is printed. Never compute, round, net or fill in an amount.
 3. Read every line. A statement's opening balance, lines and closing balance must add up, and the report says when they do not. Always include the closing balance.
 4. `status`: `readable`, `partial` (say in `note` what could not be read) or `unreadable` (no facts). Do not guess at a smudged number; mark the paper partial.
 5. `subject` is the bank account, loan or manager key from `companies.json`.
+6. Leave out what is not printed. `manager_payment` needs no `vendor`; do not write "various".
+
+### Papers that are not a dated statement in cents
+
+| The paper | What to write |
+|---|---|
+| Has no file to hash, only a permanent address | `"source_uri": "https://..."` in place of `sha256`, on the paper and on each fact. Use an address that does not expire and holds no key. The report lists these as not hashed |
+| Prints whole dollars | `"amounts": "whole_dollars"`. Amounts are still written in cents (`45000` for 450). Add `"rounding_cents": 100` if the report cuts cents off rather than rounding |
+| Is a spreadsheet that shows 450.00 as 450 | `"amounts": "spreadsheet"`. The amounts are exact |
+| Gives amounts for a month, with no dates | `"period": { "from": "2024-01-01", "to": "2024-01-31" }` in place of `date` |
+| Covers one property | `"properties": ["east"]` on the paper, or `"property": "east"` on the facts. List the company's properties in `companies.json` |
+| Is a year, year-to-date or trailing report | `"use": "control"`. The same manager facts with their `period`, or `control_total` for one account |
+
+With `whole_dollars` or `spreadsheet`, a bare number counts only in the amount columns, the numbers that end the quote. A number at the front, or after a word such as Check, Unit or January, is still a label. A statement with no cents anywhere that does not say how it prints is refused, because it would otherwise pass as exact. A bank statement cannot be in whole dollars.
 
 | Paper kind | Fact types |
 |---|---|
 | `bank_statement` | `bank_balance` (opening, closing), `bank_transaction` (money in positive, out negative) |
-| `manager_statement` | `manager_balance`, `manager_charge` (billed to tenants), `manager_receipt`, `manager_payment`, `manager_remittance` (positive to the owner, negative from the owner) |
+| `manager_statement` (also a manager's profit and loss) | `manager_balance`, `manager_charge` (billed to tenants), `manager_receipt`, `manager_payment`, `manager_remittance` (positive to the owner, negative from the owner) |
 | `loan_statement` | `loan_payment` (total, principal, interest, escrow, fees; must add up), `loan_balance`, `escrow_payment` |
-| `closing_statement` | `closing_line`: one side of this company's entry. `cash` = money wired; `loan.<key>` and `escrow.<key>` = that loan |
+| `amortization_schedule` | `scheduled_payment`: what was expected, not what was received |
+| `closing_statement` | `closing_line`: one side of this company's entry. `cash` = money wired; `loan.<key>` and `escrow.<key>` = that loan. `closing_total`: the printed total of a side |
 | `tax_bill`, `insurance_bill`, `invoice` | `bill`, with service dates when it covers a term |
 | `lease` | `lease_charge` (monthly, billed on the 1st; a partial month is its own fact), `lease_deposit` |
 | `deposit_detail` | `deposit_item`: the checks inside one bank deposit, sharing a `batch` |
 | `owner_record` | `owner_record`: a distribution or contribution |
 | `cpa_schedule` | `depreciation` (on a date, or in equal months), `cpa_line` (adjusting and year-end reclassification entries) |
+| `tax_return` | `account_balance`, `control_total`, `depreciation` |
 | `opening_balance` | `opening_line`, dated the day before `books_from` |
+
+`account_balance` states what a paper prints for one account on a day, such as a year-end balance sheet. If one printed amount covers several accounts, list them all; only their sum is then checked. Set `with_income` when the year's income is already inside it, as in partners' capital on a return. It can also sit on a manager's or CPA's paper. Like `control_total`, it checks and never posts.
 
 ## How facts become entries
 
@@ -90,9 +118,14 @@ Rules for whoever extracts:
 | Outside manager | Gross rents and each cost, in an account for the cash the manager holds. The remittance moves cash to the bank on the bank's date. Never the net as income |
 | Bills | Accrual: on the bill date to payables, then paid. Cash: on the payment date. Bills for a term spread evenly for the categories listed in `spread_categories` (accrual only) |
 | Rent | Accrual: what the manager billed, or the lease when no manager statement covers the month. Cash: when received |
+| Amounts with no date | On the last day of the period. A period longer than a month cannot be posted |
+| A cost with no payee | It pays the open invoices of that category when the amounts fit. If they do not and an invoice stays unpaid, the report asks whether the cost is in twice |
+| Whole-dollar amounts | As printed. Next to an exact amount within the rounding, the exact one is posted |
+| Several properties | One report each, added together. A report for all of them next to single ones is counted once |
 | Loan payment | Principal, interest, escrow and fees from the loan statement, on the bank's date |
+| Loan payment, statement missing | As the amortization schedule expected, when the amount is exactly the same. It is marked, and the month still lacks its statement |
 | Escrow | The lender's payment settles the tax or insurance bill |
-| Closing | Every stated line, once each wire is found on a bank statement or in an owner record. A refund to the buyer may arrive up to 120 days later |
+| Closing | Every stated line, once each wire is found on a bank statement or in an owner record. A refund to the buyer may arrive up to 120 days later. If the lines read do not balance nothing is posted, and the report says what an unread line must be. That is a check, not a fact |
 | Loan payoff | The closing statement's line. The same payoff on the old lender's last statement is matched to it, not posted again |
 | Money the bank takes back | A returned or corrected line undoes the earlier entry in full, so the rent or bill is open again. If two earlier lines fit, neither is chosen |
 | Change of manager | Money one manager passes to the next, from both statements. It never reaches the bank |
@@ -116,6 +149,20 @@ A payment is matched by exact amount, a date window and the name in the bank des
 | complete | Every paper is here and posted, and so is everything before it |
 | carried | This month's own papers are all here and posted, but an earlier gap is still in its balances |
 | incomplete | A paper of this month is missing, refused, unreadable or in doubt |
+
+**Three grades.** Each company-month also gets one of these, and the summary counts them apart:
+
+| Grade | Meaning |
+|---|---|
+| Tied to the cent | Complete, every printed balance agrees to the cent, and no amount in its balances is rounded |
+| Tied to the dollar | Complete, and some amounts came from whole-dollar papers. Once one is in the books, no later month of that company is to the cent |
+| Not proved | Everything else, including a carried month |
+
+**What checked each balance.** A tied month can still hold accounts no paper states. Each trial balance has a Proof column that says, for every account, which paper states its balance ("to the cent", or "to the dollar" and within how much), or **NOT PROVED** and why. An account is proved by a statement's own balance, by an `account_balance` on that day, or for income and expense by a control total for the year so far. Money a manager holds is not proved while its reports state no balance. The TOTAL line counts what is not proved.
+
+**Rounding.** One whole-dollar amount can be off by 50 cents. Different amounts do not all lean one way, so 100 of them allow $15, not $50; the same rent printed every month leans the same way every time, so repeats add up in full. Each printed balance is compared with the one before it, so an error cannot hide inside years of allowance.
+
+**Control papers.** A year or trailing report is compared with the months, category by category (`controls.json`). If months are missing it says what they must total together. That total is given as an exact amount only when every other month's own balances prove it was read in full. How it splits between the months stays not known. If no month is missing and the total differs, every month of the period is not proved until someone finds the wrong amount or resolves the conflict. A report for all properties that is larger than the single ones is a conflict too, and names the property with no report.
 
 **Gaps.** `gaps.json` and `coverage.md` list each missing or conflicting paper once, with the accounts it can change and, where a paper prints it, the exact amount the books still need. A later statement restates its own balance, so after one missing bank statement the cash amount is known again from the next one. Nothing in a gap is posted, and the other side of an unknown amount is never worked out as what is left: it says "not known".
 
@@ -145,32 +192,47 @@ npx tsx scripts/rebuild/score.ts tb       --rebuilt /private/rebuilt/trial-balan
 npx tsx scripts/rebuild/score.ts findings --found /private/findings/findings.json   --hidden /private/closed
 ```
 
-`--hidden` holds `<company id>/<YYYY-MM>.csv` (Account, Debit, Credit, TOTAL) and, for findings, `errors.json`. `run.ts sample` writes an example of every file. Keep it apart from the engine's folders; the scorer refuses otherwise. With `--gaps`, months that do not tie are split into explained to the cent, explained by a named paper with some amounts not known, and not explained. A wrong stated amount counts as not explained. Scoring the same hidden books again and again while changing the engine is tuning on them.
+`--hidden` holds `<company id>/<YYYY-MM>.csv` (Account, Debit, Credit, TOTAL) and, for findings, `errors.json`. `run.ts sample` writes an example of every file. Keep it apart from the engine's folders; the scorer refuses otherwise. With `--gaps`, months are split into tied to the cent, tied to the dollar (within the rounding the rebuild states, and never more than $50 on one account) and not tied, and claims that are wrong are counted. Months that do not tie are split into explained to the cent, explained by a named paper with some amounts not known, and not explained. A wrong stated amount counts as not explained. Scoring the same hidden books again and again while changing the engine is tuning on them.
 
 ## Results on invented companies
 
-`scripts/rebuild/generator.ts` invents companies, their papers, their true books and closed books with planted errors and look-alikes. The results below use seeds never looked at (`evaluate.ts --seeds 9001-9040 --held-out`).
+`scripts/rebuild/generator.ts` invents companies, their papers, their true books and closed books with planted errors and look-alikes. `scripts/rebuild/reports.ts` turns most of the cash-basis managers' statements into the reports managers really send: whole dollars, one amount per category, no payee or date, an address in place of a file, sometimes one report per property, and a year report on top. Each column below is 40 portfolios on seeds never looked at (`evaluate.ts --held-out`, seeds 12101-12140, and 12001-12040 with `--reports`).
 
-| Measure (40 portfolios) | Result |
-|---|---|
-| Every paper present: company-months tied to the cent | 5,580 of 5,580 |
-| About 5% of papers missing, unreadable, misread or duplicated: company-months tied | 1,099 of 5,580 |
-| Not tied, stated amounts explain every cent | 31 of 4,481 |
-| Not tied, every wrong account has a named paper, some amounts not known | 4,428 of 4,481 |
-| Not tied and not explained | 22 of 4,481 |
-| Not tied only because of an earlier month | 3,193 of 4,481 |
-| Months called complete that were wrong | 0 |
-| Accounts named as affected that really were | 42% |
-| Planted errors found / false alarms | 1,622 of 1,623 / 0 |
+| Every paper present | Statements in cents | Managers' reports |
+|---|---|---|
+| Company-months tied to the cent | 6,012 of 6,012 | 4,241 of 5,544 |
+| Tied to the dollar | 0 | 1,119 |
+| Not tied | 0 | 184 |
+| What the engine says: to the cent / to the dollar / not proved | 6,005 / 0 / 7 | 4,241 / 711 / 592 |
+| Of those claims, wrong | 0 | 0 |
 
-"Explained" here means the output names the paper and the accounts. It does not mean the amount is known: 48% of the dollars of difference have an exact amount. A missing paper is named with every account it could change, so more than half of the accounts named turn out to be right.
+The 592 are mostly companies whose manager sends only a profit and loss. Most of their months are right, but nothing on paper shows it.
+
+| About 5% of papers missing, unreadable, misread or duplicated | Statements in cents | Managers' reports |
+|---|---|---|
+| Tied to the cent / to the dollar | 1,028 / 0 of 6,012 | 712 / 160 of 5,544 |
+| Not tied, stated amounts explain every cent | 31 of 4,984 | 21 of 4,672 |
+| Not tied, every wrong account has a named paper, some amounts not known | 4,921 of 4,984 | 4,651 of 4,672 |
+| Not tied and not explained | 32 of 4,984 | 0 of 4,672 |
+| Months called tied that were not | 0 | 0 |
+| Accounts named as affected that really were | 42% | 40% |
+| Planted errors found / false alarms | 1,746 of 1,746 / 0 | 1,645 of 1,645 / 15 |
+
+"Explained" means the output names the paper and the accounts. It does not mean the amount is known: an exact amount is stated for 46% of the dollars of difference with statements and 39% with managers' reports. A missing paper is named with every account it could change, so more than half of the accounts named turn out to be right.
+
+These figures show that the engine follows its rules on invented papers. The same author wrote the rules and the generator.
 
 A reviewer also wrote papers for three companies by hand, without reading the generator (`tests/fixtures/rebuild-hand-papers.ts`). The engine first tied 29 of their 57 company-months and called 9 wrong months complete; after fixes it ties all 57. With each of the 206 papers removed in turn, 1 of 1,949 untied months was not explained. Those papers were then used to fix the engine, so they are no longer an independent test.
+
+The shapes above came from a first run on real papers. The papers that test them (`tests/fixtures/rebuild-report-papers.ts`) are invented.
 
 Expect real papers, with stranger names and layouts, to do worse. Expect the first real run to be mostly a list of missing papers and account choices.
 
 ## Not handled
 
+- A manager's report on the accrual basis: its costs are not payments, and there is no fact for them.
+- Group totals and net income on a report are not checked against its lines.
+- A loan or closing paper in whole dollars does not post, because its parts cannot equal the exact bank line.
 - Partial months, percentage rent and annual CAM reconciliations are not computed; give them as their own facts.
 - Accrued interest at month end is not recorded unless a CPA entry states it.
 - A sale is posted as the closing statement states it; removing cost and depreciation needs a CPA entry.

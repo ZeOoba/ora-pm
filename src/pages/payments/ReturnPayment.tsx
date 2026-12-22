@@ -52,7 +52,7 @@ export function ReturnPayment({ paymentId, defaultDate, onClose, onDone }: { pay
         <DialogHeader>
           <DialogTitle>{already ? 'Refunded deposit' : 'Returned by the bank'}</DialogTitle>
           <DialogDescription>
-            {p ? `${p.lease}: ${p.method === 'ach_stripe' ? 'online' : p.method} payment of ${usd(p.amount_cents)}, received ${formatDate(p.payment_date)}${p.returned_on ? `, returned ${formatDate(p.returned_on)}` : ''}.` : 'Loading…'}
+            {p ? `${p.lease}: ${p.method === 'check' && p.check_number ? `check ${p.check_number} for` : `${p.method === 'ach_stripe' ? 'online' : p.method} payment of`} ${usd(p.amount_cents)}, received ${formatDate(p.payment_date)}${p.returned_on ? `, returned ${formatDate(p.returned_on)}` : ''}.` : 'Loading…'}
           </DialogDescription>
         </DialogHeader>
         {q.isError && <p role="alert" className="text-sm text-status-danger">{q.error.message}</p>}
@@ -103,10 +103,13 @@ export function ReturnPayment({ paymentId, defaultDate, onClose, onDone }: { pay
             {p.deposit_used_cents > 0 && (
               <p className="mb-3 text-sm text-status-warning">
                 {usd(p.deposit_used_cents)} of the deposit this payment paid was used for damages or moved to another lease. Before the next posting run, void that record under
-                {' '}<Link className="underline" to="/books/deposits">Security deposits</Link>, dated the day it was recorded, and bill damages to the tenant as a charge.
+                {' '}<Link className="underline" to="/books/deposits">Security deposits</Link>, dated the day it was recorded (or the first day of the next open month, if that month is closed), and bill damages to the tenant as a charge.
               </p>
             )}
-            {!already && <p className="mb-3 text-sm text-muted-foreground">This is final. If the tenant pays again, record a new payment.</p>}
+            {!already && <p className="mb-3 text-sm text-muted-foreground">
+                This is final. Check that it is the right payment. If the tenant pays again, record a new payment. If this turns out to be the wrong one, record the same payment again, dated the day of the return,
+                and void any fee. Under Banking, choose both with the next deposit so they cancel out.
+              </p>}
             {save.isError && <p role="alert" className="mb-3 rounded border border-status-danger/30 bg-status-danger/10 p-2 text-sm text-status-danger">{save.error.message}</p>}
             <DialogFooter>
               <Button type="button" variant="ghost" disabled={save.isPending} onClick={onClose}>Cancel</Button>

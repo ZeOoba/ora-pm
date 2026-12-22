@@ -10,8 +10,8 @@ import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from 
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import {
-  PaperSchema, ResolutionsSchema, SetupSchema, bookCompany, checkSetup, coverage, coverageMarkdown, detect, gaps, ledgerLines, monthRange, parseQbJournal, rebuild, trialBalanceAt,
-  type RebuildResult, type Books, type Finding, type Paper, type Resolution, type Setup, type TbRow,
+  PaperSchema, ResolutionsSchema, SetupSchema, bookCompany, checkSetup, coverage, coverageMarkdown, detect, gaps, monthRange, parseQbJournal, rebuild,
+  type RebuildResult, type Books, type Proof, type Finding, type Paper, type Resolution, type Setup, type TbRow,
 } from '../../server/lib/rebuild'
 import { isInside, option, realLocation, requireOutsideRepository } from './private-paths'
 
@@ -42,7 +42,7 @@ export function loadPapers(data: string): { papers: Paper[]; refused: { file: st
     const p = parsed.data
     const original = realLocation(join(data, 'papers', p.document))
     if (!isInside(original, realLocation(join(data, 'papers')))) { refuse(file, raw, ['the document name points outside the papers folder']); continue }
-    if (existsSync(original) && createHash('sha256').update(readFileSync(original)).digest('hex') !== p.sha256) { refuse(file, raw, [`the hash does not match papers/${p.document}`]); continue }
+    if (existsSync(original) && p.sha256 && createHash('sha256').update(readFileSync(original)).digest('hex') !== p.sha256) { refuse(file, raw, [`the hash does not match papers/${p.document}`]); continue }
     papers.push(p)
   }
   return { papers, refused, refusedPapers }
@@ -54,6 +54,12 @@ const amount = (c: number) => (c > 0 ? `${Math.floor(c / 100)}.${String(c % 100)
 export function trialBalanceCsv(rows: TbRow[]): string {
   const total = rows.reduce((s, r) => s + Math.max(r.net_cents, 0), 0)
   return `${['Account,Debit,Credit', ...rows.map((r) => `${cell(r.account)},${amount(r.net_cents)},${amount(-r.net_cents)}`), `TOTAL,${amount(total)},${amount(total)}`].join('\n')}\n`
+}
+/** The rebuilt trial balance, with what checked each balance printed beside it. */
+export function provedTrialBalanceCsv(rows: Proof[]): string {
+  const total = rows.reduce((s, r) => s + Math.max(r.net_cents, 0), 0)
+  const open = rows.filter((r) => r.grade === 'not_proved').length
+  return `${['Account,Debit,Credit,Proof', ...rows.map((r) => `${cell(r.account)},${amount(r.net_cents)},${amount(-r.net_cents)},${cell(r.why)}`), `TOTAL,${amount(total)},${amount(total)},${open ? `${open} of ${rows.length} accounts NOT PROVED` : 'every account checked'}`].join('\n')}\n`
 }
 
 const write = (out: string, name: string, content: unknown) => writeFileSync(join(out, name), typeof content === 'string' ? content : `${JSON.stringify(content, null, 2)}\n`)
@@ -78,20 +84,25 @@ export function runRebuild(data: string, out: string): string[] {
   write(out, 'duplicate-papers.json', r.duplicates)
   write(out, 'not-used.json', r.notUsed.map((u) => ({ ...u, source: r.facts.get(u.fact)?.source })))
   write(out, 'coverage.json', months)
-  write(out, 'gaps.json', { gaps: gaps(setup, r, months).gaps, months: months.map(({ company, month, state, corrections, unplaced }) => ({ company, month, state, corrections, unplaced })) })
+  write(out, 'controls.json', r.controls)
+  const loose = r.papers.filter((p) => !p.sha256)
+  write(out, 'not-hashed.json', loose.map((p) => ({ paper: p.id, document: p.document, source_uri: p.source_uri })))
+  write(out, 'gaps.json', { gaps: gaps(setup, r, months).gaps, months: months.map(({ company, month, state, grade, corrections, unplaced, accounts }) => ({ company, month, state, grade, corrections, unplaced, rounding: accounts.filter((a) => a.rounding_cents).map((a) => ({ account: a.account, cents: a.rounding_cents })) })) })
   write(out, 'coverage.md', coverageMarkdown(setup, r, months) + (refused.length ? `\n## Facts files refused\n\n${refused.map((x) => `- ${x.file}: ${x.problems.join('; ')}`).join('\n')}\n` : ''))
   const written = new Set<string>()
   for (const c of setup.companies) {
-    const lines = ledgerLines(r.entries, c.id)
     mkdirSync(join(out, 'trial-balances', c.id), { recursive: true })
-    for (const m of monthRange(c.books_from, setup.through)) { write(join(out, 'trial-balances', c.id), `${m}.csv`, trialBalanceCsv(trialBalanceAt(lines, c, m))); written.add(join(c.id, `${m}.csv`)) }
+    for (const m of monthRange(c.books_from, setup.through)) { write(join(out, 'trial-balances', c.id), `${m}.csv`, provedTrialBalanceCsv(months.find((x) => x.company === c.id && x.month === m)!.accounts)); written.add(join(c.id, `${m}.csv`)) }
   }
   const stale = readdirSync(join(out, 'trial-balances'), { recursive: true }).map(String).filter((f) => f.endsWith('.csv') && !written.has(f)).length
-  const unseen = new Set(papers.filter((p) => !existsSync(join(data, 'papers', p.document))).map((p) => p.document)).size
+  const grade = (g: string) => months.filter((m) => m.grade === g).length
+  const unseen = new Set(papers.filter((p) => p.sha256 && !existsSync(join(data, 'papers', p.document))).map((p) => p.document)).size
   return [
     `${papers.length} papers read, ${refused.length + r.rejected.length - refusedPapers.length} refused, ${r.duplicates.length} copies set aside`,
     `${r.entries.length} entries posted; ${r.unposted.length} amounts not posted; ${r.conflicts.filter((c) => !c.resolved).length} open conflicts`,
     `${months.filter((m) => m.state === 'complete').length} of ${months.length} company-months complete; ${months.filter((m) => m.state === 'carried').length} more lack only what an earlier month lacks`,
+    `Tied to the cent: ${grade('cent')}. Tied to the dollar: ${grade('dollar')}. Not proved: ${grade('not_proved')}`,
+    ...(loose.length ? [`${loose.length} papers are known only by their address and were not hashed`] : []),
     ...(unseen ? [`${unseen} papers are not in the papers folder, so their hashes were not checked`] : []),
     ...(stale ? [`${stale} trial balances in the output folder are from an earlier run; use an empty folder before scoring`] : []),
     `Start with ${join(out, 'coverage.md')}`,

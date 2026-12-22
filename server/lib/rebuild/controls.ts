@@ -1,0 +1,149 @@
+// Source-paper rebuild: papers that check others. A year, year-to-date or trailing report repeats months other
+// papers already state, so it posts nothing. It is compared with them, account by account.
+// FINANCIAL-DECISION CODE. When months are missing, the difference is what those months must total together. That is
+// a printed total less printed amounts, so it may be stated; how it splits between the months is not known.
+import { amountOf, isControl, roundingAllowance, roundingOf, type Company, type Fact, type Paper, type Setup } from './facts'
+import { addDays, monthOf, monthRange, type RebuildResult } from './engine'
+import { lastDay } from './ledger'
+
+export type ControlCheck = {
+  company: string; paper: string; document: string; facts: string[]
+  /** months: against the monthly papers of the same manager. books: against what went through the account. */
+  against: 'months' | 'books'
+  type: string; category: string | null; account: string | null; property: string | null
+  from: string; to: string
+  stated_cents: number; found_cents: number
+  /** Stated less found. */
+  difference_cents: number
+  rounding_cents: number
+  /** Months of the period with a paper missing, unreadable, partly read, or whose lines do not lead to its balance. */
+  missing_months: string[]
+  /** Every other month's own balances prove its lines were all read, so the difference belongs to the missing months alone. */
+  sure: boolean
+  result: 'agrees' | 'agrees_to_the_dollar' | 'months_missing' | 'differs' | 'cannot_check'
+  note: string
+  /** A person looked at the difference and settled it in resolutions.json. */
+  decided?: boolean
+}
+
+const usd = (cents: number) => `${cents < 0 ? '-' : ''}$${(Math.abs(cents) / 100).toLocaleString('en-US', { minimumFractionDigits: 2 })}`
+const say = (s: string) => s.replace(/_/g, ' ')
+
+/** Which properties a paper speaks for: null means the whole company. */
+export function propertiesOf(p: Paper, c: Company): string[] | null {
+  const said = p.properties ?? (p.facts.length && p.facts.every((f) => f.property) ? [...new Set(p.facts.map((f) => f.property!))] : null)
+  return said && c.properties.length && c.properties.every((x) => said.includes(x.key)) ? null : said
+}
+export const liveProperties = (c: Company, month: string) => c.properties.filter((x) => x.from <= month && (!x.to || month <= x.to)).map((x) => x.key)
+
+/** Is every day here, for every property the question is about? Papers may come one property at a time. */
+export function covers(c: Company, papers: Paper[], from: string, to: string, property: string | null = null): boolean {
+  for (let d = from; d <= to; d = addDays(d, 1)) {
+    const today = papers.filter((p) => p.period_start <= d && d <= p.period_end)
+    const parts = today.map((p) => propertiesOf(p, c))
+    if (parts.includes(null)) continue
+    const have = new Set(parts.flatMap((x) => x ?? []))
+    const want = property ? [property] : liveProperties(c, monthOf(d))
+    if (!have.size || !want.every((x) => have.has(x))) return false
+  }
+  return true
+}
+
+export function checkControls(setup: Setup, r: RebuildResult): ControlCheck[] {
+  const out: ControlCheck[] = []
+  for (const c of setup.companies) {
+    const mine = r.papers.filter((p) => p.company === c.id)
+    const start = `${c.books_from}-01`
+    const posting = mine.filter((p) => !isControl(p) && p.status !== 'unreadable' && !p.note?.includes('[set aside'))
+    const readable = posting.filter((p) => p.status === 'readable')
+    /** Months whose own statements are not all here, or have lines that could not be posted. */
+    const short = (m: string) => {
+      const [a, b] = [`${m}-01`, lastDay(m)]
+      const on = <T extends { key: string; from: string; to?: string | null }>(xs: T[], kind: string) => xs.filter((x) => x.from <= m && (!x.to || m <= x.to)).some((x) => !covers(c, readable.filter((p) => p.kind === kind && p.subject === x.key), a, b))
+      return on(c.bank_accounts, 'bank_statement') || on(c.managers, 'manager_statement') || c.loans.some((l) => l.from <= m && (!l.to || m <= l.to) && !readable.some((p) => p.kind === 'loan_statement' && p.subject === l.key && p.period_start <= b && p.period_end >= a))
+        || r.unposted.some((u) => u.company === c.id && u.month === m)
+    }
+    for (const p of mine) if (isControl(p)) {
+      const base = { company: c.id, paper: p.id, document: p.document }
+      if (p.status !== 'readable' && !p.facts.length) {
+        out.push({ ...base, facts: [], against: 'months', type: '', category: null, account: null, property: null, from: p.period_start, to: p.period_end, stated_cents: 0, found_cents: 0, difference_cents: 0, rounding_cents: 0, missing_months: [], sure: false, result: 'cannot_check', note: p.note ?? 'it could not be read' })
+        continue
+      }
+      const each = roundingOf(p)
+      const finish = (x: Omit<ControlCheck, 'difference_cents' | 'result' | 'note' | 'company' | 'paper' | 'document'>, what: string) => {
+        const difference_cents = x.stated_cents - x.found_cents
+        const early = x.from < start || x.to > lastDay(setup.through)
+        const result: ControlCheck['result'] = early ? 'cannot_check' : difference_cents === 0 ? (x.rounding_cents ? 'agrees_to_the_dollar' : 'agrees') : Math.abs(difference_cents) <= x.rounding_cents ? 'agrees_to_the_dollar' : x.missing_months.length ? 'months_missing' : 'differs'
+        const span = `${x.from} to ${x.to}`
+        const note = result === 'cannot_check' ? `${what}, ${span}: part of the period is outside these books`
+          : result === 'agrees' || result === 'agrees_to_the_dollar' ? `${what}, ${span}: ${usd(x.stated_cents)} agrees${result === 'agrees' ? '' : `, allowing ${usd(x.rounding_cents)} for rounding`}${x.missing_months.length ? `; ${x.missing_months.join(', ')} must total nothing` : ''}`
+            : result === 'months_missing' ? `${what}, ${span}: ${x.missing_months.join(', ')} must total ${x.rounding_cents ? 'about ' : ''}${usd(difference_cents)}${x.missing_months.length > 1 ? ' together' : ''}${x.sure ? '' : ', if the other months were read in full'}`
+              : `${what}, ${span}: this paper says ${usd(x.stated_cents)}, ${x.against === 'months' ? 'the monthly papers add up to' : 'the books have'} ${usd(x.found_cents)}`
+        out.push({ ...base, ...x, difference_cents, result, note })
+      }
+
+      // ── The same lines, month by month ────────────────────────────────────────────────────
+      const groups = new Map<string, Fact[]>()
+      for (const f of p.facts) if (f.type === 'manager_charge' || f.type === 'manager_receipt' || f.type === 'manager_payment' || f.type === 'manager_remittance') {
+        const span = f.period ?? { from: f.date, to: f.date }
+        const k = [f.type, 'category' in f ? f.category : '', f.property ?? '', span.from, span.to].join('|')
+        groups.set(k, [...(groups.get(k) ?? []), f])
+      }
+      const monthly = posting.filter((x) => x.kind === 'manager_statement' && x.subject === p.subject)
+      const whole = propertiesOf(p, c)
+      // Between two printed balances, the lines either lead from one to the other or something was not read.
+      const proved = new Set<string>()
+      const broken = new Set<string>()
+      const b = r.balances.find((x) => x.company === c.id && x.subject === p.subject)
+      const printed = [...(b?.printed ?? [])].sort((x, y) => (x.date < y.date ? -1 : 1))
+      for (let i = 1; i < printed.length; i++) {
+        const [x, y] = [printed[i - 1], printed[i]]
+        if (x.date >= y.date) { if (x.cents !== y.cents && Math.abs(x.cents - y.cents) > x.rounding + y.rounding) broken.add(monthOf(y.date)); continue }
+        const ls = b!.lines.filter((l) => l.date > x.date && l.date <= y.date)
+        const off = Math.abs(y.cents - x.cents - ls.reduce((s, l) => s + l.cents, 0))
+        const ok = off <= x.rounding + y.rounding + roundingAllowance(ls.filter((l) => l.rounding).map((l) => l.cents), Math.max(0, ...ls.map((l) => l.rounding ?? 0)))
+        for (const m of monthRange(monthOf(addDays(x.date, 1)), monthOf(y.date))) (ok ? proved : broken).add(m)
+      }
+      const done = new Set<string>()
+      const compare = (type: string, category: string, property: string | null, from: string, to: string, stated: Fact[]) => {
+        const scope = property ? [property] : whole
+        const same = monthly.flatMap((x) => {
+          const own = propertiesOf(x, c)
+          return x.facts.filter((f) => f.type === type && ('category' in f ? f.category : '') === category && 'date' in f && f.date >= from && f.date <= to
+            && (!scope || scope.includes(f.property ?? '') || (own !== null && own.every((o) => scope.includes(o))))).map((f) => ({ f, each: roundingOf(x) }))
+        })
+        const missing = monthRange(monthOf(from < start ? start : from), monthOf(to)).filter((m) => !covers(c, monthly.filter((x) => x.status === 'readable'), `${m}-01` < from ? from : `${m}-01`, lastDay(m) > to ? to : lastDay(m), property) || broken.has(m))
+        const others = monthRange(monthOf(from < start ? start : from), monthOf(to)).filter((m) => !missing.includes(m))
+        const rounded = same.filter((x) => x.each)
+        const sum = (fs: Fact[]) => fs.reduce((s, f) => s + amountOf(f, 'amount_cents'), 0)
+        for (const x of same) done.add(x.f.id)
+        finish({
+          facts: stated.map((f) => f.id), against: 'months', type, category: category || null, account: c.categories[category] ?? null, property, from, to,
+          stated_cents: sum(stated), found_cents: sum(same.map((x) => x.f)), rounding_cents: roundingAllowance([...(each ? stated.length ? stated.map((f) => amountOf(f, 'amount_cents')) : [0] : []), ...rounded.map((x) => amountOf(x.f, 'amount_cents'))], Math.max(each, ...rounded.map((x) => x.each))), missing_months: missing, sure: p.status === 'readable' && others.every((m) => proved.has(m)),
+        }, `${say(type)}${category ? ` ${category}` : ''}${property ? ` (${property})` : ''}`)
+      }
+      for (const [k, fs] of groups) { const [type, category, property, from, to] = k.split('|'); compare(type, category, property || null, from, to, fs) }
+      // A category the monthly papers have and this report does not: it says zero by leaving it out.
+      const spans = [...new Set([...groups.keys()].filter((k) => k.split('|')[2] === '').map((k) => k.split('|').slice(3).join('|')))]
+      if (p.status === 'readable' && spans.length === 1) {
+        const [from, to] = spans[0].split('|')
+        const types = new Set([...groups.keys()].map((k) => k.split('|')[0]))
+        const silent = new Map<string, true>()
+        for (const f of monthly.flatMap((x) => x.facts)) if ((f.type === 'manager_charge' || f.type === 'manager_receipt' || f.type === 'manager_payment') && types.has(f.type) && f.date >= from && f.date <= to && !groups.has([f.type, f.category, '', from, to].join('|')) && !done.has(f.id)) silent.set(`${f.type}|${f.category}`, true)
+        for (const k of silent.keys()) { const [type, category] = k.split('|'); compare(type, category, null, from, to, []) }
+      }
+
+      // ── One account in the books ──────────────────────────────────────────────────────────
+      for (const f of p.facts) if (f.type === 'control_total') {
+        const ls = r.entries.filter((e) => e.company === c.id && e.date >= f.period.from && e.date <= f.period.to).flatMap((e) => e.lines).filter((l) => l.account === f.account)
+        const found = ls.reduce((s, l) => s + l.debit_cents - l.credit_cents, 0) * (f.side === 'debit' ? 1 : -1)
+        const rounded = ls.map((l) => ({ cents: l.debit_cents + l.credit_cents, each: Math.max(0, ...l.parts.map((x) => r.rounding.get(x.fact) ?? 0)) })).filter((x) => x.each > 0)
+        finish({
+          facts: [f.id], against: 'books', type: f.side, category: null, account: f.account, property: f.property ?? null, from: f.period.from, to: f.period.to, stated_cents: f.amount_cents, found_cents: found,
+          rounding_cents: roundingAllowance([...(each ? [f.amount_cents] : []), ...rounded.map((x) => x.cents)], Math.max(each, ...rounded.map((x) => x.each))), missing_months: monthRange(monthOf(f.period.from < start ? start : f.period.from), monthOf(f.period.to)).filter(short), sure: false,
+        }, f.account)
+      }
+    }
+  }
+  return out
+}
