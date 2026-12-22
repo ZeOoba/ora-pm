@@ -191,7 +191,7 @@ BEGIN
     jsonb_build_array(jsonb_build_object('account_id', pg_temp.acct(1,3), 'debit_cents', 150001), jsonb_build_object('account_id', pg_temp.acct(1,2), 'credit_cents', 150001)))$q$, b), '%does not belong%');
   PERFORM pg_temp.must_fail('change a payment', format($q$UPDATE bill_payments SET amount_cents = 1 WHERE id = %L$q$, p), '%cannot be changed%');
   PERFORM pg_temp.must_fail('delete a payment', format($q$DELETE FROM bill_payments WHERE id = %L$q$, p), '%permission denied%');
-  PERFORM pg_temp.must_fail('add a bill to an old payment', format($q$INSERT INTO bill_payment_applications (payment_id, bill_id, amount_cents) VALUES (%L, %L, 5)$q$, p, (SELECT id FROM bills WHERE bill_number = 'CM-1')), '%recorded together%');
+  PERFORM pg_temp.must_fail('add a bill to an old payment', format($q$INSERT INTO bill_payment_applications (entity_id, payment_id, bill_id, amount_cents) VALUES (pg_temp.ent(1), %L, %L, 5)$q$, p, (SELECT id FROM bills WHERE bill_number = 'CM-1')), '%recorded together%');
   PERFORM pg_temp.must_fail('change an application', $q$UPDATE bill_payment_applications SET amount_cents = 1$q$, '%permission denied%');
   PERFORM pg_temp.must_fail('a payment row with no bills and no posting', $q$INSERT INTO bill_payments (entity_id, vendor_id, payment_date, posting_date, method, account_id, amount_cents, created_by)
     VALUES (pg_temp.ent(1), 'a9200000-0000-4000-8000-000000000001', '2026-06-01', '2026-06-01', 'ach', pg_temp.acct(1,1), 5, 'x')$q$, '%do not add up%');
@@ -219,6 +219,29 @@ BEGIN
   PERFORM pg_temp.must_fail('another company''s property', format($q$SELECT ap_approve_bill(%L, 1, TRUE, 'x')$q$, d), '%does not belong to%');
   PERFORM ap_delete_bill(d);
 END $$;
+
+-- ── The month-end close: every row the check reads hangs on the company row, and an update alone locks it ──
+DO $$
+DECLARE t TEXT;
+BEGIN
+  FOREACH t IN ARRAY ARRAY['bills', 'bill_payments', 'bill_payment_applications', 'gl_account_roles'] LOOP
+    IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE contype = 'f' AND conrelid = t::regclass AND confrelid = 'gl_entities'::regclass) THEN
+      RAISE EXCEPTION '% has no foreign key to gl_entities', t;
+    END IF;
+  END LOOP;
+  IF (SELECT provolatile FROM pg_proc WHERE oid = 'close_check_bills(uuid, date)'::regprocedure) <> 's' THEN RAISE EXCEPTION 'close_check_bills is not STABLE'; END IF;
+END $$;
+CREATE OR REPLACE FUNCTION pg_temp.company_locked() RETURNS BOOLEAN LANGUAGE sql AS $$ SELECT xmax::text::bigint = pg_current_xact_id()::text::bigint % 4294967296 FROM gl_entities WHERE id = pg_temp.ent(5) $$;
+SELECT pg_temp.bill(5, 'LOCK-1', '2026-03-01', jsonb_build_array(pg_temp.line(5, 3, 700)));
+BEGIN;
+SELECT pg_temp.eq('nothing holds the company row yet', pg_temp.company_locked(), FALSE);
+UPDATE bills SET memo = 'x' WHERE bill_number = 'LOCK-1';
+SELECT pg_temp.eq('changing a draft holds it', pg_temp.company_locked(), TRUE);
+ROLLBACK;
+BEGIN;
+SELECT ap_delete_bill(id) FROM bills WHERE bill_number = 'LOCK-1';
+SELECT pg_temp.eq('deleting a draft holds it', pg_temp.company_locked(), TRUE);
+COMMIT;
 
 -- ── Randomized: 120 documents and payments per basis, compared with plain sums ──
 INSERT INTO gl_account_roles VALUES ('a9000000-0000-4000-8000-000000000003', 'accounts_payable', 'a9100000-0000-4000-8000-000000000032', 'x');

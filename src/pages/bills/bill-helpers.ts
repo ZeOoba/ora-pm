@@ -79,3 +79,8 @@ export function billStatus(b: Pick<BillRow, 'status' | 'open_cents' | 'total_cen
 /** The ledger's calendar day (US Central), as the server uses. */
 export const today = () => new Intl.DateTimeFormat('en-CA', { timeZone: 'America/Chicago', year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date())
 export const addDays = (d: string, n: number) => (/^\d{4}-\d{2}-\d{2}$/.test(d) ? new Date(Date.parse(`${d}T00:00:00Z`) + n * 86_400_000).toISOString().slice(0, 10) : d)
+/** Last day of a "YYYY-MM" month, or null when it is not one. */
+export const monthEnd = (ym: string | null) => {
+  const m = /^(\d{4})-(0[1-9]|1[0-2])$/.exec(ym ?? '')
+  return m ? new Date(Date.UTC(Number(m[1]), Number(m[2]), 0)).toISOString().slice(0, 10) : null
+}

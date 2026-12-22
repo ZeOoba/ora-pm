@@ -34,8 +34,8 @@ const TIE = {
   cash: { tone: 'neutral', text: 'Cash basis: unpaid bills are not in the ledger' }, no_account: { tone: 'warning', text: 'No accounts payable account chosen' },
 } as const
 
-export function AgedPayables({ entityId }: { entityId: string }) {
-  const [asOf, setAsOf] = useState(today())
+export function AgedPayables({ entityId, startDate }: { entityId: string; startDate?: string }) {
+  const [asOf, setAsOf] = useState(startDate ?? today())
   const query = useQuery({
     queryKey: ['ap', 'aging', entityId, asOf],
     queryFn: () => api.get<{ data: AgingCompany[] }>(`/ap/aging?as_of=${asOf}${entityId ? `&entity_id=${entityId}` : ''}`),

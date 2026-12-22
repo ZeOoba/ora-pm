@@ -23,6 +23,7 @@
 --   P6. Dates: a document posts on its own date, or on the first open day after it when that month is
 --       locked. Reports as of a date use the posting date, so a closed month's payables never change.
 --   P7. A company's basis and ledger start date are fixed once it has an approved bill.
+--   P8. Every change that can move the month-end check waits for someone signing the close (gl_entities row).
 --
 -- ORDERING: requires 0042 (and gl_first_open_date from 0028). Re-runnable. Functions pin search_path.
 -- 0043_bill_expenses_non_gl.sql makes bills visible to shared-cost recovery; it needs the app's tables.
@@ -38,7 +39,7 @@ CREATE TABLE IF NOT EXISTS bills (
   vendor_id UUID NOT NULL REFERENCES vendors(id),
   kind TEXT NOT NULL DEFAULT 'bill' CONSTRAINT bills_kind_check CHECK (kind IN ('bill', 'credit')),
   bill_number TEXT NOT NULL,
-  number_key TEXT GENERATED ALWAYS AS (regexp_replace(lower(bill_number), '[^a-z0-9]', '', 'g')) STORED,
+  number_key TEXT NOT NULL DEFAULT '', -- the number without case, spaces or punctuation; set by ap_guard_bill
   bill_date DATE NOT NULL CONSTRAINT bills_date_range CHECK (bill_date BETWEEN DATE '2000-01-01' AND DATE '2100-12-31'),
   due_date DATE NOT NULL,
   memo TEXT,
@@ -72,7 +73,7 @@ CREATE TABLE IF NOT EXISTS bill_lines (
   entity_id UUID NOT NULL,
   line_no INTEGER NOT NULL CONSTRAINT bill_lines_no_positive CHECK (line_no > 0),
   account_id UUID NOT NULL,
-  amount_cents BIGINT NOT NULL CONSTRAINT bill_lines_amount_range CHECK (amount_cents <> 0 AND abs(amount_cents) <= 99999999999),
+  amount_cents BIGINT NOT NULL CONSTRAINT bill_lines_amount_range CHECK (amount_cents <> 0 AND amount_cents >= -99999999999 AND amount_cents <= 99999999999),
   memo TEXT,
   property_id UUID REFERENCES properties(id),
   category TEXT CONSTRAINT bill_lines_category_check CHECK (category IN ('taxes', 'insurance', 'maintenance', 'utilities', 'management', 'capital', 'other')),
@@ -97,7 +98,7 @@ CREATE TABLE IF NOT EXISTS bill_payments (
   method TEXT NOT NULL CONSTRAINT bill_payments_method_check CHECK (method IN ('check', 'ach', 'wire', 'cash', 'credit_card', 'payment_network', 'other', 'credit')),
   reference TEXT,
   account_id UUID,
-  amount_cents BIGINT NOT NULL CONSTRAINT bill_payments_amount_range CHECK (abs(amount_cents) <= 999999999999),
+  amount_cents BIGINT NOT NULL CONSTRAINT bill_payments_amount_range CHECK (amount_cents >= -999999999999 AND amount_cents <= 999999999999),
   memo TEXT,
   request_id UUID UNIQUE,
   status TEXT NOT NULL DEFAULT 'posted' CONSTRAINT bill_payments_status_check CHECK (status IN ('posted', 'void')),
@@ -123,10 +124,13 @@ CREATE UNIQUE INDEX IF NOT EXISTS bill_payments_check_once ON bill_payments (acc
 -- amount_cents is positive for bills and for credits alike; the bill's kind gives the direction.
 CREATE TABLE IF NOT EXISTS bill_payment_applications (
   id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
-  payment_id UUID NOT NULL REFERENCES bill_payments(id),
-  bill_id UUID NOT NULL REFERENCES bills(id),
+  entity_id UUID NOT NULL REFERENCES gl_entities(id),
+  payment_id UUID NOT NULL,
+  bill_id UUID NOT NULL,
   amount_cents BIGINT NOT NULL CONSTRAINT bill_payment_applications_positive CHECK (amount_cents > 0),
-  CONSTRAINT bill_payment_applications_once UNIQUE (payment_id, bill_id)
+  CONSTRAINT bill_payment_applications_once UNIQUE (payment_id, bill_id),
+  CONSTRAINT bill_payment_applications_payment_fk FOREIGN KEY (entity_id, payment_id) REFERENCES bill_payments (entity_id, id),
+  CONSTRAINT bill_payment_applications_bill_fk FOREIGN KEY (entity_id, bill_id) REFERENCES bills (entity_id, id)
 );
 CREATE INDEX IF NOT EXISTS bill_payment_applications_bill_idx ON bill_payment_applications (bill_id);
 
@@ -148,10 +152,16 @@ LANGUAGE plpgsql
 SET search_path = public, pg_temp
 AS $$
 DECLARE
-  -- number_key is generated, so it is not set yet in a BEFORE trigger.
-  v_approval TEXT[] := ARRAY['status', 'approved_by', 'approved_at', 'posting_date', 'number_key'];
-  v_void TEXT[] := ARRAY['status', 'voided_by', 'voided_at', 'void_date', 'void_reason', 'number_key'];
+  v_approval TEXT[] := ARRAY['status', 'approved_by', 'approved_at', 'posting_date'];
+  v_void TEXT[] := ARRAY['status', 'voided_by', 'voided_at', 'void_date', 'void_reason'];
 BEGIN
+  -- An update or delete can change what someone signing the month-end close is looking at: wait for them.
+  IF TG_OP <> 'INSERT' THEN
+    PERFORM 1 FROM gl_entities WHERE id = OLD.entity_id FOR SHARE;
+  END IF;
+  IF TG_OP <> 'DELETE' THEN
+    NEW.number_key := regexp_replace(lower(NEW.bill_number), '[^a-z0-9]', '', 'g');
+  END IF;
   IF TG_OP = 'INSERT' THEN
     IF NEW.status <> 'draft' THEN
       RAISE EXCEPTION 'gl: a bill starts as a draft' USING ERRCODE = 'check_violation';
@@ -222,6 +232,8 @@ BEGIN
     NEW.created_at := now();
     RETURN NEW;
   END IF;
+  -- An update or delete can change what someone signing the month-end close is looking at: wait for them.
+  PERFORM 1 FROM gl_entities WHERE id = OLD.entity_id FOR SHARE;
   IF TG_OP = 'UPDATE' AND OLD.status = 'posted' AND NEW.status = 'void' AND to_jsonb(NEW) - v_void = to_jsonb(OLD) - v_void THEN
     NEW.voided_at := now();
     RETURN NEW;
@@ -860,7 +872,7 @@ BEGIN
       RAISE EXCEPTION 'gl: % has $% left; enter an amount up to that', a.bill_number, to_char(v_open / 100.0, 'FM999,999,999,990.00') USING ERRCODE = 'check_violation';
     END IF;
     v_sum := v_sum + CASE a.kind WHEN 'bill' THEN a.amount_cents ELSE -a.amount_cents END;
-    INSERT INTO bill_payment_applications (payment_id, bill_id, amount_cents) VALUES (v_id, a.bill_id, a.amount_cents);
+    INSERT INTO bill_payment_applications (entity_id, payment_id, bill_id, amount_cents) VALUES (r.entity_id, v_id, a.bill_id, a.amount_cents);
     -- Spread over what is left on each line, in proportion, to the cent (largest remainder; exact integers).
     INSERT INTO bill_payment_allocations (payment_id, bill_id, line_id, amount_cents)
       SELECT v_id, a.bill_id, z.id, z.c FROM (

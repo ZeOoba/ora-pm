@@ -1,5 +1,6 @@
 // Books › Bills: enter, approve and pay vendor bills, and see what is owed. The server and database decide every rule.
 import { useState } from 'react'
+import { useSearchParams } from 'react-router'
 import { useQueryClient } from '@tanstack/react-query'
 import { api } from '../../lib/api'
 import { formatDate } from '../../lib/format'
@@ -16,7 +17,7 @@ import { BillForm } from './BillForm'
 import { PayableAccountSetup } from './PayableAccountSetup'
 import { RecordPayment, type PayStart } from './RecordPayment'
 import { VoidDialog } from './VoidDialog'
-import { billStatus, methodLabel, money, today, type BillDetailData, type BillRow, type PaymentRow } from './bill-helpers'
+import { billStatus, methodLabel, money, monthEnd, today, type BillDetailData, type BillRow, type PaymentRow } from './bill-helpers'
 import { useCompanies } from './use-ap-data'
 
 type Screen = { at: 'list' } | { at: 'form'; bill?: BillDetailData } | { at: 'bill'; id: string } | { at: 'pay'; start?: PayStart }
@@ -48,9 +49,12 @@ const paymentColumns = (onVoid: (id: string) => void) => [
 export function BillsPage() {
   const qc = useQueryClient()
   const companies = useCompanies()
-  const [entityId, setEntityId] = useState('')
+  // The month-end close links here with ?entity=<id>&month=YYYY-MM.
+  const [params] = useSearchParams()
+  const month = monthEnd(params.get('month'))
+  const [entityId, setEntityId] = useState(params.get('entity') ?? '')
   const [tab, setTab] = useState('bills')
-  const [view, setView] = useState('open')
+  const [view, setView] = useState(month ? 'draft' : 'open')
   const [screen, setScreen] = useState<Screen>({ at: 'list' })
   const [voidPayment, setVoidPayment] = useState<string | null>(null)
   const list = () => setScreen({ at: 'list' })
@@ -92,7 +96,7 @@ export function BillsPage() {
               <DataTable<PaymentRow> key={entityId} columns={paymentColumns(setVoidPayment)} queryKey={['ap', 'payments', entityId]} searchable={false}
                 fetchPage={(q) => api.list<PaymentRow>('/ap/payments', { ...q, entity_id: entityId })} csvFilename="bill-payments" emptyTitle="No payments recorded" />
             </TabsContent>
-            <TabsContent value="aging"><AgedPayables entityId={entityId} /></TabsContent>
+            <TabsContent value="aging"><AgedPayables entityId={entityId} startDate={month ?? undefined} /></TabsContent>
           </Tabs>
         </>
       )}
