@@ -59,7 +59,9 @@ export function coverage(setup: Setup, r: RebuildResult): CoverageMonth[] {
   return months.map((m, i) => {
     const own = g.gaps.some((x) => x.company === m.company && x.month === m.month)
     const { corrections, unplaced } = g.months[i]
-    return { ...m, corrections, unplaced, state: m.state === 'incomplete' || own ? 'incomplete' : corrections.length || unplaced.length ? 'carried' : 'complete' }
+    // A printed balance the books miss, and no gap says so.
+    const stray = m.unexplained_cents !== 0 && !corrections.length && !unplaced.length
+    return { ...m, corrections, unplaced, state: m.state === 'incomplete' || own || stray ? 'incomplete' : corrections.length || unplaced.length ? 'carried' : 'complete' }
   })
 }
 
@@ -101,7 +103,7 @@ function monthsAlone(setup: Setup, r: RebuildResult): CoverageMonth[] {
       unexplained_later_payments: later,
       company: c.id, month: m, needs, unposted_count: unposted.length, unposted_cents: unposted.reduce((s, u) => s + Math.abs(u.amount_cents), 0),
       open_conflicts: conflicts.length, unexplained_cents: gap, corrections: [], unplaced: [],
-      state: needs.every((n) => n.status === 'present') && !unposted.length && !conflicts.length && !later && gap === 0 ? 'complete' : 'incomplete',
+      state: needs.every((n) => n.status === 'present') && !unposted.length && !conflicts.length && !later ? 'complete' : 'incomplete',
     })
   }
   return out

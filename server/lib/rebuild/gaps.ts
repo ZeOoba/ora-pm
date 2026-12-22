@@ -9,7 +9,7 @@ import type { Company, Fact, Setup } from './facts'
 import type { CoverageMonth } from './coverage'
 import { addDays, monthOf, monthRange, type RebuildResult } from './engine'
 import { lastDay } from './ledger'
-import { named, sayNobody } from './names'
+import { nameKey, named, sayNobody } from './names'
 
 /** What the books still need on one account, debit positive. null: the account is affected, the amount is not known. */
 export type Effect = {
@@ -114,7 +114,7 @@ export function gaps(setup: Setup, r: RebuildResult, months: CoverageMonth[]): {
         case 'loan_statement': return [loan?.principal_account, loan?.escrow_account, c.roles.loan_interest, ...touched(kind, subject)]
         case 'tax_bill': return bill(/\btax/i)
         case 'insurance_bill': return bill(/insur/i)
-        case 'invoice': return [...costs, ...(c.basis === 'accrual' ? [c.roles.payable] : [])]
+        case 'invoice': return [...(costs.length ? costs : c.accounts.filter((x) => x.type === 'expense').map((x) => x.name)), ...(c.basis === 'accrual' ? [c.roles.payable] : [])]
         case 'lease': return [...touched(kind, null), ...(c.basis === 'accrual' ? [c.roles.receivable] : []), c.categories.rent, c.roles.deposits_held]
         case 'cpa_schedule': return [c.roles.depreciation, c.roles.accumulated_depreciation, c.roles.amortization, c.roles.accumulated_amortization, ...touched(kind, null)]
         case 'owner_record': return [c.roles.distributions, c.roles.contributions]
@@ -180,8 +180,8 @@ export function gaps(setup: Setup, r: RebuildResult, months: CoverageMonth[]): {
         const [x, y] = [printed[i - 1], printed[i]]
         const off = y.cents - x.cents - between(x.date, y.date)
         if (!off || x.date === y.date) { if (off) wrong.push([addDays(x.date, -1), y.date]); continue }
-        wrong.push([x.date, y.date])
         if (!covered(x.date, y.date)) continue // the missing statement says so itself
+        wrong.push([x.date, y.date])
         if (b.kind === 'bank_statement') bankBroken.push([x.date, y.date])
         const s = r.facts.get(y.fact)!.source
         const p = ps.find((q) => y.fact.startsWith(`${q.id}:`))!
@@ -255,7 +255,37 @@ export function gaps(setup: Setup, r: RebuildResult, months: CoverageMonth[]): {
       together(`${sayNobody(text) || u.fact}|${out}|${needs}`, { month: u.month, status: 'not_posted', paper: `${cited} ("${text}"): ${u.reason}; needs ${needs}`, document: s.document,
         effects: [...effect(bank, f.amount_cents, date), ...unknown(accounts, since, null, early && accounts.includes(c.roles.prepaid) ? addDays(date, 366) : date), ...(since < date && c.basis === 'accrual' ? unknown([c.roles.payable], since, date) : [])], unplaced: [{ amount_cents: -f.amount_cents, from: since < start ? start : since, to: null }] }, u.amount_cents)
     }
-    for (const { gap, count, total } of groups.values()) if (count > 1) gap.paper += ` (${count} lines like it, ${usd(total)} in all)`
+    // The lender paid a tax or insurance bill nobody has. It is in the books when it was paid; it was owed from the bill's date.
+    if (c.basis === 'accrual') for (const e of entries) if (e.kind === 'escrow_payment') {
+      const s = r.facts.get(e.lines[0].parts[0].fact)!.source
+      const since = addDays(e.date, -60)
+      if (monthOf(since) < monthOf(e.date)) add({ month: monthOf(since < start ? start : since), status: 'missing', paper: `the bill behind ${usd(e.lines[0].debit_cents)} the lender paid on ${s.document} page ${s.page}; without it the cost is recorded on the payment date`, document: null,
+        effects: unknown([c.roles.payable, ...e.lines.filter((l) => l.debit_cents > 0).map((l) => l.account)], since, `${monthOf(e.date)}-01`), unplaced: [] })
+    }
+    // ── Papers nobody listed as expected, but whose absence shows ────────────────────────────
+    // A building is depreciated every year, and only the CPA says how much.
+    for (const y of new Set(monthRange(c.books_from, setup.through).map((m) => m.slice(0, 4)))) {
+      if (`${y}-12` > setup.through || seen.has(`cpa_schedule|null|${y}`) || mine.some((p) => p.kind === 'cpa_schedule' && p.period_start <= `${y}-12-31` && p.period_end >= `${y}-01-01`)) continue
+      const holds = [c.categories.building, c.roles.accumulated_depreciation].some((a) => a && entries.reduce((s, e) => s + (e.date <= `${y}-12-31` ? e.lines.reduce((n, l) => n + (l.account === a ? l.debit_cents - l.credit_cents : 0), 0) : 0), 0) !== 0)
+      if (holds) add({ month: `${y}-12`, status: 'missing', paper: `cpa schedule for ${y}: the company owns a building and nothing states its depreciation or the year-end entries`, document: null,
+        effects: unknown([...accountsOf('cpa_schedule', null), ...c.accounts.filter((a) => a.type === 'expense').map((a) => a.name)], `${y}-12-01`, null, `${y}-12-31`), unplaced: [] })
+    }
+    if (c.basis === 'accrual') {
+      // Money received from a tenant nobody billed: the lease is missing.
+      const billed = new Set(facts.flatMap((f) => (f.type === 'manager_charge' && f.tenant ? [`${nameKey(f.tenant)}|${monthOf(f.date)}`] : f.type === 'lease_charge' ? monthRange(monthOf(f.from), monthOf(f.to)).map((m) => `${nameKey(f.tenant)}|${m}`) : [])))
+      for (const f of facts) if ((f.type === 'deposit_item' || f.type === 'manager_receipt') && f.tenant && f.category !== 'security_deposit' && f.amount_cents > 0 && r.postedOn.has(f.id)) {
+        const m = monthOf(f.date)
+        if ([addDays(`${m}-01`, -1), `${m}-01`, addDays(`${m}-28`, 5)].some((d) => billed.has(`${nameKey(f.tenant!)}|${monthOf(d)}`))) continue
+        together(`tenant|${nameKey(f.tenant)}`, { month: m, status: 'missing', paper: `the lease or charges for ${f.tenant}: ${usd(f.amount_cents)} received on ${f.source.document} page ${f.source.page}, and nothing says what was billed`, document: null, effects: unknown([c.roles.receivable, ...accountsOf('lease', null).filter((a) => a !== c.roles.deposits_held)], `${m}-01`), unplaced: [] }, f.amount_cents)
+      }
+      // A vendor that billed in each of the last six months and not in this one. If the bill exists, its payment shows it within weeks.
+      const vendors = new Map<string, { name: string; category: string; months: Set<string> }>()
+      for (const f of facts) if (f.type === 'bill') { const k = `${nameKey(f.vendor)}|${f.category}`; const v = vendors.get(k) ?? { name: f.vendor, category: f.category, months: new Set<string>() }; v.months.add(monthOf(f.date)); vendors.set(k, v) }
+      const all = monthRange(c.books_from, setup.through)
+      for (const v of vendors.values()) for (let i = 6; i < all.length; i++) if (!v.months.has(all[i]) && all.slice(i - 6, i).every((m) => v.months.has(m))) {
+        add({ month: all[i], status: 'missing', paper: `the ${v.name} bill for ${all[i]}: it billed in each of the six months before`, document: null, effects: unknown([c.categories[v.category], c.roles.payable], `${all[i]}-01`, addDays(`${all[i]}-01`, 90)), unplaced: [] })
+      }
+    }
     // Another company's statement shows money to or from this one, and this one's own statement is missing.
     for (const e of r.entries) if (e.company !== c.id && e.kind === 'affiliate_transfer' && e.match.startsWith('one bank statement')) {
       const o = setup.companies.find((x) => x.id === e.company)!
@@ -273,6 +303,8 @@ export function gaps(setup: Setup, r: RebuildResult, months: CoverageMonth[]): {
       const accounts = fs.flatMap((f) => (f.type === 'bank_transaction' ? [] : wouldPost(c, r, f).map(([a]) => a)))
       if (accounts.length || x.statements.length) add({ month: x.month, status: 'conflicting', paper: `${x.note} (${x.statements.map((s) => `${s.document} page ${s.page}: ${usd(s.amount_cents)}`).join('; ')})`, document: x.statements[0]?.document ?? null, effects: unknown(accounts, `${x.month}-01`), unplaced: [] })
     }
+
+    for (const { gap, count, total } of groups.values()) if (count > 1) gap.paper += ` (${count} lines like it, ${usd(total)} in all)`
 
     // ── Month by month ───────────────────────────────────────────────────────────────────────
     const re = c.roles.retained_earnings!
