@@ -73,6 +73,8 @@ describe('security deposits', () => {
     } finally { await sb.pg.exec('ROLLBACK') }
     expect((await sb.pg.query(`SELECT ok FROM close_check_deposits('${E(1)}', '2026-11-30')`)).rows).toEqual([{ ok: false }])
     // Voided: the payment goes, the balance returns.
+    // Its payment is deleted, so a void in a later month would leave November short for good.
+    expect(await call(`/api/deposits/events/${id('f', 4)}/void`, { body: { void_date: '2026-12-01', reason: 'wrong lease' } })).toMatchObject({ status: 422, error: expect.stringContaining('in the month of the application') })
     expect((await call(`/api/deposits/events/${id('f', 4)}/void`, { body: { void_date: '2026-11-06', reason: 'wrong lease' } })).status).toBe(200)
     expect((await call(`/api/deposits/leases/${L(13)}`)).data).toMatchObject({ tenant_owes_cents: 30000 })
     expect((await call(`/api/deposits/events/${id('f', 4)}/void`, { body: { void_date: '2026-11-06', reason: 'again' } })).status).toBe(409)
@@ -120,6 +122,9 @@ describe('owner funds', () => {
     await setup()
     const loan = (n: number, amount: string, treatment = 'loan', from = 1, to = 2) => ({ body: { kind: 'intercompany', treatment, id: id('7', n), from: side(from), to: side(to), transfer_date: '2026-11-02', amount } })
     expect((await call('/api/owner-funds/transfers', loan(1, '5000.00'))).status).toBe(201)
+    // Resent after a lost answer: the same request is one transfer, a changed one is refused, never "recorded".
+    expect((await call('/api/owner-funds/transfers', loan(1, '5000.00'))).status).toBe(201)
+    expect((await call('/api/owner-funds/transfers', { body: { ...loan(1, '5000.00').body, from: { entity_id: E(1), account_id: A(1, 6) } } })).status).toBe(409)
     expect(await call('/api/owner-funds/transfers', loan(2, '5000.01', 'repayment', 2, 1))).toMatchObject({ status: 422, error: expect.stringContaining('$0.01 more') })
     expect((await call('/api/owner-funds/transfers', loan(3, '2000.00', 'repayment', 2, 1))).status).toBe(201)
     await sb.pg.exec(`SELECT gl_lock_period('${E(2)}', '2026-10-01', 't')`)

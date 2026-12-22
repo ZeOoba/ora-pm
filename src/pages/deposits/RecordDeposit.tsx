@@ -36,7 +36,7 @@ export function RecordDeposit({ leases, available, accounts, initialLease, onClo
     mutationFn: () => api.post('/deposits/events', {
       kind, id, lease_id: leaseId, event_date: date, amount: clean, reference: reference || null, memo: memo || null,
       ...(k.accountTypes ? { account_id: accountId } : {}), ...(kind === 'transferred_lease' ? { to_lease_id: toLease } : {}),
-      ...(kind === 'received' && separate.trim() ? { separate_reason: separate } : {}),
+      ...(kind === 'received' && askSeparate && separate.trim() ? { separate_reason: separate } : {}),
     }),
     onSuccess: () => { toast.success('Recorded'); onDone() },
     onError: (e: Error) => { if (/separate money/.test(e.message)) setAskSeparate(true) },
@@ -53,13 +53,13 @@ export function RecordDeposit({ leases, available, accounts, initialLease, onClo
         </DialogHeader>
         <form onSubmit={(e) => { e.preventDefault(); if (ready && !save.isPending) save.mutate() }}>
           <Field label="Lease" htmlFor="dep-lease" required>
-            <Select id="dep-lease" value={leaseId} onChange={(e) => setLeaseId(e.target.value)}>
+            <Select id="dep-lease" value={leaseId} onChange={(e) => { setLeaseId(e.target.value); setSeparate(''); setAskSeparate(false); save.reset() }}>
               <option value="">Choose a lease</option>
               {leases.map(leaseOption)}
             </Select>
           </Field>
           <Field label="What happened" htmlFor="dep-kind" required hint={k.effect}>
-            <Select id="dep-kind" value={kind} onChange={(e) => { setKind(e.target.value as DepositKind); setAccountId(''); setAskSeparate(false); save.reset() }}>
+            <Select id="dep-kind" value={kind} onChange={(e) => { setKind(e.target.value as DepositKind); setAccountId(''); setSeparate(''); setAskSeparate(false); save.reset() }}>
               {KINDS.map((x) => <option key={x.kind} value={x.kind}>{x.label}</option>)}
             </Select>
           </Field>
