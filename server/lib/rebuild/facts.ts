@@ -12,7 +12,7 @@ export const FACTS_FORMAT = 'rebuild-facts/1'
 export const SETUP_FORMAT = 'rebuild-setup/1'
 
 const text = z.string().trim().min(1).max(500)
-const key = z.string().regex(/^[A-Za-z0-9._-]{1,80}$/, 'Use letters, digits, dot, dash or underscore')
+const key = z.string().regex(/^[A-Za-z0-9_-][A-Za-z0-9._-]{0,79}$/, 'Use letters, digits, dash or underscore, and dots after the first character')
 const date = z.string().refine(isRealIsoDate, 'Must be a real YYYY-MM-DD date')
 const month = z.string().regex(/^\d{4}-(0[1-9]|1[0-2])$/, 'Must be YYYY-MM')
 const cents = z.number().int().safe().refine((n) => Math.abs(n) <= 1e14, 'too large')

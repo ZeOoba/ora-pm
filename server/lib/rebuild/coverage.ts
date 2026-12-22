@@ -1,6 +1,7 @@
 // Source-paper rebuild: which papers each company-month has, and what a missing one prevents.
 import type { Company, Setup } from './facts'
 import { addDays, monthRange, type RebuildResult } from './engine'
+import { gaps } from './gaps'
 import { lastDay } from './ledger'
 
 export type PaperNeed = {
@@ -13,8 +14,14 @@ export type PaperNeed = {
 }
 export type CoverageMonth = {
   company: string; month: string
-  /** complete: every paper is here and everything on them is in the books. */
-  state: 'complete' | 'incomplete'
+  /**
+   * complete: every paper is here, everything on them is in the books, and so was everything before.
+   * carried: this month's own papers are all here and posted, but a gap from an earlier month is still in its balances.
+   */
+  state: 'complete' | 'carried' | 'incomplete'
+  /** What is known about the difference each open gap leaves in this month's balances. Never posted. */
+  corrections: { account: string; amount_cents: number | null; gaps: string[] }[]
+  unplaced: { amount_cents: number; gap: string }[]
   needs: PaperNeed[]
   unposted_count: number
   unposted_cents: number
@@ -47,6 +54,17 @@ function dayGaps(spans: { from: string; to: string }[], from: string, to: string
 }
 
 export function coverage(setup: Setup, r: RebuildResult): CoverageMonth[] {
+  const months = monthsAlone(setup, r)
+  const g = gaps(setup, r, months)
+  return months.map((m, i) => {
+    const own = g.gaps.some((x) => x.company === m.company && x.month === m.month)
+    const { corrections, unplaced } = g.months[i]
+    return { ...m, corrections, unplaced, state: m.state === 'incomplete' || own ? 'incomplete' : corrections.length || unplaced.length ? 'carried' : 'complete' }
+  })
+}
+
+/** Each month by its own papers only. */
+function monthsAlone(setup: Setup, r: RebuildResult): CoverageMonth[] {
   const out: CoverageMonth[] = []
   const need = (c: Company, kind: string, subject: string | null, from: string, to: string, everyDay: boolean): PaperNeed => {
     const ps = r.papers.filter((p) => p.company === c.id && p.kind === kind && (subject === null || p.subject === subject) && p.period_start <= to && p.period_end >= from)
@@ -82,7 +100,7 @@ export function coverage(setup: Setup, r: RebuildResult): CoverageMonth[] {
     out.push({
       unexplained_later_payments: later,
       company: c.id, month: m, needs, unposted_count: unposted.length, unposted_cents: unposted.reduce((s, u) => s + Math.abs(u.amount_cents), 0),
-      open_conflicts: conflicts.length, unexplained_cents: gap,
+      open_conflicts: conflicts.length, unexplained_cents: gap, corrections: [], unplaced: [],
       state: needs.every((n) => n.status === 'present') && !unposted.length && !conflicts.length && !later && gap === 0 ? 'complete' : 'incomplete',
     })
   }
@@ -94,26 +112,43 @@ const usd = (cents: number) => `${cents < 0 ? '-' : ''}$${(Math.abs(cents) / 100
 /** The coverage report people read. */
 export function coverageMarkdown(setup: Setup, r: RebuildResult, months: CoverageMonth[]): string {
   const name = new Map(setup.companies.map((c) => [c.id, c.name]))
-  const out = ['# Rebuild coverage', '', `Through ${setup.through}. ${months.filter((m) => m.state === 'complete').length} of ${months.length} company-months are complete.`, '']
-  out.push('| Company | Complete | Papers missing | Unreadable or partial | Not posted | Open conflicts |', '|---|---|---|---|---|---|')
+  const count = (state: CoverageMonth['state'], ms = months) => ms.filter((m) => m.state === state).length
+  const list = gaps(setup, r, months).gaps
+  const out = ['# Rebuild coverage', '', `Through ${setup.through}. Of ${months.length} company-months, ${count('complete')} are complete, ${count('carried')} lack only what an earlier month lacks, and ${count('incomplete')} have a paper of their own missing or in doubt.`, '']
+  out.push('| Company | Complete | Earlier gap only | Papers missing | Unreadable or partial | Not posted | Open conflicts |', '|---|---|---|---|---|---|---|')
   for (const c of setup.companies) {
     const ms = months.filter((m) => m.company === c.id)
     const n = (s: string[]) => ms.flatMap((m) => m.needs).filter((x) => s.includes(x.status)).length
-    out.push(`| ${c.name} | ${ms.filter((m) => m.state === 'complete').length} of ${ms.length} | ${n(['missing'])} | ${n(['unreadable', 'partial'])} | ${usd(ms.reduce((s, m) => s + m.unposted_cents, 0))} | ${ms.reduce((s, m) => s + m.open_conflicts, 0)} |`)
+    out.push(`| ${c.name} | ${count('complete', ms)} of ${ms.length} | ${count('carried', ms)} | ${n(['missing'])} | ${n(['unreadable', 'partial'])} | ${usd(ms.reduce((s, m) => s + m.unposted_cents, 0))} | ${ms.reduce((s, m) => s + m.open_conflicts, 0)} |`)
   }
   if (r.rejected.length) out.push('', '## Papers refused', '', ...r.rejected.map((x) => `- ${x.document} (${x.paper}): ${x.problems.join('; ')}`))
-  const open = months.filter((m) => m.state === 'incomplete')
+  if (list.length) out.push('', '## What to find or decide', '', 'Each item keeps later months open until it is settled. Amounts are what the books still need, debit positive. None of this is posted.')
+  for (const c of setup.companies) {
+    const mine = list.filter((g) => g.company === c.id)
+    if (!mine.length) continue
+    out.push('', `### ${c.name}`, '')
+    for (const g of mine) {
+      const known = g.effects.filter((e) => e.amount_cents !== null).map((e) => `${e.account} ${usd(e.amount_cents!)}`)
+      const open = [...new Set(g.effects.filter((e) => e.amount_cents === null).map((e) => e.account))]
+      const loose = g.unplaced.map((u) => `${usd(u.amount_cents)} on an account the paper will tell`)
+      out.push(`- **${g.month}** \`${g.id}\` ${g.paper}.${known.length ? ` Known: ${known.join(', ')}.` : ''}${loose.length ? ` ${loose.join(', ')}.` : ''}${open.length ? ` May change: ${open.join(', ')}.` : ''}`)
+    }
+  }
+  const odd = r.notUsed.filter((u) => u.reason.startsWith('dated') || u.reason.startsWith('no receipt'))
+  if (odd.length) out.push('', '## Read but not used', '', 'Check these dates; a misread year puts a paper outside the books. The full list is in `not-used.json`.', '', ...odd.map((u) => `- ${name.get(u.company)}: ${usd(u.amount_cents)}, ${r.facts.get(u.fact)?.source.document ?? u.fact}: ${u.reason}`))
+  const open = months.filter((m) => m.state !== 'complete')
   if (open.length) out.push('', '## Months that are not complete')
   for (const m of open) {
-    out.push('', `### ${name.get(m.company)}, ${m.month}`, '')
+    out.push('', `### ${name.get(m.company)}, ${m.month}${m.state === 'carried' ? ' (own papers all here)' : ''}`, '')
     for (const n of m.needs) if (n.status !== 'present') out.push(`- ${n.kind.replace(/_/g, ' ')}${n.subject ? ` (${n.subject})` : ''}: ${n.status}, ${n.detail}. ${n.prevents}`)
-    for (const u of r.unposted) if (u.company === m.company && u.month === m.month) {
-      const s = r.facts.get(u.fact)?.source
-      out.push(`- Not posted: ${usd(u.amount_cents)}, ${s?.document ?? u.fact} page ${s?.page ?? '?'}: ${u.reason}. Needs ${u.needs}.`)
-    }
     if (m.unexplained_later_payments) out.push(`- ${m.unexplained_later_payments} payment(s) in the next 60 days have no bill. If a bill is dated in this month, its cost is missing here.`)
-    for (const x of r.conflicts) if (x.company === m.company && x.month === m.month && !x.resolved) out.push(`- Conflict \`${x.id}\`: ${x.note} ${x.statements.map((s) => `${s.document} page ${s.page} says ${usd(s.amount_cents)}`).join('; ')}.`)
     for (const t of r.tieouts) if (t.company === m.company && t.month === m.month && t.unexplained_cents) out.push(`- ${t.what} (${t.subject}) on ${t.date}: the paper says ${usd(t.paper_cents)}, the books ${usd(t.books_cents)}, ${usd(t.waiting_cents)} is waiting, ${usd(t.unexplained_cents)} is unexplained.`)
+    const known = m.corrections.filter((x) => x.amount_cents !== null).map((x) => `${x.account} ${usd(x.amount_cents!)}`)
+    const vague = m.corrections.filter((x) => x.amount_cents === null).map((x) => x.account)
+    if (known.length) out.push(`- The books still need: ${known.join(', ')}.`)
+    if (vague.length) out.push(`- Not known: ${vague.join(', ')}.`)
+    const ids = [...new Set([...m.corrections.flatMap((x) => x.gaps), ...m.unplaced.map((u) => u.gap)])]
+    if (ids.length) out.push(`- Because of: ${ids.map((g) => `\`${g}\``).join(', ')}.`)
   }
   return `${out.join('\n')}\n`
 }

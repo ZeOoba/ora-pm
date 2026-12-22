@@ -7,9 +7,9 @@ import { pathToFileURL } from 'node:url'
 import { PaperSchema, SetupSchema, checkSetup, coverage, detect, ledgerLines, monthRange, rebuild, trialBalanceAt, type Paper, type Setup } from '../../server/lib/rebuild'
 import { generateWorld, type World } from './generator'
 import { option } from './private-paths'
-import { printFindings, scoreFindings, scoreTrialBalances, type Balances, type FindingScore } from './score'
+import { printExplained, printFindings, scoreExplained, scoreFindings, scoreTrialBalances, type Balances, type ExplainedScore, type FindingScore, type StatedGaps } from './score'
 
-export function rebuiltBalances(setup: Setup, papers: Paper[]): { balances: Map<string, Balances>; incompleteFrom: Map<string, string> } {
+export function rebuiltBalances(setup: Setup, papers: Paper[]): { balances: Map<string, Balances>; incompleteFrom: Map<string, string>; stated: StatedGaps[] } {
   const r = rebuild(setup, papers)
   const balances = new Map<string, Balances>()
   const incompleteFrom = new Map<string, string>()
@@ -17,8 +17,9 @@ export function rebuiltBalances(setup: Setup, papers: Paper[]): { balances: Map<
     const lines = ledgerLines(r.entries, c.id)
     for (const m of monthRange(c.books_from, setup.through)) balances.set(`${c.id}/${m}`, new Map(trialBalanceAt(lines, c, m).map((x) => [x.account, x.net_cents])))
   }
-  for (const m of coverage(setup, r)) if (m.state === 'incomplete' && !(incompleteFrom.get(m.company)! <= m.month)) incompleteFrom.set(m.company, m.month)
-  return { balances, incompleteFrom }
+  const months = coverage(setup, r)
+  for (const m of months) if (m.state !== 'complete' && !(incompleteFrom.get(m.company)! <= m.month)) incompleteFrom.set(m.company, m.month)
+  return { balances, incompleteFrom, stated: months }
 }
 
 export function parseWorld(w: World): { setup: Setup; papers: Paper[] } {
@@ -50,20 +51,27 @@ export function damage(papers: Paper[], seed: number): Paper[] {
   })
 }
 
-export type Evaluation = { worlds: number; months: number; tied: number; damagedMonths: number; damagedTied: number; silentlyWrong: string[]; findings: FindingScore; cleanFalseAlarms: number }
+export type Evaluation = { worlds: number; months: number; tied: number; damagedMonths: number; damagedTied: number; silentlyWrong: string[]; explained: ExplainedScore; fullDoubted: number; findings: FindingScore; cleanFalseAlarms: number }
+
+const lower = (m: Map<string, Balances>) => new Map([...m].map(([k, b]) => [k, new Map([...b].map(([a, n]) => [a.toLowerCase(), n]))]))
 
 export function evaluate(seeds: number[], heldOut: boolean): Evaluation {
-  const out: Evaluation = { worlds: seeds.length, months: 0, tied: 0, damagedMonths: 0, damagedTied: 0, silentlyWrong: [], cleanFalseAlarms: 0, findings: null as unknown as FindingScore }
+  const out: Evaluation = { worlds: seeds.length, months: 0, tied: 0, damagedMonths: 0, damagedTied: 0, silentlyWrong: [], explained: { months: 0, tied: 0, toTheCent: 0, named: 0, unexplained: 0, carried: 0, accountsStated: 0, accountsStatedWrong: 0, centsOff: 0, centsStated: 0, doubted: 0, open: [] }, fullDoubted: 0, cleanFalseAlarms: 0, findings: null as unknown as FindingScore }
   const all = { found: [] as Parameters<typeof scoreFindings>[0], planted: [] as Parameters<typeof scoreFindings>[1], looks: [] as NonNullable<Parameters<typeof scoreFindings>[2]> }
   for (const seed of seeds) {
     const w = generateWorld(seed, { wording: heldOut ? 'held-out' : 'tuning' })
     const { setup, papers } = parseWorld(w)
     const hidden = truthBalances(w)
-    const full = scoreTrialBalances(rebuiltBalances(setup, papers).balances, hidden)
+    const whole = rebuiltBalances(setup, papers)
+    const full = scoreTrialBalances(whole.balances, hidden)
+    out.fullDoubted += scoreExplained(lower(whole.balances), lower(hidden), whole.stated).doubted
     out.months += full.months; out.tied += full.tied
     const broken = rebuiltBalances(setup, damage(papers, seed))
     const part = scoreTrialBalances(broken.balances, hidden)
     out.damagedMonths += part.months; out.damagedTied += part.tied
+    const x = scoreExplained(lower(broken.balances), lower(hidden), broken.stated)
+    for (const k of ['months', 'tied', 'toTheCent', 'named', 'unexplained', 'carried', 'accountsStated', 'accountsStatedWrong', 'centsOff', 'centsStated', 'doubted'] as const) out.explained[k] += x[k]
+    out.explained.open.push(...x.open.map((o) => ({ ...o, company: `${seed}/${o.company}` })))
     // Wrong is acceptable only when the coverage report says something is missing by then.
     for (const d of part.differences) if (!(broken.incompleteFrom.get(d.company)! <= d.month)) out.silentlyWrong.push(`seed ${seed} ${d.company} ${d.month} ${d.account}`)
     // Ids are unique only inside one world.
@@ -86,6 +94,8 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
   console.log(`${e.worlds} worlds, ${heldOut ? 'held-out' : 'tuning'} wording`)
   console.log(`rebuild with every paper: ${e.tied} of ${e.months} company-months tied to the cent`)
   console.log(`rebuild with papers missing or damaged: ${e.damagedTied} of ${e.damagedMonths} tied; wrong without a warning: ${e.silentlyWrong.length}`)
+  console.log(printExplained(e.explained, args.includes('--detail')).join('\n'))
+  console.log(`every paper present, tied, but said to have a gap: ${e.fullDoubted}`)
   if (args.includes('--detail')) console.log(e.silentlyWrong.slice(0, 30).join('\n'))
   console.log(`findings on books with no errors: ${e.cleanFalseAlarms}`)
   console.log(printFindings(e.findings, args.includes('--detail')).join('\n'))
