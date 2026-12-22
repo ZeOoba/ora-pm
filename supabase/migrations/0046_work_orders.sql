@@ -202,7 +202,7 @@ LANGUAGE sql IMMUTABLE
 SET search_path = public, pg_temp
 AS $$ SELECT to_char(p_cents / 100.0, 'FM$999,999,999,990.00') $$;
 
--- W1. Mirrored by TRANSITIONS in server/lib/work-orders.ts (tests/db/work-orders-0046.test.ts compares them).
+-- W1. Mirrored by TRANSITIONS in server/lib/work-orders.ts (tests/routes/work-orders.test.ts compares them).
 CREATE OR REPLACE FUNCTION wo_can_move(p_from TEXT, p_to TEXT) RETURNS BOOLEAN
 LANGUAGE sql IMMUTABLE
 SET search_path = public, pg_temp
