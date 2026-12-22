@@ -627,7 +627,7 @@ BEGIN
     ELSIF v_old.status <> 'draft' THEN
       RAISE EXCEPTION 'gl: bill % is already %; void it to correct it', v_old.bill_number, v_old.status USING ERRCODE = 'restrict_violation';
     ELSIF v_old.version IS DISTINCT FROM r.version THEN
-      RAISE EXCEPTION 'gl: someone changed this bill since you opened it; open it again' USING ERRCODE = 'serialization_failure';
+      RAISE EXCEPTION 'gl: someone changed this bill since you opened it; open it again' USING ERRCODE = 'check_violation';
     END IF;
     v_id := r.id;
     DELETE FROM bill_lines WHERE bill_id = v_id;
@@ -713,7 +713,7 @@ BEGIN
   ELSIF b.status <> 'draft' THEN
     RAISE EXCEPTION 'gl: bill % is already %', b.bill_number, b.status USING ERRCODE = 'restrict_violation';
   ELSIF b.version IS DISTINCT FROM p_version THEN
-    RAISE EXCEPTION 'gl: someone changed this bill since you opened it; open it again' USING ERRCODE = 'serialization_failure';
+    RAISE EXCEPTION 'gl: someone changed this bill since you opened it; open it again' USING ERRCODE = 'check_violation';
   END IF;
   SELECT * INTO e FROM gl_entities WHERE id = b.entity_id FOR SHARE;
   IF e.ledger_start_date IS NULL THEN
