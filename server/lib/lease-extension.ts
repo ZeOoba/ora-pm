@@ -3,6 +3,7 @@
 // Turns "the lease now runs to X at these rents" into the exact schedule rows to retire and add, which
 // extend_lease() (migration 0042) applies in one transaction. The billing engine is run over every affected
 // month first: an extension that could not bill is refused here, before anything is written.
+import { GAP_CURRENT_MONTH_FROM_DAY } from './billing-gaps'
 import { computeScheduledLines, hasSchedule, isoDayNumber, type ConcessionRow, type LeaseSchedule, type RecurringChargeRow, type RentScheduleRow } from './rent-schedule'
 
 export interface ExtensionInput {
@@ -29,8 +30,10 @@ export interface ExtensionState {
   others: { tenant: string; status: string; start_date: string; end_date: string }[]
   /** Option and termination notice dates still ahead. */
   openNotices: string[]
-  /** Last day an active CPI rule applies, or null when there is none. */
-  cpiUntil: string | null
+  /** Active CPI rules; applies_until null means the rule has no end of its own. */
+  cpiRules: { applies_until: string | null }[]
+  /** CPI adjustments due with no new rent entered (the critical_dates view); a new rent row clears the reminder. */
+  openCpi: string[]
 }
 
 /** copy_of: the retired row this one continues (keeps its source, type, description and charge code). */
@@ -48,8 +51,10 @@ export interface ExtensionPlan {
 export interface MonthTotal { period: string; total: number }
 export interface ExtensionPreview {
   rent: { effective_start: string; effective_end: string; base_rent_monthly: number }[]
-  /** Months in the added term that have already passed: nothing posts them automatically. */
+  /** Months in the added term whose billing run is over: nothing posts them automatically. */
   past_months: MonthTotal[]
+  /** This month, while its billing run can still post it (days 1-3); posting it by hand too would bill twice. */
+  open_month: MonthTotal | null
   next_month: MonthTotal | null
   warnings: string[]
 }
@@ -68,6 +73,10 @@ const periodOf = (m: number) => `${Math.floor(m / 12)}-${String((m % 12) + 1).pa
 const MAX_YEARS = 30
 /** 2027-03-01 -> Mar 1, 2027: these messages are read by a person. */
 const say = (iso: string) => new Date(`${iso}T00:00:00Z`).toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric', timeZone: 'UTC' })
+
+/** One charge across its rows: 0020 and 0035 allow one active 'other' row per day for a code and for a description. */
+const sameCharge = (a: RecurringChargeRow, b: RecurringChargeRow) => a.type === b.type
+  && (a.type !== 'other' || (a.charge_code !== null && a.charge_code === b.charge_code) || a.description.trim().toLowerCase() === b.description.trim().toLowerCase())
 
 export function planLeaseExtension(s: ExtensionState, inp: ExtensionInput, today: string): ExtensionResult {
   const no = (problem: string): ExtensionResult => ({ problem })
@@ -130,9 +139,16 @@ export function planLeaseExtension(s: ExtensionState, inp: ExtensionInput, today
     if (newCam > 0) plan.insert_recurring.push({ copy_of: null, effective_start: from, effective_end: inp.new_end_date, amount_monthly: newCam })
   }
   // Everything else that ran to the old end keeps running. A row that ended earlier was ended on purpose.
+  const uncovered: string[] = []
   for (const r of activeRec) {
     if (camChanges && r.type === 'cam_estimate') continue
     if (r.effective_end < lease.end_date || r.effective_end >= inp.new_end_date) continue
+    // The same charge may already have a later row; running this one over it would bill two at once.
+    const next = activeRec.filter((o) => sameCharge(o, r) && o.effective_start > r.effective_end).map((o) => o.effective_start).sort()[0]
+    if (next) {
+      if (next > addDays(r.effective_end, 1)) uncovered.push(`${r.description} has no amount from ${say(addDays(r.effective_end, 1))} to ${say(addDays(next, -1))}, so it will not bill then.`)
+      continue
+    }
     plan.supersede_recurring.push(r.id)
     plan.insert_recurring.push({ copy_of: r.id, effective_start: r.effective_start, effective_end: inp.new_end_date, amount_monthly: r.amount_monthly })
   }
@@ -170,8 +186,10 @@ export function planLeaseExtension(s: ExtensionState, inp: ExtensionInput, today
   // A month the old term ended inside may already be billed in part; it gets its own warning below.
   const splitMonth = monthIndex(latestStart) === monthIndex(lease.end_date) && monthIndex(lease.end_date) <= thisMonth
   for (let m = monthIndex(latestStart) + (splitMonth ? 1 : 0); m <= Math.min(thisMonth, monthIndex(inp.new_end_date)); m++) past.push(month(m))
+  const runOpen = Number(today.slice(8)) < GAP_CURRENT_MONTH_FROM_DAY
+  const openMonth = runOpen && past.at(-1)?.period === periodOf(thisMonth) ? past.pop()! : null
 
-  const warnings: string[] = []
+  const warnings: string[] = [...uncovered]
   if (splitMonth) {
     warnings.push(`The old term ended ${say(lease.end_date)}, partway through a month. If that month was already billed, its remaining days will not bill by themselves.`)
   }
@@ -181,8 +199,13 @@ export function planLeaseExtension(s: ExtensionState, inp: ExtensionInput, today
   for (const c of after.concessions) {
     if (c.period_end >= from) warnings.push(`A concession still applies from ${say(c.period_start)} to ${say(c.period_end)}: ${c.reason}.`)
   }
-  if (s.cpiUntil !== null && s.cpiUntil < inp.new_end_date) {
-    warnings.push(`This lease has a CPI increase that stops ${say(s.cpiUntil)}. If it continues, enter each new rent when it is known.`)
+  for (const d of s.openCpi) {
+    if (steps.some((r) => r.effective_start === d)) continue
+    warnings.push(`A CPI increase was due ${say(d)} and no new rent was entered for it. Saving can clear that reminder. If the increase is owed, go back and add it as a rent starting ${say(d)}.`)
+  }
+  for (const r of s.cpiRules) {
+    if (r.applies_until === null || r.applies_until >= inp.new_end_date) warnings.push('This lease has a CPI increase that continues in the new term. The rents above are fixed amounts, so enter each CPI increase when it is known.')
+    else warnings.push(`This lease has a CPI increase that stops ${say(r.applies_until)}. If it continues, enter each new rent when it is known.`)
   }
   if (s.openNotices.length > 0) warnings.push(`Notice dates from the old term stay on file: ${s.openNotices.map(say).join('; ')}.`)
 
@@ -192,6 +215,7 @@ export function planLeaseExtension(s: ExtensionState, inp: ExtensionInput, today
       rent: after.rent.filter((r) => r.effective_end >= from).map(({ effective_start, effective_end, base_rent_monthly }) => ({ effective_start, effective_end, base_rent_monthly }))
         .sort((a, b) => a.effective_start.localeCompare(b.effective_start)),
       past_months: past,
+      open_month: openMonth,
       next_month: thisMonth + 1 <= monthIndex(inp.new_end_date) && totals.has(periodOf(thisMonth + 1)) ? month(thisMonth + 1) : null,
       warnings,
     },

@@ -12,12 +12,14 @@ interface MonthTotal { period: string; total: number }
 interface Preview {
   rent: { effective_start: string; effective_end: string; base_rent_monthly: number }[]
   past_months: MonthTotal[]
+  open_month: MonthTotal | null
+  review_id: string
   next_month: MonthTotal | null
   warnings: string[]
 }
 
 /** Review step: exactly what the server's billing engine says the extension will do. */
-export function ExtensionReview({ preview, newEnd }: { preview: Preview; newEnd: string }) {
+export function ExtensionReview({ preview, newEnd }: { preview: Omit<Preview, 'review_id'>; newEnd: string }) {
   return (
     <div className="space-y-4 text-sm text-navy">
       <p>The lease will end <strong>{formatDate(newEnd)}</strong>.</p>
@@ -30,9 +32,12 @@ export function ExtensionReview({ preview, newEnd }: { preview: Preview; newEnd:
         ))}
       </dl>
       {preview.next_month && <p>{monthLabel(preview.next_month.period)} will bill {formatCurrency(preview.next_month.total)}, including CAM and other monthly charges.</p>}
+      {preview.open_month && (
+        <p>{monthLabel(preview.open_month.period)} ({formatCurrency(preview.open_month.total)}) may still bill automatically in the next few days. Don&apos;t post it by hand before the 4th.</p>
+      )}
       {preview.past_months.length > 0 && (
         <div className="rounded-md border border-status-warning/30 bg-status-warning/5 p-3">
-          <p className="font-medium">These months have already started or passed. Saving doesn&apos;t bill them:</p>
+          <p className="font-medium">Billing for these months is over. Saving doesn&apos;t bill them:</p>
           <ul>
             {preview.past_months.map((m) => <li key={m.period}>{monthLabel(m.period)}: {formatCurrency(m.total)}</li>)}
           </ul>
@@ -61,7 +66,7 @@ export function ExtendLease({ lease }: { lease: ExtensionLease }) {
     mutationFn: (body) => api.post<{ data: Preview }>(`${path}/preview`, body),
     onSuccess: (res, body) => setReviewed({ body, preview: res.data }),
   })
-  const save = useMutation<unknown, Error, ExtensionBody>({
+  const save = useMutation<unknown, Error, ExtensionBody & { review_id: string }>({
     mutationFn: (body) => api.post(path, body),
     onSuccess: () => {
       // End dates and rent feed most pages (rent roll, renewals, critical dates, unbilled leases).
@@ -142,7 +147,7 @@ export function ExtendLease({ lease }: { lease: ExtensionLease }) {
             <div className="mt-4 flex gap-3">
               {reviewed ? (
                 <>
-                  <Button type="button" disabled={save.isPending} onClick={() => save.mutate(reviewed.body)}>{save.isPending ? 'Saving…' : 'Save extension'}</Button>
+                  <Button type="button" disabled={save.isPending} onClick={() => save.mutate({ ...reviewed.body, review_id: reviewed.preview.review_id })}>{save.isPending ? 'Saving…' : 'Save extension'}</Button>
                   <Button type="button" variant="ghost" disabled={save.isPending} onClick={() => { setReviewed(null); save.reset() }}>Back</Button>
                 </>
               ) : (

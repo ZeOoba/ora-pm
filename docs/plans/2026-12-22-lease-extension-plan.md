@@ -41,8 +41,11 @@ lease past its end date, so an extended tenant silently stops being billed.
 |---|---|
 | CAM stops at the old end date while rent continues | rule 4; engine check and a test on the first new month |
 | A month bills twice after the rows are replaced | billing keys are lease + month + type or `charge_code`; tested |
+| Saved with figures nobody reviewed | the save must carry the preview's `review_id`, a hash of the rows, terms and plan |
+| Posted by hand and then by the billing run | in the run's window (days 1-3) the current month is shown apart, as may still bill |
 | Saved twice, or saved over someone else's change | `expected_end_date` and row ids compared under the lock; second save returns 409 |
 
 Load: one person, about 140 leases, one lease per call. Nothing bottlenecks at this scale.
 
-Deploy: apply 0042 first, then merge (CI refuses a deploy with an unapplied migration). 0042 only adds a function.
+Deploy: merge, apply 0042 (DB Migrate only runs from `main`), then rerun CI on `main`, which refuses to deploy while
+0042 is unapplied. 0042 only adds a function.

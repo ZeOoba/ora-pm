@@ -24,9 +24,10 @@ describe('Extend lease form', () => {
   })
   it('names months without a time-zone shift', () => { expect(monthLabel('2027-01')).toBe('January 2027') })
   it('says which months saving does not bill', () => {
-    const html = renderToStaticMarkup(<ExtensionReview newEnd="2028-12-31" preview={{ rent: [{ effective_start: '2026-10-01', effective_end: '2028-12-31', base_rent_monthly: 1100 }], past_months: [{ period: '2026-10', total: 1200 }], next_month: { period: '2027-01', total: 1200 }, warnings: ['Look here'] }} />)
+    const html = renderToStaticMarkup(<ExtensionReview newEnd="2028-12-31" preview={{ rent: [{ effective_start: '2026-10-01', effective_end: '2028-12-31', base_rent_monthly: 1100 }], past_months: [{ period: '2026-10', total: 1200 }], open_month: { period: '2026-12', total: 1300 }, next_month: { period: '2027-01', total: 1200 }, warnings: ['Look here'] }} />)
     expect(html).toContain('October 2026: $1,200')
     expect(html).toContain('January 2027 will bill')
+    expect(html).toMatch(/December 2026 \(\$1,300(\.00)?\) may still bill automatically/)
     expect(html).toContain('Look here')
   })
 })

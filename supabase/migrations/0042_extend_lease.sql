@@ -10,7 +10,8 @@
 --
 --   - Retired rows are superseded, never edited or deleted. A row continued under new dates (copy_of) keeps its
 --     source, type, description and charge_code, so a month already billed keeps its key (0035).
---   - renewals: the lease is tracked to its new end date and starts a new cycle.
+--   - renewals: the lease is tracked to its new end date and starts a new cycle; what the old cycle held (status,
+--     terms, notes) moves into lease_amendments.changes, which the tenant portal does not read.
 --   - lease_critical_dates: the lease's own derived expiration and rent-step dates are replaced; notice dates and
 --     everything a person or an abstract entered are left alone.
 --   - lease_amendments.description is visible in the tenant portal: it holds only the new end date.
@@ -34,6 +35,7 @@ DECLARE
   v_ids uuid[];
   v_other uuid;
   v_amend uuid;
+  v_renewal jsonb;
 BEGIN
   IF p IS NULL OR jsonb_typeof(p) <> 'object' THEN
     RAISE EXCEPTION 'extend_lease: payload must be a json object';
@@ -41,6 +43,7 @@ BEGIN
   v_new_end := (p->>'new_end_date')::date;
   v_from := (p->>'effective_date')::date;
   IF v_new_end IS NULL OR v_from IS NULL OR (p->>'lease_id') IS NULL OR (p->>'expected_end_date') IS NULL
+     OR (p->>'expected_base_rent') IS NULL OR (p->>'expected_cam') IS NULL
      OR (p->>'base_rent_today') IS NULL OR (p->>'cam_today') IS NULL
      OR jsonb_typeof(p->'expected_rent_ids') IS DISTINCT FROM 'array' OR jsonb_typeof(p->'expected_recurring_ids') IS DISTINCT FROM 'array'
      OR jsonb_typeof(p->'supersede_rent') IS DISTINCT FROM 'array' OR jsonb_typeof(p->'supersede_recurring') IS DISTINCT FROM 'array'
@@ -139,13 +142,17 @@ BEGIN
   UPDATE leases SET end_date = v_new_end, base_rent_monthly = (p->>'base_rent_today')::numeric, cam_estimate_monthly = (p->>'cam_today')::numeric
    WHERE id = v_l.id;
 
+  SELECT jsonb_build_object('status', status, 'expiration_date', expiration_date, 'target_decision_date', target_decision_date, 'proposed_terms', proposed_terms, 'notes', notes)
+    INTO v_renewal FROM renewals WHERE lease_id = v_l.id;
+
   INSERT INTO lease_amendments (lease_id, effective_date, description, changes)
   VALUES (v_l.id, v_from, 'Lease extended to ' || to_char(v_new_end, 'FMMonth FMDD, YYYY'),
-          jsonb_build_object('kind', 'extension', 'previous_end_date', v_l.end_date, 'new_end_date', v_new_end, 'rent', p->'insert_rent', 'recurring', p->'insert_recurring'))
+          jsonb_build_object('kind', 'extension', 'previous_end_date', v_l.end_date, 'new_end_date', v_new_end, 'rent', p->'insert_rent', 'recurring', p->'insert_recurring', 'previous_renewal', v_renewal))
   RETURNING id INTO v_amend;
 
   INSERT INTO renewals (lease_id, expiration_date, status) VALUES (v_l.id, v_new_end, 'tracking')
-  ON CONFLICT (lease_id) DO UPDATE SET expiration_date = EXCLUDED.expiration_date, status = 'tracking', target_decision_date = NULL, updated_at = now();
+  ON CONFLICT (lease_id) DO UPDATE SET expiration_date = EXCLUDED.expiration_date, status = 'tracking', target_decision_date = NULL,
+    proposed_terms = NULL, notes = NULL, updated_at = now();
 
   DELETE FROM lease_critical_dates
    WHERE lease_id = v_l.id AND source = 'derived' AND (kind = 'expiration' OR (kind = 'rent_step' AND critical_date >= v_from));

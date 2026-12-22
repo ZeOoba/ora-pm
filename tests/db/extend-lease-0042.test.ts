@@ -44,7 +44,7 @@ beforeEach(async () => {
     INSERT INTO tenants (id, name) VALUES ('${T1}', 'Co'), ('${T2}', 'Next Co');
     INSERT INTO leases (id, tenant_id, unit_id, start_date, end_date, base_rent_monthly, cam_estimate_monthly, status)
       VALUES ('${L}', '${T1}', '${UNIT}', '2022-01-01', '2026-12-31', 1000, 100, 'active');
-    INSERT INTO renewals (lease_id, expiration_date, status, target_decision_date) VALUES ('${L}', '2026-12-31', 'executed', '2026-09-01');
+    INSERT INTO renewals (lease_id, expiration_date, status, target_decision_date, proposed_terms, notes) VALUES ('${L}', '2026-12-31', 'declined', '2026-09-01', '{"rent": 999}', 'Old note');
   `)
 })
 afterEach(async () => { await db.exec('ROLLBACK') })
@@ -58,7 +58,7 @@ async function state(): Promise<ExtensionState> {
     lease,
     rent: await rows<Rent>(`SELECT id, effective_start::text, effective_end::text, base_rent_monthly::float8, superseded_at::text FROM lease_rent_schedule WHERE lease_id = '${L}'`),
     recurring: await rows<Rec>(`SELECT id, type, charge_code, description, amount_monthly::float8, effective_start::text, effective_end::text, superseded_at::text FROM lease_recurring_charges WHERE lease_id = '${L}'`),
-    concessions: [], others: [], openNotices: [], cpiUntil: null,
+    concessions: [], others: [], openNotices: [], cpiRules: [], openCpi: [],
   }
 }
 const INPUT: ExtensionInput = {
@@ -130,7 +130,8 @@ describe('extend_lease (0042)', () => {
       { d: '2028-06-30', kind: 'option_notice', description: 'Renewal option notice deadline' },
       { d: '2028-12-31', kind: 'expiration', description: 'Lease expiration' },
     ])
-    expect(await rows(`SELECT expiration_date::text AS d, status, target_decision_date FROM renewals`)).toEqual([{ d: '2028-12-31', status: 'tracking', target_decision_date: null }])
+    expect(await rows(`SELECT expiration_date::text AS d, status, target_decision_date, proposed_terms, notes FROM renewals`)).toEqual([{ d: '2028-12-31', status: 'tracking', target_decision_date: null, proposed_terms: null, notes: null }])
+    expect(await rows(`SELECT changes->'previous_renewal'->>'notes' AS n, changes->'previous_renewal'->>'status' AS s FROM lease_amendments`)).toEqual([{ n: 'Old note', s: 'declined' }])
     expect(await rows(`SELECT effective_date::text AS d, description FROM lease_amendments`)).toEqual([{ d: '2027-01-01', description: 'Lease extended to December 31, 2028' }])
     expect(await rows(`SELECT count(*)::int AS n FROM charges`)).toEqual([{ n: 0 }])
   })
@@ -156,6 +157,29 @@ describe('extend_lease (0042)', () => {
     await db.exec(`UPDATE leases SET status = 'terminated' WHERE id = '${L}'`)
     expect((await call(p)).outcome).toBe('not_active')
     expect(await rows(`SELECT count(*)::int AS n FROM lease_rent_schedule`)).toEqual([{ n: 0 }])
+  })
+  it('compares each expected value on its own, and refuses a request without them', async () => {
+    const p = await payload()
+    expect((await call({ ...p, expected_end_date: '2026-11-30' })).outcome).toBe('changed')
+    expect((await call({ ...p, expected_base_rent: 999 })).outcome).toBe('changed')
+    expect((await call({ ...p, expected_cam: 99 })).outcome).toBe('changed')
+    for (const k of ['expected_base_rent', 'expected_cam', 'expected_end_date', 'base_rent_today', 'cam_today']) {
+      await db.exec('SAVEPOINT s')
+      await expect(call({ ...p, [k]: null })).rejects.toThrow(/missing a required field/)
+      await db.exec('ROLLBACK TO SAVEPOINT s')
+    }
+    expect(await rows(`SELECT count(*)::int AS n FROM lease_rent_schedule`)).toEqual([{ n: 0 }])
+  })
+  it('shows today\'s rent and CAM on the lease, and replaces old rent-step dates', async () => {
+    await db.exec(`INSERT INTO lease_critical_dates (lease_id, critical_date, kind, description, source) VALUES
+      ('${L}', '2026-03-01', 'rent_step', 'Past step', 'derived'), ('${L}', '2026-11-01', 'rent_step', 'Replaced step', 'derived')`)
+    await call(await payload({ cam_estimate_monthly: 130, rent_steps: [{ effective_start: '2026-10-01', base_rent_monthly: 1500 }] }))
+    expect(await rows(`SELECT base_rent_monthly::float8 AS rent, cam_estimate_monthly::float8 AS cam FROM leases WHERE id = '${L}'`)).toEqual([{ rent: 1500, cam: 130 }])
+    expect(await rows(`SELECT critical_date::text AS d FROM lease_critical_dates WHERE kind = 'rent_step' ORDER BY 1`)).toEqual([{ d: '2026-03-01' }, { d: '2026-10-01' }])
+  })
+  it('leaves the lease showing the old CAM until a future change starts', async () => {
+    await call(await payload({ cam_estimate_monthly: 130 }))
+    expect(await rows(`SELECT cam_estimate_monthly::float8 AS cam FROM leases WHERE id = '${L}'`)).toEqual([{ cam: 100 }])
   })
   it('raises when the plan leaves a day without rent', async () => {
     const p = await payload()

@@ -5,7 +5,7 @@ import {
 } from '../lib/schemas'
 import { dbError } from '../lib/api-error'
 import { scheduledLeaseEditProblem, type LeaseMoneyFields, type LeaseScheduleShape } from '../lib/lease-edit-guard'
-import { planLeaseExtension, type ExtensionInput, type ExtensionState } from '../lib/lease-extension'
+import { planLeaseExtension, type ExtensionInput, type ExtensionPlan, type ExtensionPreview, type ExtensionState } from '../lib/lease-extension'
 import { parseListQuery, listErrorResponse } from '../lib/list-query'
 
 type Env = { SUPABASE_URL: string; SUPABASE_SERVICE_ROLE_KEY: string }
@@ -127,15 +127,16 @@ async function loadExtensionState(db: ReturnType<typeof getDb>, id: string, toda
     .select('id, status, unit_id, start_date, end_date, base_rent_monthly, cam_estimate_monthly').eq('id', id).maybeSingle()
   if (error) return { error }
   if (!lease) return { missing: true }
-  const [rent, recurring, concessions, others, notices, cpi] = await Promise.all([
+  const [rent, recurring, concessions, others, notices, cpi, cpiDue] = await Promise.all([
     db.from('lease_rent_schedule').select('id, effective_start, effective_end, base_rent_monthly, superseded_at').eq('lease_id', id),
     db.from('lease_recurring_charges').select('id, type, charge_code, description, amount_monthly, effective_start, effective_end, superseded_at').eq('lease_id', id),
     db.from('lease_concessions').select('charge_type, period_start, period_end, kind, value, reason, clause_ref, superseded_at').eq('lease_id', id),
     db.from('leases').select('id, status, start_date, end_date, tenants(name)').eq('unit_id', lease.unit_id).neq('id', id).in('status', ['active', 'pending']),
     db.from('lease_critical_dates').select('critical_date').eq('lease_id', id).in('kind', ['option_notice', 'termination_notice']).gte('critical_date', today).order('critical_date'),
     db.from('lease_escalation_rules').select('applies_until').eq('lease_id', id).eq('kind', 'cpi').is('superseded_at', null),
+    db.from('critical_dates').select('critical_date').eq('lease_id', id).eq('date_type', 'cpi_adjustment').order('critical_date'),
   ])
-  const readErr = rent.error ?? recurring.error ?? concessions.error ?? others.error ?? notices.error ?? cpi.error
+  const readErr = rent.error ?? recurring.error ?? concessions.error ?? others.error ?? notices.error ?? cpi.error ?? cpiDue.error
   if (readErr) return { error: readErr }
   // PostgREST may return NUMERIC as a string; the engine refuses anything but a finite number.
   const state: ExtensionState = {
@@ -148,9 +149,18 @@ async function loadExtensionState(db: ReturnType<typeof getDb>, id: string, toda
       tenant: (o.tenants as unknown as { name: string } | null)?.name ?? 'Another tenant',
     })),
     openNotices: (notices.data ?? []).map((n) => n.critical_date as string),
-    cpiUntil: (cpi.data ?? []).map((r) => (r.applies_until as string | null) ?? lease.end_date).sort().at(-1) ?? null,
+    cpiRules: (cpi.data ?? []).map((r) => ({ applies_until: r.applies_until as string | null })),
+    openCpi: (cpiDue.data ?? []).map((r) => r.critical_date as string),
   }
   return { state }
+}
+
+/** Identifies exactly what was reviewed: the stored rows, the terms entered and the resulting plan. */
+async function reviewId(state: ExtensionState, input: ExtensionInput, result: { plan: ExtensionPlan; preview: ExtensionPreview }): Promise<string> {
+  const sorted = (rows: unknown[]) => rows.map((r) => JSON.stringify(r)).sort()
+  const text = JSON.stringify([state.lease, sorted(state.rent), sorted(state.recurring), sorted(state.concessions), input, sorted(result.plan.insert_rent), sorted(result.plan.insert_recurring), result.plan.base_rent_today, result.plan.cam_today, result.preview.next_month, result.preview.past_months, result.preview.open_month, sorted(result.preview.warnings)])
+  const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(text))
+  return [...new Uint8Array(digest)].map((b) => b.toString(16).padStart(2, '0')).join('')
 }
 
 const EXTEND_REFUSALS: Record<string, { status: 404 | 409; error: string }> = {
@@ -166,7 +176,8 @@ async function handleExtension(c: Context<{ Bindings: Env }>, save: boolean) {
   const id = c.req.param('id') as string
   if (!/^[0-9a-f-]{36}$/i.test(id)) return c.json({ error: 'Lease not found' }, 404)
   const db = getDb(c.env)
-  const input: ExtensionInput = parsed.data
+  const { review_id: reviewed, ...input } = parsed.data
+  if (save && !reviewed) return c.json({ error: 'Review the extension before saving it.' }, 422)
   const today = new Intl.DateTimeFormat('en-CA', { timeZone: 'America/New_York' }).format(new Date())
   const loaded = await loadExtensionState(db, id, today)
   if ('error' in loaded) return dbError(c, loaded.error, 'Failed to read the lease')
@@ -174,7 +185,9 @@ async function handleExtension(c: Context<{ Bindings: Env }>, save: boolean) {
   const { state } = loaded
   const result = planLeaseExtension(state, input, today)
   if ('problem' in result) return c.json({ error: result.problem }, 409)
-  if (!save) return c.json({ data: result.preview })
+  const current = await reviewId(state, input, result)
+  if (!save) return c.json({ data: { ...result.preview, review_id: current } })
+  if (reviewed !== current) return c.json({ error: 'Something on this lease changed after you reviewed it. Go back and review it again.' }, 409)
 
   const active = (rows: { id: string; superseded_at?: string | null }[]) => rows.filter((r) => !r.superseded_at).map((r) => r.id)
   const { data, error } = await db.rpc('extend_lease', {

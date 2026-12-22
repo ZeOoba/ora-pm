@@ -342,6 +342,8 @@ export const LeaseExtensionSchema = z.object({
   cam_estimate_monthly: monthlyLeaseAmount(nonNegativeAmount).nullish(),
   option_notice_date: isoDate.nullish(),
   option_notice_description: z.string().max(300).nullish(),
+  /** The review_id the preview returned; required to save. */
+  review_id: z.string().regex(/^[0-9a-f]{64}$/).nullish(),
 }).strict()
 
 // Lease notice insert (POST /leases/:id/notices) — lease_id comes from the

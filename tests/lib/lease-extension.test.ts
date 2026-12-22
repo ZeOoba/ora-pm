@@ -5,7 +5,7 @@ import { computeScheduledLines } from '../../server/lib/rent-schedule'
 const TODAY = '2026-12-22'
 const flat = (over: Partial<ExtensionState['lease']> = {}): ExtensionState => ({
   lease: { id: 'L', status: 'active', start_date: '2022-01-01', end_date: '2026-12-31', base_rent_monthly: 1000, cam_estimate_monthly: 100, ...over },
-  rent: [], recurring: [], concessions: [], others: [], openNotices: [], cpiUntil: null,
+  rent: [], recurring: [], concessions: [], others: [], openNotices: [], cpiRules: [], openCpi: [],
 })
 const input = (over: Partial<ExtensionInput> = {}): ExtensionInput => ({
   expected_end_date: '2026-12-31', new_end_date: '2028-12-31',
@@ -138,12 +138,51 @@ describe('planLeaseExtension: a lease with a schedule', () => {
   it('warns about a concession, a CPI rule and notice dates from the old term', () => {
     const s = sched()
     s.concessions = [{ charge_type: 'rent', period_start: '2026-12-01', period_end: '2027-01-31', kind: 'full_waiver', value: null, reason: 'Free month', superseded_at: null }]
-    s.cpiUntil = '2026-12-31'
+    s.cpiRules = [{ applies_until: '2026-12-31' }]
     s.openNotices = ['2027-03-01']
     const w = ok(s, input()).preview.warnings.join('\n')
     expect(w).toMatch(/Free month/)
     expect(w).toMatch(/CPI/)
     expect(w).toMatch(/Mar 1, 2027/)
+  })
+})
+
+describe('planLeaseExtension: review findings', () => {
+  it('lists this month apart while its billing run can still post it (days 1-3), and as missed after', () => {
+    const at = (today: string) => {
+      const r = planLeaseExtension(flat(), input(), today)
+      if ('problem' in r) throw new Error(r.problem)
+      return [r.preview.open_month, r.preview.past_months]
+    }
+    const jan = { period: '2027-01', total: 1200 }
+    expect(at('2027-01-01')).toEqual([jan, []])
+    expect(at('2027-01-03')).toEqual([jan, []])
+    expect(at('2027-01-04')).toEqual([null, [jan]])
+    expect(at('2027-02-02')).toEqual([{ period: '2027-02', total: 1200 }, [jan]])
+  })
+  it('warns about a CPI increase nobody entered, unless a rent starts that day', () => {
+    const s = { ...flat(), openCpi: ['2026-07-01'] }
+    expect(ok(s, input()).preview.warnings.join(' ')).toMatch(/CPI increase was due Jul 1, 2026/)
+    const i = input({ rent_steps: [{ effective_start: '2026-07-01', base_rent_monthly: 1050 }, { effective_start: '2027-01-01', base_rent_monthly: 1100 }] })
+    expect(ok(s, i).preview.warnings.join(' ')).not.toMatch(/was due/)
+  })
+  it('does not say an open-ended CPI rule stops', () => {
+    const w = ok({ ...flat(), cpiRules: [{ applies_until: null }] }, input()).preview.warnings.join(' ')
+    expect(w).toMatch(/continues/)
+    expect(w).not.toMatch(/stops/)
+  })
+  it.each([['same code', 'tax', 'Tax 2027'], ['same description', 'tax-2', ' tax ']])('extends only the last row of a charge that already has a later one (%s)', (_n, code, description) => {
+    const row = (id: string, charge_code: string, d: string, amount_monthly: number, effective_start: string, effective_end: string) =>
+      ({ id, type: 'other' as const, charge_code, description: d, amount_monthly, effective_start, effective_end, superseded_at: null })
+    const s: ExtensionState = { ...flat(),
+      rent: [{ id: 'r', effective_start: '2022-01-01', effective_end: '2026-12-31', base_rent_monthly: 1000, superseded_at: null }],
+      recurring: [row('a', 'tax', 'Tax', 50, '2022-01-01', '2026-12-31'), row('b', code, description, 60, '2027-01-01', '2027-12-31')] }
+    expect(ok(s, input()).plan.supersede_recurring).toEqual(['b'])
+    expect(bill(s, input(), 2026, 12)['other:tax']).toBe(50)
+    expect(bill(s, input(), 2027, 1)[`other:${code}`]).toBe(60)
+    expect(bill(s, input(), 2028, 12)[`other:${code}`]).toBe(60)
+    s.recurring[1].effective_start = '2027-03-01'
+    expect(ok(s, input()).preview.warnings.join(' ')).toMatch(/Tax has no amount from Jan 1, 2027 to Feb 28, 2027/)
   })
 })
 
