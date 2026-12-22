@@ -49,6 +49,8 @@ const SOURCES = ['server', 'functions', 'src'].flatMap((d) => sourceFiles(join(R
 type Schema = { columns: Map<string, Set<string>>; fks: { from: string; to: string; name: string; cols: string[] }[] }
 let db: PGlite
 let schema: Schema
+// One scan of the whole app, shared by the checks below (it is the slow part, and it grows with the app).
+let scan: Extraction
 
 beforeAll(async () => {
   db = new PGlite({ extensions: { btree_gist } })
@@ -62,6 +64,7 @@ beforeAll(async () => {
            array(SELECT a.attname::text FROM unnest(c.conkey) k JOIN pg_attribute a ON a.attrelid = c.conrelid AND a.attnum = k) AS cols
     FROM pg_constraint c WHERE c.contype = 'f' AND c.connamespace = 'public'::regnamespace`)
   schema = { columns, fks: fk.rows.map((r) => ({ from: r.src, to: r.dst, name: r.name, cols: r.cols })) }
+  scan = extractColumnRefs(SOURCES)
 }, 120_000)
 afterAll(async () => { await db?.close() })
 
@@ -143,18 +146,16 @@ describe('the check itself', () => {
 
 describe('every column the app names exists after all migrations', () => {
   it('has no column, table or embed that no migration creates', () => {
-    const x = extractColumnRefs(SOURCES)
-    expect(problems(x, schema)).toEqual([])
+    expect(problems(scan, schema)).toEqual([])
   })
 
   it('still covers the app (a parser regression would otherwise pass silently)', () => {
-    const x = extractColumnRefs(SOURCES)
-    const tables = new Set(x.refs.map((r) => r.table))
+    const tables = new Set(scan.refs.map((r) => r.table))
     // Floors sit below today's counts; raise them when coverage grows, never lower them to pass.
-    expect(x.refs.length).toBeGreaterThanOrEqual(FLOOR_REFS)
+    expect(scan.refs.length).toBeGreaterThanOrEqual(FLOOR_REFS)
     expect(tables.size).toBeGreaterThanOrEqual(FLOOR_TABLES)
     // billing reads these through exported constants; losing them means constant resolution broke.
-    for (const c of ['charge_code', 'amount_monthly', 'superseded_at']) expect(x.refs.some((r) => r.table === 'lease_recurring_charges' && r.column === c)).toBe(true)
+    for (const c of ['charge_code', 'amount_monthly', 'superseded_at']) expect(scan.refs.some((r) => r.table === 'lease_recurring_charges' && r.column === c)).toBe(true)
   })
 })
 

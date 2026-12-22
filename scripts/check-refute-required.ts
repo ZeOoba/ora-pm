@@ -145,6 +145,16 @@ export const FINANCIAL_SOURCE_PATHS: ReadonlySet<string> = new Set([
   'server/lib/close.ts',
   'server/lib/compare.ts',
   'server/lib/rebuild.ts',
+  'server/lib/rebuild/facts.ts',
+  'server/lib/rebuild/ledger.ts',
+  'server/lib/rebuild/engine.ts',
+  'server/lib/rebuild/coverage.ts',
+  'server/lib/rebuild/books.ts',
+  'server/lib/rebuild/detectors.ts',
+  'server/lib/rebuild/names.ts',
+  'server/lib/rebuild/index.ts',
+  'scripts/rebuild/score.ts',
+  'scripts/rebuild/private-paths.ts',
 ])
 
 // Tables whose schema/view/index changes are financial: charges (what tenants owe), payments
