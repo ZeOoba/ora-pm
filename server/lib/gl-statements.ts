@@ -221,8 +221,8 @@ export function coverFlow(b: Book, from: string, to: string): Cover {
   return base
 }
 function bookWarnings(books: Book[]): string[] {
-  return books.filter((b) => started(b) && !b.openingDate).map((b) =>
-    `${b.entity.name} has no opening balance. Its figures show only what has been entered since the ledger began, which is right only for a new company.`)
+  const names = books.filter((b) => started(b) && !b.openingDate).map((b) => b.entity.name)
+  return names.length ? [`No opening balance for ${names.join(', ')}. The figures show only what has been entered since the ledger began, which is right only for a new company.`] : []
 }
 
 // ── How accounts are treated ─────────────────────────────────────────────────────────────────────
