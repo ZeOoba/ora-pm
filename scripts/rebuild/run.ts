@@ -6,8 +6,8 @@
 //
 // Both folders must be outside this repository. What goes in the data folder: docs/rebuild.md.
 import { createHash } from 'node:crypto'
-import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs'
-import { join } from 'node:path'
+import { existsSync, mkdirSync, readFileSync, readdirSync, statSync, writeFileSync } from 'node:fs'
+import { basename, join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import {
   PaperSchema, ResolutionsSchema, SetupSchema, bookCompany, checkSetup, coverage, coverageMarkdown, detect, gaps, monthRange, parseQbJournal, rebuild,
@@ -34,7 +34,9 @@ export function loadPapers(data: string): { papers: Paper[]; refused: { file: st
   const dir = join(data, 'facts')
   const papers: Paper[] = []
   const refused: { file: string; problems: string[] }[] = []
-  for (const file of readdirSync(dir, { recursive: true }).map(String).filter((f) => f.endsWith('.json')).sort()) {
+  for (const file of readdirSync(dir, { recursive: true }).map(String).sort()) {
+    if (basename(file).startsWith('.') || statSync(join(dir, file)).isDirectory()) continue
+    if (!file.endsWith('.json')) { refused.push({ file, problems: ['its name does not end in .json, so it was not read'] }); continue }
     let raw: unknown
     try { raw = readJson(join(dir, file)) } catch (e) { refused.push({ file, problems: [(e as Error).message] }); continue }
     const parsed = PaperSchema.safeParse(raw)
@@ -166,8 +168,10 @@ export async function writeSample(out: string, seed: number): Promise<string[]> 
 export async function main(args: string[]): Promise<string[]> {
   const need = (n: string) => { const v = option(args, n); if (!v) throw new Error(`--${n} is required`); return v }
   const out = requireOutsideRepository(need('out'), 'output')
+  requireOutsideRepository(join(out, 'trial-balances'), 'output')
   if (args[0] === 'sample') return writeSample(out, Number(option(args, 'seed') ?? 1))
   const data = requireOutsideRepository(need('data'), 'data')
+  for (const d of ['facts', 'papers']) requireOutsideRepository(join(data, d), d)
   if (isInside(out, data) || isInside(data, out)) throw new Error('the output folder and the data folder must be separate')
   if (args[0] === 'rebuild') return runRebuild(data, out)
   if (args[0] === 'detect') return runDetect(data, out, requireOutsideRepository(option(args, 'books') ?? join(data, 'books'), 'books'))
