@@ -48,7 +48,8 @@
 --   O2. It covers money paid out (refunds, a transfer to a new owner) only. A deposit used for damages never
 --       became cash, so on a cash company that income is not earned: void that record and bill the damages,
 --       with the void dated no later than the day the return posts (deposit_void_by). Already voided on a later
---       day: the return is dated that day or later.
+--       day: the return is dated that day or later. The same for the void of a refund nobody has decided on, and of a
+--       deposit applied to rent, whose payment goes with it.
 --   The decision is asked for whenever deposit money already left the lease; the run posts nothing if the
 --   deposit turns out not to be short. Without the decision the run stops as before, for ACH too. An accrual company needs none of
 --   this: the return puts the amount back in receivables. A deposit applied to rent needs none either:
@@ -349,11 +350,13 @@ BEGIN
     (76, 'gl_close_unassigned(date)', 1,
       $o$AND y.payment_date >= p_month AND y.payment_date < (p_month + interval '1 month')::date)$o$,
       $n$AND ((y.payment_date >= p_month AND y.payment_date < (p_month + interval '1 month')::date) OR (y.returned_on >= p_month AND y.returned_on < (p_month + interval '1 month')::date)))$n$),
-    -- O2: the void must not come after the return posts, or the days between stay short for good.
+    -- O2: the void must not come after the return posts, or the days between stay short for good. (A refund a person
+    -- already decided the tenant owes back is covered day by day.)
     (77, 'deposit_void(uuid,date,text,text)', 1,
       $o$  IF v.payment_id IS NOT NULL THEN
     PERFORM 1 FROM payments WHERE id = v.payment_id FOR UPDATE;$o$,
-      $n$  IF v.kind IN ('applied_damages', 'transferred_lease') AND p_void_date > deposit_void_by(v.entity_id, v.lease_id, v.event_date) THEN
+      $n$  IF v.kind NOT IN ('received', 'interest') AND NOT (v.kind IN ('refunded', 'transferred_owner') AND EXISTS (SELECT 1 FROM deposit_owed_back o WHERE o.lease_id = v.lease_id))
+     AND p_void_date > deposit_void_by(v.entity_id, v.lease_id, v.event_date) THEN
     RAISE EXCEPTION 'gl: a payment behind this deposit was returned and is not in the books yet. Date this void % or earlier, so the deposit is never short', deposit_void_by(v.entity_id, v.lease_id, v.event_date) USING ERRCODE = 'check_violation';
   END IF;
   IF v.payment_id IS NOT NULL THEN
@@ -377,7 +380,7 @@ BEGIN
 END;
 $migration$;
 
--- The last day a deposit used for damages or moved can be voided: the day its returned payment will post
+-- The last day a refund, use or move of a deposit can be voided: the day its returned payment will post
 -- (NULL: no returned payment is waiting, cash companies only).
 CREATE OR REPLACE FUNCTION deposit_void_by(p_entity_id UUID, p_lease_id UUID, p_event_date DATE) RETURNS DATE
 LANGUAGE sql STABLE
@@ -412,12 +415,13 @@ BEGIN
     why := 'The balance brought over from QuickBooks already settles this tenant''s account through ' || v_bf || '. If QuickBooks had the return by then, it is already in that balance and there is nothing to record. If not, use '
       || (v_bf + 1) || ' or later, and give the bank''s own date in the reason.';
   END IF;
-  -- O2: what this payment's deposit was used for is already void. Before that day the deposit would be short.
+  -- O2: what this payment's deposit was used for, or its refund, is already void. Before that day the deposit would
+  -- be short, and with the refund void there is nothing left for the tenant to owe back.
   SELECT max(d.voided_on) INTO v_void FROM deposit_events d JOIN gl_entities g ON g.id = d.entity_id AND g.accounting_basis = 'cash'
-   WHERE d.lease_id = v_p.lease_id AND d.kind IN ('applied_damages', 'transferred_lease') AND d.voided_on > gl_first_open_date(d.entity_id, GREATEST(d.event_date, v_p.payment_date));
+   WHERE d.lease_id = v_p.lease_id AND d.kind IN ('refunded', 'transferred_owner', 'applied_rent', 'applied_damages', 'transferred_lease') AND d.voided_on > gl_first_open_date(d.entity_id, GREATEST(d.event_date, v_p.payment_date));
   IF v_void > earliest AND (SELECT u.total FROM deposit_unpaid(v_p.lease_id, gl_today(), p_payment_id) u) > 0 THEN
     earliest := v_void;
-    why := 'The deposit this payment paid was used or moved, and that record was voided on ' || v_void || '. Use ' || v_void || ' or later, and give the bank''s own date in the reason.';
+    why := 'The deposit this payment paid was refunded, used or moved, and that record was voided on ' || v_void || '. Use ' || v_void || ' or later, and give the bank''s own date in the reason.';
   END IF;
 END;
 $$;

@@ -87,3 +87,40 @@ describe.each(['accrual', 'cash'] as const)('%s company', (basis) => {
     expect(await sql(`SELECT sum(debit_cents - credit_cents)::int n FROM gl_journal_lines WHERE entity_id = '${E}'`)).toEqual([{ n: 0 }])
   })
 })
+
+describe('cash company: the payment behind a deposit comes back, and what the deposit was used for was voided on a later day', () => {
+  beforeEach(async () => { await sb.reset(); await company('cash') })
+  const USES = [['refunded', { account_id: A(1) }], ['applied_rent', {}], ['applied_damages', { account_id: A(8) }]] as const
+  const paid = async (kind: string, extra: object, method: string) => {
+    await charge(1, 1, 'security_deposit', '2026-11-01'); await pay(1, 1, '2026-11-02', method)
+    if (kind === 'applied_rent') await charge(2, 1, 'rent', '2026-11-05')
+    expect((await run()).status).toBe(201)
+    await deposit(kind, 1, '2026-11-10', extra)
+  }
+
+  it.each(USES)('%s, voided first: the return cannot be dated before that void', async (kind, extra) => {
+    await paid(kind, extra, 'check')
+    expect(await voidIt(1, '2026-11-20')).toMatchObject({ status: 200 })
+    const back = (returned_on: string) => call(`/payments/${id('5', 1)}/return`, { returned_on, reason: 'Not enough funds' })
+    expect(await back('2026-11-12')).toMatchObject({ status: 422, error: expect.stringContaining('2026-11-20') })
+    expect((await back('2026-11-20')).status).toBe(201)
+    expect(await run()).toMatchObject({ status: 201, data: { waiting: [] } })
+  })
+
+  it.each(USES)('%s, returned first and not posted: the void cannot be dated after the return', async (kind, extra) => {
+    await paid(kind, extra, 'ach_stripe')
+    await sb.pg.exec(`SET session_replication_role = replica; UPDATE payments SET stripe_status = 'returned', status_changed_at = '2026-11-12T18:00:00Z' WHERE id = '${id('5', 1)}'; SET session_replication_role = DEFAULT;`)
+    expect(await voidIt(1, '2026-11-20')).toMatchObject({ status: 422, error: expect.stringContaining('2026-11-12') })
+    expect((await voidIt(1, '2026-11-12')).status).toBe(200)
+    expect(await run()).toMatchObject({ status: 201, data: { waiting: [] } })
+  })
+
+  it('a refund whose return was already decided can be voided on any day; what is owed back follows', async () => {
+    await sb.pg.exec(`INSERT INTO gl_accounts (id, entity_id, qb_name, account_type) VALUES ('${A(9)}', '${E}', 'Due from tenants', 'asset')`)
+    await paid('refunded', { account_id: A(1) }, 'check')
+    expect((await call(`/payments/${id('5', 1)}/return`, { returned_on: '2026-11-12', reason: 'Not enough funds', owe_back_account_id: A(9) })).status).toBe(201)
+    expect((await voidIt(1, '2026-11-20')).status).toBe(200)
+    expect(await run()).toMatchObject({ status: 201 })
+    expect((await sql<{ a: string; b: string }>(`SELECT gl_account_balance('${E}', '${A(9)}', '2026-11-15')::text a, gl_account_balance('${E}', '${A(9)}', '2026-11-30')::text b`))[0]).toEqual({ a: '100000', b: '0' })
+  })
+})
