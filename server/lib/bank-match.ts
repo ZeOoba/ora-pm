@@ -72,7 +72,6 @@ export function classifyLine(l: Pick<BankLine, 'description' | 'amount_cents'>):
   return null
 }
 const isStripe = (s: string) => /\bstripe\b/i.test(s)
-const isDepositText = (s: string) => /\b(deposit|dep|counter credit|lockbox)\b/i.test(s)
 
 const itemCheck = (i: OpenItem) => (i.source === 'undeposited' ? null : i.check_number ?? checkNumberIn(i.description))
 const bookText = (i: OpenItem) => i.party ?? i.description
@@ -198,33 +197,9 @@ export function matchBank(bankLines: BankLine[], openItems: OpenItem[]): MatchRe
     }
   }
 
-  // 4. Deposits, oldest first: exactly one set of payments fits, and it is everything received up to its last day.
-  for (const l of lines) {
-    if (usedLines.has(l.id) || l.amount_cents <= 0 || nameWords(l.description).length || classifyLine(l) || !(isDepositText(l.description) || isStripe(l.description))) continue
-    const pool = depositPool(l)
-    if (!pool.length || pool.length > MAX_SUBSET || pool.some((i) => i.amount_cents < 0)) continue
-    const paper = !isStripe(l.description)
-    if (items.some((i) => i.can_split) || candidates(l).some((i) => i.source !== 'undeposited')) continue
-    if ((linesAt.get(l.amount_cents) ?? []).some((o) => o !== l && Math.abs(daysBetween(o.posted_date, l.posted_date)) < CLEAR_GAP)) continue
-    const found = subsetsWithSum(pool.map((i) => i.amount_cents), l.amount_cents)
-    if (found.length !== 1) continue
-    const picked = found[0].map((k) => pool[k])
-    const last = picked[picked.length - 1].date
-    const g = daysBetween(last, l.posted_date)
-    // A payment older than the usual deposit run was probably missed for a reason.
-    if (g < 0 || g > 5 || gap(l, picked[0]) > 10 || (paper && picked.some((i) => i.method !== 'check'))) continue
-    if (pool.some((i) => i.date <= last && !picked.includes(i) && (!paper || i.method === 'check'))) continue
-    // A payment missing from the books can be impersonated by a recorded one of the same amount. So no
-    // amount here may be common: not twice in the deposit, nor on another payment received by then, nor
-    // on a bank line of its own. A payment received within a day may belong to the next deposit, so for
-    // those a later payment of the same amount counts too.
-    const alike = (i: OpenItem) => (itemsAt.get(i.amount_cents) ?? []).some((o) => o !== i && o.source === 'undeposited' && gap(l, o) <= 45 && gap(l, o) >= (gap(l, i) <= 1 ? -45 : -1))
-      || (linesAt.get(i.amount_cents) ?? []).some((o) => o !== l && Math.abs(daysBetween(o.posted_date, l.posted_date)) < CLEAR_GAP)
-    if (picked.some(alike) || (picked.length === 1 && l.amount_cents % 100 === 0)) continue
-    accept(l, picked, picked.length === 1 ? 94 : 96, picked.length === 1
-      ? `The only undeposited payment of ${money(l.amount_cents)} (${who(picked[0])}), received ${days(-g)} the deposit`
-      : `${picked.length} payments add up to ${money(l.amount_cents)} exactly: everything received through ${last}, and no other combination fits`)
-  }
+  // A deposit whose bank text names nobody is never certain, however exactly the payments add up. A payment
+  // missing from the books and a recorded one of the same amount look the same from here, so the sum can be
+  // right and the payers wrong. Every traced wrong automatic match was one of these. A person confirms them.
 
   // ── Suggestions for a person ──
   const suggestions: Suggestion[] = []

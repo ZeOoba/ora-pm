@@ -47,12 +47,12 @@ describe('certain matches', () => {
   it('an entry dated after the bank line is left to a person', () => {
     expect(matchBank([line('2026-02-25', -38000, 'BRIGHTPATH JANITORIAL')], [item('2026-02-28', -38000, 'Bill payment Brightpath Janitorial')]).certain).toEqual([])
   })
-  it('a batched deposit that is everything received so far', () => {
+  it('a batched deposit that is everything received so far is offered first, but a person confirms it', () => {
     const b = line('2026-03-05', 640150, 'REMOTE DEPOSIT')
     const p = [paid('2026-03-02', 250000, 'Harbor Tile'), paid('2026-03-03', 310150, 'Elm Coffee'), paid('2026-03-04', 80000, 'Maple Audio')]
     const r = matchBank([b], [...p, paid('2026-03-09', 99900, 'Kestrel Drones')])
-    expect(ids(r)).toEqual([[[b.id], p.map((x) => x.id)]])
-    expect(r.certain[0].reason).toContain('3 payments add up to $6,401.50 exactly')
+    expect(r.certain).toEqual([])
+    expect(r.suggestions).toMatchObject([{ transaction_ids: [b.id], item_ids: p.map((x) => x.id), kind: 'deposit', confidence: 85, reason: expect.stringContaining('3 payments, $6,401.50') }])
   })
   it('not when a payment was skipped, another set fits, two are equal, or one is on its own bank line', () => {
     const p = [paid('2026-03-02', 250000, 'Harbor Tile'), paid('2026-03-03', 310150, 'Elm Coffee'), paid('2026-03-04', 80000, 'Maple Audio')]
@@ -64,7 +64,8 @@ describe('certain matches', () => {
   it('a Stripe payout takes only online payments', () => {
     const b = line('2026-03-06', 330100, 'STRIPE TRANSFER ST-A1')
     const a = [paid('2026-03-02', 210100, 'Harbor Tile', 'ach_stripe'), paid('2026-03-03', 120000, 'Elm Coffee', 'ach_stripe')]
-    expect(ids(matchBank([b], [...a, paid('2026-03-02', 77700, 'Maple Audio')]))).toEqual([[[b.id], a.map((x) => x.id)]])
+    const r = matchBank([b], [...a, paid('2026-03-02', 77700, 'Maple Audio')])
+    expect([r.certain, r.suggestions.map((x) => x.item_ids)]).toEqual([[], [a.map((x) => x.id)]])
   })
   it('a returned payment recorded in the books', () => {
     const [b, i] = [line('2026-03-10', -250000, 'RETURNED DEPOSITED ITEM'), paid('2026-03-11', -250000, 'Harbor Tile')]
