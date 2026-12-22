@@ -55,6 +55,7 @@ INSERT INTO units (id, property_id, suite) VALUES ('c9400000-0000-4000-8000-0000
 INSERT INTO tenants (id, name) VALUES ('c9500000-0000-4000-8000-000000000001', 'BL Tenant');
 INSERT INTO leases (id, unit_id, tenant_id) VALUES ('c9600000-0000-4000-8000-000000000001', 'c9400000-0000-4000-8000-000000000001', 'c9500000-0000-4000-8000-000000000001');
 
+SET LOCAL statement_timeout = '60s'; -- a date search that never ends must fail, not hang
 SET LOCAL ROLE service_role;
 DO $$
 DECLARE b UUID; b2 UUID; c UUID; p UUID; p2 UUID; r RECORD; v BIGINT;
@@ -192,6 +193,65 @@ BEGIN
   PERFORM ap_approve_bill(pg_temp.bill(1, 'G-1', '2026-05-03', 42000, shared, 2), 1, TRUE, 'boss');
   PERFORM ap_approve_bill(pg_temp.bill(1, 'ROOF-10', '2026-05-03', 1000, shared || '{"recoverable": false}'), 1, TRUE, 'boss');
   RAISE NOTICE 'books_bill_links: all checks passed';
+END $$;
+
+-- ── The same repair recovered twice: review of 0050 ──
+CREATE OR REPLACE FUNCTION pg_temp.done_wo(p_title TEXT) RETURNS UUID LANGUAGE plpgsql AS $$
+DECLARE w UUID; s TEXT;
+BEGIN
+  w := wo_create(gen_random_uuid(), NULL, 'c9400000-0000-4000-8000-000000000001', 'c9600000-0000-4000-8000-000000000001', p_title, 'Leak', NULL, 'roof', 'low', FALSE, NULL, 'a@example.com', NULL);
+  PERFORM wo_update(w, (SELECT version FROM work_orders WHERE id = w), jsonb_build_object('status', 'assigned', 'vendor_id', pg_temp.ven(1), 'payer', 'tenant'), NULL, FALSE, 'a');
+  FOREACH s IN ARRAY ARRAY['in_progress', 'done'] LOOP PERFORM wo_update(w, (SELECT version FROM work_orders WHERE id = w), jsonb_build_object('status', s), NULL, FALSE, 'a'); END LOOP;
+  RETURN w;
+END $$;
+CREATE OR REPLACE FUNCTION pg_temp.cost(w UUID, p_date DATE, c BIGINT, p_no TEXT, p_vendor INT DEFAULT 1) RETURNS UUID LANGUAGE sql AS $$ SELECT wo_add_cost(w, gen_random_uuid(), CASE WHEN p_vendor > 0 THEN pg_temp.ven(p_vendor) END, p_date, c, p_no, 'Patch', 'a') $$;
+CREATE OR REPLACE FUNCTION pg_temp.charge(w UUID, c BIGINT) RETURNS UUID LANGUAGE sql AS $$
+  SELECT wo_charge_tenant(w, 1 + (SELECT count(*)::int FROM work_order_charges WHERE work_order_id = w), 'c9600000-0000-4000-8000-000000000001', c, gl_today(), 'Roof', 'Estimate', 'a') $$;
+CREATE OR REPLACE FUNCTION pg_temp.shared(p_no TEXT, p_date DATE, VARIADIC c BIGINT[]) RETURNS UUID LANGUAGE sql AS $$
+  SELECT ap_save_bill(jsonb_build_object('entity_id', pg_temp.ent(1), 'vendor_id', pg_temp.ven(1), 'kind', 'bill', 'bill_number', p_no, 'bill_date', p_date, 'lines',
+    (SELECT jsonb_agg(jsonb_build_object('account_id', pg_temp.acct(1, 3), 'amount_cents', x, 'tax_box', 'nec', 'property_id', 'c9300000-0000-4000-8000-000000000001', 'category', 'maintenance', 'recoverable', true)) FROM unnest(c) x)), 'clerk') $$;
+CREATE OR REPLACE FUNCTION pg_temp.no_approve(p_label TEXT, b UUID) RETURNS void LANGUAGE sql AS $$
+  SELECT pg_temp.must_fail(p_label, format('SELECT ap_approve_bill(%L, (SELECT version FROM bills WHERE id = %L), TRUE, ''boss'')', b, b), '%say why it is different work%') $$;
+DO $$
+DECLARE w UUID; c UUID; c2 UUID; b UUID; b2 UUID;
+BEGIN
+  w := pg_temp.done_wo('N'); PERFORM pg_temp.cost(w, '2026-01-02', 1010, 'INV N', 0); PERFORM pg_temp.charge(w, 1010);
+  PERFORM pg_temp.no_approve('the same invoice number months later, vendor not named on the cost', pg_temp.shared('INV-N', '2026-05-02', 1010));
+  w := pg_temp.done_wo('S'); c := pg_temp.cost(w, '2026-05-02', 21000, NULL); c2 := pg_temp.cost(w, '2026-05-02', 21001, NULL); PERFORM pg_temp.charge(w, 42001);
+  PERFORM pg_temp.no_approve('one bill entered as two costs', pg_temp.shared('S-1', '2026-05-03', 42001));
+  w := pg_temp.done_wo('L'); PERFORM pg_temp.cost(w, '2026-05-02', 33333, NULL); PERFORM pg_temp.charge(w, 33333);
+  b := pg_temp.shared('L-1', '2026-05-03', 30000, 3333);
+  PERFORM pg_temp.no_approve('one cost billed on two lines', b);
+  -- a stated difference is about the bill as it was
+  b := pg_temp.shared('D-1', '2026-05-03', 99999);
+  w := pg_temp.done_wo('D'); PERFORM pg_temp.cost(w, '2026-05-02', 5555, NULL); PERFORM pg_temp.charge(w, 5555);
+  PERFORM wo_mark_different(w, b, 'Another job', 'a');
+  PERFORM ap_save_bill(jsonb_build_object('id', b, 'version', 1, 'entity_id', pg_temp.ent(1), 'vendor_id', pg_temp.ven(1), 'kind', 'bill', 'bill_number', 'D-1', 'bill_date', '2026-05-03', 'lines', jsonb_build_array(jsonb_build_object(
+    'account_id', pg_temp.acct(1, 3), 'amount_cents', 5555, 'property_id', 'c9300000-0000-4000-8000-000000000001', 'category', 'maintenance', 'recoverable', true))), 'clerk');
+  PERFORM pg_temp.no_approve('a draft edited after it was called different', b);
+  PERFORM wo_mark_different(w, b, 'Really another job', 'a');
+  PERFORM ap_approve_bill(b, 2, TRUE, 'boss');
+  -- charged on an estimate, bill approved, cost entered last
+  w := pg_temp.done_wo('E'); PERFORM pg_temp.cost(w, '2026-05-02', 100, NULL); PERFORM pg_temp.charge(w, 6660);
+  PERFORM ap_approve_bill(pg_temp.shared('E-1', '2026-05-03', 6660), 1, TRUE, 'boss');
+  PERFORM pg_temp.must_fail('adding the shared cost to work a tenant is charged for', format($q$SELECT pg_temp.cost(%L, '2026-05-02', 6660, 'E-1')$q$, w), '%E-1%Void the tenant''s charge first%');
+  PERFORM pg_temp.cost(w, '2026-05-02', 7, NULL);
+  -- a cost put on some other bill still asks about its look-alike
+  w := pg_temp.done_wo('F'); c := pg_temp.cost(w, '2026-05-02', 7770, 'F-1');
+  b2 := pg_temp.bill(1, 'F-other', '2026-05-03', 9000); PERFORM wo_link_bill(c, b2, 'a'); PERFORM pg_temp.charge(w, 7770);
+  PERFORM pg_temp.no_approve('its real bill, while the cost sits on another draft', pg_temp.shared('F-1', '2026-05-03', 7770));
+  -- voiding the charged cost, or taking it off a partly shared bill, would hide it
+  w := pg_temp.done_wo('V'); c := pg_temp.cost(w, '2026-05-02', 8181, 'V-1'); PERFORM pg_temp.charge(w, 8181);
+  PERFORM pg_temp.must_fail('voiding the cost a tenant is charged for', format($q$SELECT wo_void_cost(%L, %L, 'x', 'a')$q$, w, c), '%void the tenant''s charge%');
+  c2 := pg_temp.cost(w, '2026-05-02', 8181, 'V-2'); PERFORM wo_void_cost(w, c, 'Wrong number', 'a');
+  w := pg_temp.done_wo('P'); c := pg_temp.cost(w, '2026-05-02', 4440, 'P-1');
+  b := ap_save_bill(jsonb_build_object('entity_id', pg_temp.ent(1), 'vendor_id', pg_temp.ven(1), 'kind', 'bill', 'bill_number', 'P-1', 'bill_date', '2026-05-03', 'lines', (SELECT jsonb_agg(jsonb_build_object('account_id', pg_temp.acct(1, 3),
+    'amount_cents', 4440, 'property_id', 'c9300000-0000-4000-8000-000000000001', 'category', 'maintenance', 'recoverable', x)) FROM unnest(ARRAY[true, false]) x)), 'clerk');
+  PERFORM wo_link_bill(c, b, 'a'); PERFORM ap_approve_bill(b, 1, TRUE, 'boss'); PERFORM pg_temp.charge(w, 4440);
+  PERFORM pg_temp.must_fail('taking a charged cost off its shared bill', format($q$SELECT wo_link_bill(%L, NULL, 'a')$q$, c), '%Void the tenant''s charge first%');
+  -- affiliates: a paying company that does not exist is refused, not waited for
+  PERFORM pg_temp.must_fail('an unknown paying company by direct SQL', $q$INSERT INTO bill_payments (entity_id, vendor_id, payment_date, posting_date, method, payer_entity_id, payer_account_id, amount_cents, created_by)
+    VALUES (pg_temp.ent(1), pg_temp.ven(1), '2026-02-15', '2026-02-15', 'ach', 'c90000ff-0000-4000-8000-000000000000', pg_temp.acct(2, 1), 5, 'x')$q$, '%do not fit the ledger%');
 END $$;
 RESET ROLE;
 ROLLBACK;
