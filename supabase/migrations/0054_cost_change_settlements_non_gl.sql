@@ -1,4 +1,4 @@
--- 0054: settling the notice that shared costs changed after tenants were billed (0044, E5).
+-- 0054: settling the notice that shared costs changed after tenants were billed (0053, E5).
 -- "_non_gl": needs tables the ledger SQL harness does not have.
 --
 --   T1. A person settles a change for one tenant's reconciliation with a reason and, when the tenant was credited or
@@ -31,7 +31,6 @@ CREATE TABLE IF NOT EXISTS cam_cost_settlements (
 );
 CREATE UNIQUE INDEX IF NOT EXISTS cam_cost_settlements_live ON cam_cost_settlements (reconciliation_id) WHERE undone_at IS NULL;
 
-CREATE UNIQUE INDEX IF NOT EXISTS cam_cost_settlements_one_live ON cam_cost_settlements (reconciliation_id) WHERE undone_at IS NULL;
 CREATE OR REPLACE FUNCTION cam_guard_settlement() RETURNS trigger
 LANGUAGE plpgsql
 SET search_path = public, pg_temp
@@ -69,7 +68,7 @@ AS $$
    WHERE r.status <> 'draft' AND n.total <> round(r.total_property_recoverable_expenses, 2)
 $$;
 
--- Replaces 0044's: what still needs a person.
+-- Replaces 0053's: what still needs a person.
 CREATE OR REPLACE FUNCTION cam_billed_cost_changes() RETURNS JSONB
 LANGUAGE sql STABLE
 SET search_path = public, pg_temp

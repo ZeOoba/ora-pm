@@ -97,7 +97,7 @@ async function readExpenses(db: Db, propertyIds: string[] | null, from: string, 
   return fetchChunked(propertyIds, BULK_QUERY_CHUNK_SIZE, page, { maxRows: Infinity })
 }
 
-/** Cash paid out: expenses typed by hand on their date, and bills on the date they were paid (0044), never on the bill date. */
+/** Cash paid out: expenses typed by hand on their date, and bills on the date they were paid (0053), never on the bill date. */
 async function readCashOut(db: Db, expenses: readonly ActivityExpense[], propertyIds: string[] | null, from: string, to: string): Promise<Read<ActivityExpense>> {
   type Row = { id: string; property_id: string; property_name: string | null; paid_on: string; category: string; amount: unknown; vendor: string | null; description: string | null }
   const page = (chunk: string[] | null) => fetchAllPages<Row>((after) => {

@@ -1,4 +1,4 @@
--- 0044 (companion): bills on a property appear in `expenses`, the one table shared-cost recovery (CAM), the
+-- 0053 (companion of 0044): bills on a property appear in `expenses`, the one table shared-cost recovery (CAM), the
 -- property reports and budgets read. "_non_gl": needs tables the ledger SQL harness does not have.
 --
 -- One source, no double counting:
@@ -18,7 +18,8 @@
 --       out and read bill_cash_paid instead: bills on the date paid.
 -- Shared-cost recovery uses the bill date for both accrual and cash-basis companies, as it does today.
 --
--- ORDERING: after 0044_accounts_payable.sql. Re-runnable.
+-- ORDERING: after 0044_accounts_payable.sql. Re-runnable; running it again by hand afterwards needs 0054 again, which
+-- replaces cam_billed_cost_changes (without it, settled changes come back as open).
 
 ALTER TABLE expenses ADD COLUMN IF NOT EXISTS bill_line_id UUID UNIQUE REFERENCES bill_lines(id);
 -- Entered by hand: still strictly positive (0002). From a vendor credit: negative.

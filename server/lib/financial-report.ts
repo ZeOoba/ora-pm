@@ -6,7 +6,7 @@
 //     separately. Capital expenses sit below NOI.
 //   - Cash flow / cash activity: cash basis — payments the AR ledger counts as received
 //     by payment_date (isCashReceived), less those the bank returned, by the day it did (0052);
-//     as cash out, bills on the date they were paid (view bill_cash_paid, 0044) and `expenses`
+//     as cash out, bills on the date they were paid (view bill_cash_paid, 0053) and `expenses`
 //     entered by hand on their expense_date. Pass cash-out rows, not `expenses`: a row that comes
 //     from a bill says when the cost arose, and is not cash until the bill is paid.
 //

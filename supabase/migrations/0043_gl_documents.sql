@@ -156,6 +156,8 @@ BEGIN
     END IF;
     RETURN NEW;
   END IF;
+  -- A company set up before this rule can still save its other roles.
+  IF TG_OP = 'UPDATE' AND NEW.account_id = OLD.account_id THEN RETURN NEW; END IF;
   PERFORM 1 FROM gl_entities WHERE id = NEW.entity_id FOR UPDATE;
   SELECT x.role INTO v_other FROM (
     SELECT role FROM gl_account_roles WHERE entity_id = NEW.entity_id AND account_id = NEW.account_id
@@ -172,10 +174,11 @@ END;
 $$;
 DROP TRIGGER IF EXISTS gl_accounts_role_use_guard ON gl_accounts;
 CREATE TRIGGER gl_accounts_role_use_guard BEFORE UPDATE ON gl_accounts FOR EACH ROW EXECUTE FUNCTION gl_guard_role_use();
+-- AFTER: once the whole save is in, so two accounts chosen the wrong way round can be swapped in one save.
 DROP TRIGGER IF EXISTS gl_account_roles_use_guard ON gl_account_roles;
-CREATE TRIGGER gl_account_roles_use_guard BEFORE INSERT OR UPDATE ON gl_account_roles FOR EACH ROW EXECUTE FUNCTION gl_guard_role_use();
+CREATE TRIGGER gl_account_roles_use_guard AFTER INSERT OR UPDATE ON gl_account_roles FOR EACH ROW EXECUTE FUNCTION gl_guard_role_use();
 DROP TRIGGER IF EXISTS gl_ar_accounts_role_use_guard ON gl_ar_accounts;
-CREATE TRIGGER gl_ar_accounts_role_use_guard BEFORE INSERT OR UPDATE ON gl_ar_accounts FOR EACH ROW EXECUTE FUNCTION gl_guard_role_use();
+CREATE TRIGGER gl_ar_accounts_role_use_guard AFTER INSERT OR UPDATE ON gl_ar_accounts FOR EACH ROW EXECUTE FUNCTION gl_guard_role_use();
 
 CREATE OR REPLACE FUNCTION gl_role_account(p_entity_id UUID, p_role TEXT) RETURNS UUID
 LANGUAGE plpgsql STABLE

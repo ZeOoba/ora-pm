@@ -798,6 +798,11 @@ BEGIN
     SELECT u.* FROM uf u WHERE u.net <> 0
        AND NOT EXISTS (SELECT 1 FROM uf r WHERE r.line_no = u.line_no AND r.net = -u.net AND (r.reverses_entry_id = u.entry_id OR r.entry_id = u.reverses_entry_id))
        AND NOT bank_never_deposited(u.entry_id)
+       -- Cash companies post a payment's return as an entry of its own, not as a reversal.
+       AND NOT EXISTS (SELECT 1 FROM gl_ar_cash_entries c JOIN gl_ar_cash_events v ON v.id = c.event_id AND v.kind IN ('payment', 'payment_return')
+                         JOIN gl_ar_cash_events o ON o.source_id = v.source_id AND o.kind IN ('payment', 'payment_return') AND o.kind <> v.kind
+                         JOIN gl_ar_cash_entries d ON d.event_id = o.id JOIN uf r ON r.entry_id = d.entry_id
+                        WHERE c.entry_id = u.entry_id AND r.net = -u.net)
   )
   SELECT COALESCE(jsonb_agg(jsonb_build_object('id', w.id, 'name', w.memo, 'date', w.entry_date, 'cents', w.net) ORDER BY w.entry_date, w.id), '[]'::jsonb),
          COALESCE(bool_or(w.net < 0 AND w.source = 'manual'), false)
