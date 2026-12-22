@@ -71,6 +71,16 @@ describe('a bill paid by another company', () => {
     expect((await call(`/tax-forms/1099/lines?year=2026&entity_id=${oak.id}&vendor_id=${vendor}`)).data).toHaveLength(1)
     expect((await call(`/tax-forms/1099/lines?year=2026&entity_id=${oak.id}&vendor_id=${vendor}&affiliates=owed`)).data).toHaveLength(0)
 
+    // One choice for the year, kept: two people, or two exports, cannot use different rules and report it twice or not at all.
+    await call('/tax-forms/1099/affiliates', { method: 'PUT', body: { year: 2026, basis: 'sometimes' } }, 422)
+    for (const [basis, on, off] of [['owed', elm, oak], ['paid', oak, elm]] as const) {
+      await call('/tax-forms/1099/affiliates', { method: 'PUT', body: { year: 2026, basis } })
+      expect((await call(`/tax-forms/1099?year=2026&entity_id=${on.id}`)).data).toMatchObject({ rows: [{ amount_cents: 240000 }], affiliates: { basis, any: true } })
+      expect((await call(`/tax-forms/1099?year=2026&entity_id=${off.id}`)).data).toMatchObject({ rows: [], affiliates: { basis, any: true } })
+      expect((await call(`/tax-forms/1099/lines?year=2026&entity_id=${on.id}&vendor_id=${vendor}`)).data).toHaveLength(1)
+    }
+    expect((await sb.client.from('tax_1099_choices').select('year, set_by')).data).toMatchObject([{ year: 2026, set_by: expect.stringContaining('@') }])
+
     expect((await call(`/ap/payments?entity_id=${oak.id}`)).data).toMatchObject([{ entity_name: 'Elm LLC', payer_name: 'Oak LLC', account_name: 'Checking' }])
     expect((await call(`/ap/bills/${bill}`)).data.payments).toMatchObject([{ payer_name: 'Oak LLC' }])
     await call(`/ap/payments/${id}/void`, { body: { reason: 'stopped', date: '2026-03-25' } })

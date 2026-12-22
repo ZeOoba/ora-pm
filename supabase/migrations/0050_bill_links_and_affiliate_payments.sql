@@ -13,7 +13,8 @@
 --   A3. Only money out: a vendor's refund and a credit applied stay with the company that owes the bill.
 --   A4. owner_affiliate_movements reads these entries like transfers, so close_check_affiliates, the affiliate
 --       page and W5 (no repayment above what is owed, on any date; also when voiding here) cover them.
---   1099 data: see server/lib/tax-1099.ts. Payments carry both companies; the report says whose form they go on.
+--   1099 data: see server/lib/tax-1099.ts. Payments carry both companies; tax_1099_choices holds, once per year for
+--   every company, whose form they go on, so no payment is reported twice or by nobody.
 --
 -- ══ WORK ORDER COSTS AND BILLS ══
 -- A tenant charged for a repair and every tenant sharing the same bill is paying twice. 0046 stops it once the cost
@@ -526,6 +527,14 @@ AS $$
      GROUP BY l.id, b.id, c.qb_name) x
 $$;
 
+-- Whose 1099 a bill one company paid for another goes on: the company that paid, or the one that owed it.
+CREATE TABLE IF NOT EXISTS tax_1099_choices (
+  year INTEGER PRIMARY KEY CONSTRAINT tax_1099_choices_year CHECK (year BETWEEN 2020 AND 2100),
+  affiliate_basis TEXT NOT NULL CONSTRAINT tax_1099_choices_basis CHECK (affiliate_basis IN ('paid', 'owed')),
+  set_by TEXT NOT NULL CONSTRAINT tax_1099_choices_by CHECK (btrim(set_by) <> ''),
+  set_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
 -- ══ Work order costs and bills ═════════════════════════════════════════════════════════════════
 -- "This bill is not for this work", with the reason.
 CREATE TABLE IF NOT EXISTS work_order_bill_reviews (
@@ -745,13 +754,14 @@ $$;
 
 -- ── Access (0042's pattern) ────────────────────────────────────────────────────────────────────
 ALTER TABLE work_order_bill_reviews ENABLE ROW LEVEL SECURITY;
-REVOKE ALL ON work_order_bill_reviews FROM PUBLIC, anon, authenticated;
-REVOKE TRIGGER, TRUNCATE, REFERENCES ON work_order_bill_reviews FROM service_role;
+ALTER TABLE tax_1099_choices ENABLE ROW LEVEL SECURITY;
+REVOKE ALL ON work_order_bill_reviews, tax_1099_choices FROM PUBLIC, anon, authenticated;
+REVOKE TRIGGER, TRUNCATE, REFERENCES ON work_order_bill_reviews, tax_1099_choices FROM service_role;
 DO $$
 DECLARE f TEXT;
 BEGIN
   IF pg_catalog.current_setting('server_version_num')::int >= 170000 THEN
-    EXECUTE 'REVOKE MAINTAIN ON work_order_bill_reviews FROM service_role';
+    EXECUTE 'REVOKE MAINTAIN ON work_order_bill_reviews, tax_1099_choices FROM service_role';
   END IF;
   FOREACH f IN ARRAY ARRAY['ap_open_day_both(uuid, uuid, date)', 'ap_check_payer(uuid, uuid, date, bigint)', 'ap_payer_entry_lines(uuid)', 'ap_1099_lines_by(integer, uuid, uuid, boolean)',
     'wo_lock_recovery(uuid[])', 'wo_shared_lookalike(uuid)', 'wo_bill_matches(uuid, uuid)', 'wo_mark_different(uuid, uuid, text, text)', 'wo_bill_match_list(uuid, uuid)'] LOOP

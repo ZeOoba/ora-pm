@@ -257,4 +257,5 @@ RESET ROLE;
 ROLLBACK;
 SET ROLE authenticated;
 SELECT pg_temp.must_fail('a signed-in tenant cannot read the reviews', 'SELECT * FROM work_order_bill_reviews', '%permission denied%');
+SELECT pg_temp.must_fail('nor the 1099 choice', 'SELECT * FROM tax_1099_choices', '%permission denied%');
 RESET ROLE;

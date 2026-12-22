@@ -28,6 +28,7 @@ export type Tax1099 = {
   card: { entity_id: string; entity_name: string; vendor_id: string; vendor_name: string; amount_cents: number }[]
   missing_w9: { vendor_id: string; vendor_name: string; missing: string[]; paid_cents: number; report: boolean }[]
   warnings: string[]
+  affiliates: { basis: 'paid' | 'owed'; any: boolean }
 }
 type Line = { line_id: string; bill_number: string; bill_date: string; memo: string | null; account_name: string; tax_box: TaxBox | null; paid_cents: number }
 
@@ -53,9 +54,15 @@ export function TaxFormsPage() {
   const [entityId, setEntityId] = useState('')
   const [lines, setLines] = useState<Row | null>(null)
   const [vendor, setVendor] = useState<Vendor | null>(null)
-  const [affiliates, setAffiliates] = useState<'paid' | 'owed'>('paid')
-  const qs = `year=${year}&affiliates=${affiliates}${entityId ? `&entity_id=${entityId}` : ''}`
-  const query = useQuery({ queryKey: ['ap', '1099', year, entityId, affiliates, vendors.dataUpdatedAt], queryFn: () => api.get<{ data: Tax1099 }>(`/tax-forms/1099?${qs}`) })
+  const qs = `year=${year}${entityId ? `&entity_id=${entityId}` : ''}`
+  const query = useQuery({ queryKey: ['ap', '1099', year, entityId, vendors.dataUpdatedAt], queryFn: () => api.get<{ data: Tax1099 }>(`/tax-forms/1099?${qs}`) })
+  const qc = useQueryClient()
+  const setAffiliates = useMutation({
+    mutationFn: (basis: 'paid' | 'owed') => api.put('/tax-forms/1099/affiliates', { year, basis }),
+    onSuccess: () => toast.success(`Saved for ${year}, every company`),
+    onError: (e: Error) => toast.error(e.message),
+    onSettled: () => qc.invalidateQueries({ queryKey: ['ap'] }),
+  })
   const exportCsv = useMutation({
     mutationFn: () => api.download(`/tax-forms/1099.csv?${qs}`, `1099-data-${year}.csv`),
     // downloadCsv adds the byte-order mark; text() has removed the server's.
@@ -85,10 +92,10 @@ export function TaxFormsPage() {
               Limits for {t.year}: {money(t.thresholds.nec)} for services and rent, {money(t.thresholds.attorney_gross)} for attorney settlements. Counts payments recorded in Bills, on the date paid.
               Add payments made any other way (journal entries, items matched directly at the bank) by hand.
             </p>
-            {t.rows.some((r) => r.notes.some((n) => n.startsWith('Includes $'))) && (
+            {t.affiliates.any && (
               <div className="max-w-xl">
-                <Field label="Bills one company paid for another count under" htmlFor="tax-affiliates" hint="Ask the CPA which applies.">
-                  <Select id="tax-affiliates" value={affiliates} onChange={(e) => setAffiliates(e.target.value as 'paid' | 'owed')}>
+                <Field label="Bills one company paid for another count under" htmlFor="tax-affiliates" hint={`Ask the CPA which applies. One choice for every company in ${t.year}, so nothing is reported twice or left out.`}>
+                  <Select id="tax-affiliates" value={t.affiliates.basis} disabled={setAffiliates.isPending} onChange={(e) => setAffiliates.mutate(e.target.value as 'paid' | 'owed')}>
                     <option value="paid">The company that paid</option>
                     <option value="owed">The company that owed the bill</option>
                   </Select>
@@ -123,7 +130,7 @@ export function TaxFormsPage() {
           </div>
         )}
       </QueryState>
-      {lines && <BoxDialog row={lines} year={year} affiliates={affiliates} onClose={() => setLines(null)} />}
+      {lines && t && <BoxDialog row={lines} year={year} affiliates={t.affiliates.basis} onClose={() => setLines(null)} />}
       <VendorForm open={!!vendor} onOpenChange={(o) => { if (!o) setVendor(null) }} vendor={vendor ?? undefined} />
     </div>
   )
