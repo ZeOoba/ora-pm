@@ -95,7 +95,11 @@ function makeCharges(stub: ChargesStub) {
 function livePayments() {
   const b: Record<string, unknown> = {}
   for (const m of ['select', 'or', 'gte', 'lte', 'neq', 'eq', 'gt']) b[m] = () => b
-  b.in = () => ({ ...b, then: (resolve: (v: unknown) => void) => resolve({ data: [], error: null }) }) // no returned payments
+  b.in = () => { // no returned payments
+    const none: Record<string, unknown> = { limit: async () => ({ data: [], error: null }) }
+    for (const m of ['or', 'order']) none[m] = () => none
+    return none
+  }
   b.limit = async () => ({ data: [{ id: 'p' }], error: null })
   return b
 }

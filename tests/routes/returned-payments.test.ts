@@ -445,6 +445,14 @@ describe('a late fee after a returned payment: the grace window restarts on the 
       } finally { globalThis.fetch = real }
     })
 
+    it('a tenant with 1,000 failed attempts does not stop the run for everyone else', async () => {
+      await setUpAch([...cleared, ['returned', day(2)]])
+      await sb.pg.exec(`INSERT INTO payments (lease_id, payment_date, amount, method, stripe_status) SELECT '${L(1, 1)}', '${day(1)}', 1, 'ach_stripe', 'failed' FROM generate_series(1, 1000)`)
+      await charge(L(1, 3), day(75), 'rent', 1000)
+      expect(await lateFeeJob()).toMatchObject(FEE)
+      expect(await lateFees()).toBe(0) // the fee is the other lease's: this one is still inside its window
+    })
+
     it.each(['an error', 'no rows'])('%s from the history stops the run before any fee', async (kind) => {
       await setUpAch([...cleared, ['returned', day(2)]])
       await charge(L(1, 3), day(75), 'rent', 1000) // overdue: would draw a fee

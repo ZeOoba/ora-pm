@@ -1388,15 +1388,24 @@ cronRouter.post('/delinquency-check', async (c) => {
   // which says whether they had cleared and when the money left. status_changed_at is the LAST change, so the
   // money cannot have left after it. The last condition finds an online payment that began to count today: its
   // money may have come back (a dispute won) after the balances were read, so that lease's balance is read again.
-  const { data: returnedRows, error: returnedErr } = await fetchChunked(leaseIds, BULK_QUERY_CHUNK_SIZE, (chunk) =>
-    db.from('payments').select('lease_id').in('lease_id', chunk).or([
-      `and(method.neq.ach_stripe,stripe_status.eq.returned,returned_on.gt.${cutoffStr})`,
-      `and(method.eq.ach_stripe,stripe_status.in.(${ACH_OUT_STATUSES.join(',')}),status_changed_at.gt.${cutoffStr})`,
-      `and(method.eq.ach_stripe,stripe_status.eq.succeeded,status_changed_at.gte.${today})`,
-    ].join(',')),
-    { maxRows: POSTGREST_MAX_ROWS })
-  if (returnedErr) return dbError(c, returnedErr, 'Failed to read returned payments; no late fees posted')
-  const returnedLeaseIds = [...new Set((returnedRows as { lease_id: string }[]).map((r) => r.lease_id))]
+  // Read in pages: every failed online attempt is a row here, and one tenant's many attempts must not reach the
+  // row cap and stop the run for every lease.
+  const returnedLeases = new Set<string>()
+  for (let i = 0; i < leaseIds.length; i += BULK_QUERY_CHUNK_SIZE) {
+    const chunk = leaseIds.slice(i, i + BULK_QUERY_CHUNK_SIZE)
+    const { data, error } = await fetchAllPages<{ id: string; lease_id: string }>((after) => {
+      let q = db.from('payments').select('id, lease_id').in('lease_id', chunk).or([
+        `and(method.neq.ach_stripe,stripe_status.eq.returned,returned_on.gt.${cutoffStr})`,
+        `and(method.eq.ach_stripe,stripe_status.in.(${ACH_OUT_STATUSES.join(',')}),status_changed_at.gt.${cutoffStr})`,
+        `and(method.eq.ach_stripe,stripe_status.eq.succeeded,status_changed_at.gte.${today})`,
+      ].join(','))
+      if (after !== null) q = q.gt('id', after)
+      return q.order('id').limit(POSTGREST_MAX_ROWS)
+    }, (p) => p.id)
+    if (error) return dbError(c, error, 'Failed to read returned payments; no late fees posted')
+    for (const p of data) returnedLeases.add(p.lease_id)
+  }
+  const returnedLeaseIds = [...returnedLeases]
   const returnedLeasePayments: GracePayment[] = []
   const achChanges: StatusChange[] = []
   const balanceNow = new Map<string, number>()
