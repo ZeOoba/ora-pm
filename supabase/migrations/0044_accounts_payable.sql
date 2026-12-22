@@ -1,7 +1,7 @@
--- 0043: accounts payable — vendor bills and credits, approval, payments, voids, aged payables,
+-- 0044: accounts payable — vendor bills and credits, approval, payments, voids, aged payables,
 -- the payment data behind 1099 forms, and the month-end check on bills.
 --
--- Two document types post through 0042: 'bill' (events post / void) and 'bill_payment' (post / void).
+-- Two document types post through 0043: 'bill' (events post / void) and 'bill_payment' (post / void).
 --
 -- Accrual company: approving a bill posts  Dr each line / Cr accounts payable  (a vendor credit is the
 --   mirror); a payment posts  Dr accounts payable / Cr the account it was paid from.
@@ -27,8 +27,8 @@
 --   P7. A company's basis and ledger start date are fixed once it has an approved bill.
 --   P8. Every change that can move the month-end check waits for someone signing the close (gl_entities row).
 --
--- ORDERING: requires 0042 (and gl_first_open_date from 0028). Re-runnable. Functions pin search_path.
--- 0052_bill_expenses_non_gl.sql makes bills visible to shared-cost recovery; it needs the app's tables.
+-- ORDERING: requires 0043 (and gl_first_open_date from 0028). Re-runnable. Functions pin search_path.
+-- 0053_bill_expenses_non_gl.sql makes bills visible to shared-cost recovery; it needs the app's tables.
 
 -- Which 1099 box this vendor's bills usually belong in; copied to new bill lines, changeable per line.
 ALTER TABLE vendors ADD COLUMN IF NOT EXISTS default_tax_box TEXT;
@@ -205,7 +205,7 @@ BEGIN
     IF v_property IS NOT NULL THEN
       RAISE EXCEPTION 'gl: % does not belong to % in the books; choose another property or assign it first', v_property, (SELECT name FROM gl_entities WHERE id = NEW.entity_id) USING ERRCODE = 'check_violation';
     END IF;
-    -- 0046: a cost one tenant was charged for cannot also be shared with every tenant.
+    -- 0047: a cost one tenant was charged for cannot also be shared with every tenant.
     IF to_regprocedure('public.wo_bill_conflict(uuid, uuid, bigint)') IS NOT NULL THEN
       EXECUTE 'SELECT public.wo_bill_conflict($1, NULL, 0)' INTO v_conflict USING NEW.id;
       IF v_conflict IS NOT NULL THEN
@@ -405,7 +405,7 @@ BEGIN
 END;
 $$;
 
--- ── P2: verifiers (0042 D3) ────────────────────────────────────────────────────────────────────
+-- ── P2: verifiers (0043 D3) ────────────────────────────────────────────────────────────────────
 CREATE OR REPLACE FUNCTION ap_verify_posting(p_posting_id UUID, p_doc_entity UUID, p_status TEXT, p_live_status TEXT, p_posting_date DATE, p_void_date DATE) RETURNS void
 LANGUAGE plpgsql
 SET search_path = public, pg_temp
@@ -749,7 +749,7 @@ BEGIN
       RETURN QUERY SELECT 'locked_month'::text, format('%s is a closed month, so this will post on %s.', to_char(b.bill_date, 'FMMonth YYYY'), gl_first_open_date(b.entity_id, b.bill_date)), FALSE;
     END IF;
   END IF;
-  -- 0046: work a tenant was already charged for that looks like this bill.
+  -- 0047: work a tenant was already charged for that looks like this bill.
   IF b.status = 'draft' AND to_regprocedure('public.wo_bill_warnings(uuid)') IS NOT NULL THEN
     RETURN QUERY EXECUTE 'SELECT code, message, needs_ack FROM public.wo_bill_warnings($1)' USING p_bill_id;
   END IF;
@@ -1175,7 +1175,7 @@ BEGIN
 END;
 $$;
 
--- ── Access (0042's pattern) ────────────────────────────────────────────────────────────────────
+-- ── Access (0043's pattern) ────────────────────────────────────────────────────────────────────
 ALTER TABLE bills ENABLE ROW LEVEL SECURITY;
 ALTER TABLE bill_lines ENABLE ROW LEVEL SECURITY;
 ALTER TABLE bill_payments ENABLE ROW LEVEL SECURITY;

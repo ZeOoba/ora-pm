@@ -125,7 +125,7 @@ export const FINANCIAL_SOURCE_PATHS: ReadonlySet<string> = new Set([
   'server/routes/portal.ts',
   'server/lib/portal-data.ts',
   'server/lib/financial-report.ts',
-  // Full books (0042+): bills, bank matching, statements, deposits, transfers and distributions, 1099
+  // Full books (0043+): bills, bank matching, statements, deposits, transfers and distributions, 1099
   // data, the month-end close, the QuickBooks comparison and the source-paper rebuild.
   'server/routes/ap.ts',
   'server/routes/banking.ts',

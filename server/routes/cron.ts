@@ -1431,7 +1431,7 @@ cronRouter.post('/delinquency-check', async (c) => {
 })
 
 // POST /api/cron/maintenance-schedules: creates the work orders that recurring maintenance has made
-// due (0046). Each due date creates one work order, ever, so a repeated or late call is safe.
+// due (0047). Each due date creates one work order, ever, so a repeated or late call is safe.
 cronRouter.post('/maintenance-schedules', async (c) => {
   const { data, error } = await getDb(c.env).rpc('wo_run_schedules', { p_as_of: ledgerToday(), p_expected: null, p_actor: 'daily run' })
   if (error) return dbError(c, error, 'Failed to create scheduled maintenance')

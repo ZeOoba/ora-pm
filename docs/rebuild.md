@@ -13,7 +13,7 @@ The measure is **unexplained dollars per company per month**: the sum over accou
 
 QuickBooks shows income and expense from January 1 and moves earlier years to Retained Earnings, so our ledger is shown the same way. A company with earlier years needs its `retained_earnings` account role; until then the earlier years stay unexplained. A closing entry dated December 31 would make December differ from QuickBooks, which posts none.
 
-The rules live in `supabase/migrations/0048_qb_compare.sql`. `close_check_quickbooks` gives the month-end close its answer.
+The rules live in `supabase/migrations/0049_qb_compare.sql`. `close_check_quickbooks` gives the month-end close its answer.
 
 ## Running a rebuild
 

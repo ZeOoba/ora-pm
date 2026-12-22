@@ -1,5 +1,5 @@
 // Work orders: request schemas, the status map, overdue flags, vendor paperwork warnings, who-pays
-// suggestions, schedule dates and message drafts. The database (0046) enforces every rule; what is
+// suggestions, schedule dates and message drafts. The database (0047) enforces every rule; what is
 // mirrored here only lets the page explain a refusal before it happens.
 import { z } from 'zod'
 import { isRealIsoDate, parseCents } from './gl'
@@ -13,7 +13,7 @@ export type WoCategory = (typeof CATEGORIES)[number]
 export const PAYERS = ['undecided', 'landlord', 'tenant', 'shared'] as const
 export type Payer = (typeof PAYERS)[number]
 
-/** Mirror of wo_can_move() in 0046; tests/routes/work-orders.test.ts compares the two.
+/** Mirror of wo_can_move() in 0047; tests/routes/work-orders.test.ts compares the two.
  * The usual next step comes first; the page highlights it. */
 export const TRANSITIONS: Record<WoStatus, readonly WoStatus[]> = {
   new: ['triaged', 'assigned', 'cancelled'],
@@ -268,7 +268,7 @@ export function suggestPayer(category: WoCategory, provisions: Provision[]): Pay
 
 // ── Schedules ──────────────────────────────────────────────────────────────────────────────────
 export type Cadence = { first_due_on: string; every_n: number; every_unit: 'week' | 'month' | 'year' }
-/** The k-th due date counted from the first one. Mirror of wo_occurrence() in 0046. */
+/** The k-th due date counted from the first one. Mirror of wo_occurrence() in 0047. */
 export function occurrence(c: Cadence, k: number): string {
   const [y, m, d] = c.first_due_on.split('-').map(Number)
   if (c.every_unit === 'week') return new Date(Date.UTC(y, m - 1, d + 7 * c.every_n * k)).toISOString().slice(0, 10)

@@ -1,4 +1,4 @@
--- 0043 (companion): bills on a property appear in `expenses`, the one table shared-cost recovery (CAM), the
+-- 0044 (companion): bills on a property appear in `expenses`, the one table shared-cost recovery (CAM), the
 -- property reports and budgets read. "_non_gl": needs tables the ledger SQL harness does not have.
 --
 -- One source, no double counting:
@@ -18,7 +18,7 @@
 --       out and read bill_cash_paid instead: bills on the date paid.
 -- Shared-cost recovery uses the bill date for both accrual and cash-basis companies, as it does today.
 --
--- ORDERING: after 0043_accounts_payable.sql. Re-runnable.
+-- ORDERING: after 0044_accounts_payable.sql. Re-runnable.
 
 ALTER TABLE expenses ADD COLUMN IF NOT EXISTS bill_line_id UUID UNIQUE REFERENCES bill_lines(id);
 -- Entered by hand: still strictly positive (0002). From a vendor credit: negative.
@@ -78,7 +78,7 @@ $$;
 DROP TRIGGER IF EXISTS bills_sync_expenses ON bills;
 CREATE TRIGGER bills_sync_expenses AFTER UPDATE OF status ON bills FOR EACH ROW EXECUTE FUNCTION ap_sync_expenses();
 
--- Called by ap_bill_warnings (0043) when it exists.
+-- Called by ap_bill_warnings (0044) when it exists.
 CREATE OR REPLACE FUNCTION ap_expense_warnings(p_bill_id UUID) RETURNS TABLE (code TEXT, message TEXT, needs_ack BOOLEAN)
 LANGUAGE plpgsql STABLE
 SET search_path = public, pg_temp
@@ -165,4 +165,4 @@ REVOKE ALL ON bill_cash_paid FROM PUBLIC, anon, authenticated, service_role;
 GRANT SELECT ON bill_cash_paid TO service_role;
 COMMENT ON VIEW bill_cash_paid IS 'Property cash paid through bills, on the date paid. Reports of cash read this instead of the expenses rows that come from bills.';
 
-COMMENT ON COLUMN expenses.bill_line_id IS 'Set when the expense comes from an approved bill line (0043). Such rows are maintained by the bill, never by hand.';
+COMMENT ON COLUMN expenses.bill_line_id IS 'Set when the expense comes from an approved bill line (0044). Such rows are maintained by the bill, never by hand.';

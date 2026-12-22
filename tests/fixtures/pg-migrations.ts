@@ -196,11 +196,11 @@ export function statementBody(stmt: string): string {
   return stmt.replace(/^(\s*--[^\n]*\n)+/, '').trim()
 }
 
-// pg-mem stops here. The full-books migrations (0042 on) are plpgsql, triggers and lateral queries that it cannot
+// pg-mem stops here. The full-books migrations (0043 on) are plpgsql, triggers and lateral queries that it cannot
 // parse, so skipping its way through them would test nothing. They are covered by REAL Postgres instead: every file
 // is applied twice by tests/db/real-postgres-migrations.test.ts, attacked by supabase/tests/books_*.test.sql, and used
 // by the route tests that run on tests/fixtures/pglite-supabase.ts. Write new schema tests there, not here.
-export const PG_MEM_LAST = '0041_critical_dates_lease_deadlines.sql'
+export const PG_MEM_LAST = '0042_extend_lease.sql'
 
 export function freshMigratedDb() {
   const db = newDb()

@@ -1,4 +1,4 @@
--- 0045: security deposits. Runs after the gl_* suites (scripts/verify-gl-sql.sh), attacks as service_role.
+-- 0046: security deposits. Runs after the gl_* suites (scripts/verify-gl-sql.sh), attacks as service_role.
 -- Two invented LLCs, both starting 2026-10-01: 'Dep Accrual LLC' and 'Dep Cash LLC'. Amounts are cents.
 \set ON_ERROR_STOP on
 SET client_min_messages = notice;

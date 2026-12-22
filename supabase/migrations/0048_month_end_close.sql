@@ -1,4 +1,4 @@
--- 0047: the month-end close — one set of checks per company and month, sign-off, then the lock;
+-- 0048: the month-end close — one set of checks per company and month, sign-off, then the lock;
 -- plus recurring month-end entries (depreciation, prepaid insurance) with an end date and a cap.
 --
 -- CHECKS (gl_close_catalog). BLOCKING: the month cannot be signed while one fails; there is no
@@ -51,8 +51,8 @@
 --   R3. Recurring entries may not touch accounts another page keeps (receivables, undeposited funds,
 --       prepaid rent, deposits, payables, due to/from).
 --
--- ORDERING: requires 0023, 0027–0029, 0032, 0042. Does not require 0043–0045 or 0048 (their checks fail
--- until they exist); with 0044 the undeposited funds check names each receipt. Re-runnable. Functions are SECURITY INVOKER, search_path = public, pg_temp.
+-- ORDERING: requires 0023, 0027–0029, 0032, 0043. Does not require 0044–0046 or 0049 (their checks fail
+-- until they exist); with 0045 the undeposited funds check names each receipt. Re-runnable. Functions are SECURITY INVOKER, search_path = public, pg_temp.
 
 -- ── Settings and adoption (M4) ─────────────────────────────────────────────────────────────────
 CREATE TABLE IF NOT EXISTS gl_close_settings (
@@ -771,7 +771,7 @@ BEGIN
 END;
 $$;
 
--- Receipts still in Undeposited Funds at a date, exactly, from what bank matching (0044) says each deposit
+-- Receipts still in Undeposited Funds at a date, exactly, from what bank matching (0045) says each deposit
 -- held. A receipt and its return cancel. NULL when it cannot be exact: no bank matching installed, or
 -- someone credited the account by hand, and which receipts that covered is not recorded.
 CREATE OR REPLACE FUNCTION gl_close_receipts_waiting(p_entity_id UUID, p_account_id UUID, p_as_of DATE) RETURNS JSONB
@@ -1389,7 +1389,7 @@ AS $$
    WHERE g.status = 'locked' AND g.period_start BETWEEN p_from AND p_to AND g.period_start >= e.ledger_start_date
 $$;
 
--- ── Access (0042's pattern) ────────────────────────────────────────────────────────────────────
+-- ── Access (0043's pattern) ────────────────────────────────────────────────────────────────────
 DO $$
 DECLARE
   t TEXT;

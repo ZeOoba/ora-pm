@@ -1,4 +1,4 @@
--- 0045: owner funds. Runs after the gl_* suites (scripts/verify-gl-sql.sh), attacks as service_role.
+-- 0046: owner funds. Runs after the gl_* suites (scripts/verify-gl-sql.sh), attacks as service_role.
 -- Three invented LLCs starting 2026-10-01 ('Own A LLC' accrual, 'Own B LLC' cash, 'Own C LLC' with no opening
 -- balance yet) and three members. Amounts are cents.
 \set ON_ERROR_STOP on

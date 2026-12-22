@@ -1,4 +1,4 @@
--- 0042: document postings. Runs after the gl_* suites (scripts/verify-gl-sql.sh), as service_role.
+-- 0043: document postings. Runs after the gl_* suites (scripts/verify-gl-sql.sh), as service_role.
 \set ON_ERROR_STOP on
 SET client_min_messages = notice;
 BEGIN;

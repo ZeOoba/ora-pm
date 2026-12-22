@@ -6,7 +6,7 @@
 //     separately. Capital expenses sit below NOI.
 //   - Cash flow / cash activity: cash basis — payments the AR ledger counts as received
 //     (isCashReceived mirrors the ar_ledger view's CASE in migration 0016 exactly) by payment_date;
-//     as cash out, bills on the date they were paid (view bill_cash_paid, 0043) and `expenses`
+//     as cash out, bills on the date they were paid (view bill_cash_paid, 0044) and `expenses`
 //     entered by hand on their expense_date. Pass cash-out rows, not `expenses`: a row that comes
 //     from a bill says when the cost arose, and is not cash until the bill is paid.
 //
@@ -242,7 +242,7 @@ export type ActivityExpense = StmtExpense & {
   property_id: string
   vendor: string | null
   description: string | null
-  /** Set when the row comes from an approved bill: a cost on that date, not cash paid (0043). */
+  /** Set when the row comes from an approved bill: a cost on that date, not cash paid (0044). */
   bill_line_id?: string | null
   properties?: { name: string | null } | null
 }

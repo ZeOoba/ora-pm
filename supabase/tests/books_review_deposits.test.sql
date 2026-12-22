@@ -1,4 +1,4 @@
--- 0045: independent review of deposits and owner funds. Runs after the gl_* suites, attacks as service_role.
+-- 0046: independent review of deposits and owner funds. Runs after the gl_* suites, attacks as service_role.
 -- Invented LLCs starting 2026-10-01. Amounts are cents. Each must_fail here was allowed before the review fixes.
 \set ON_ERROR_STOP on
 SET client_min_messages = notice;

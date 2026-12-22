@@ -1,4 +1,4 @@
--- 0046: work orders — repair requests, vendors' work, preventive maintenance, costs and chargebacks.
+-- 0047: work orders — repair requests, vendors' work, preventive maintenance, costs and chargebacks.
 --
 -- A work order posts nothing to the journal itself. Vendor invoices post as bills (work_order_costs.bill_id
 -- links one), and a chargeback is an ordinary tenant charge (type 'other') that the receivables posting
@@ -22,9 +22,9 @@
 --       note while it is open, or cancel a request the tenant opened before work is assigned or paid for.
 --   W8. A cost goes on a live bill of the same vendor and company that is large enough for it. What one
 --       tenant is charged for and what the same bill shares with all tenants never pass the bill
---       (wo_bill_conflict; checked when charging, when linking and, in 0043, when approving the bill).
+--       (wo_bill_conflict; checked when charging, when linking and, in 0044, when approving the bill).
 --
--- ORDERING: requires 0016, 0023 (gl_today), 0042 (vendors) and 0043 (bills). Re-runnable. SECURITY INVOKER functions
+-- ORDERING: requires 0016, 0023 (gl_today), 0043 (vendors) and 0044 (bills). Re-runnable. SECURITY INVOKER functions
 -- with search_path = public, pg_temp. Messages for the user start with 'gl: '.
 
 CREATE TABLE IF NOT EXISTS work_order_settings (
@@ -173,7 +173,7 @@ CREATE TABLE IF NOT EXISTS work_order_costs (
   amount_cents BIGINT NOT NULL CONSTRAINT work_order_costs_amount CHECK (amount_cents BETWEEN 1 AND 1000000000),
   invoice_number TEXT CONSTRAINT work_order_costs_invoice CHECK (length(invoice_number) <= 100),
   description TEXT NOT NULL CONSTRAINT work_order_costs_description CHECK (btrim(description) <> '' AND length(description) <= 500),
-  -- The bill that pays this cost (0043). Deleting a draft bill lets go of its costs.
+  -- The bill that pays this cost (0044). Deleting a draft bill lets go of its costs.
   bill_id UUID REFERENCES bills(id) ON DELETE SET NULL,
   created_by TEXT NOT NULL CONSTRAINT work_order_costs_by CHECK (btrim(created_by) <> ''),
   created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
@@ -445,7 +445,7 @@ CREATE TRIGGER work_order_events_immutable BEFORE UPDATE OR DELETE ON work_order
 DROP TRIGGER IF EXISTS work_order_photos_immutable ON work_order_photos;
 CREATE TRIGGER work_order_photos_immutable BEFORE UPDATE OR DELETE ON work_order_photos FOR EACH ROW EXECUTE FUNCTION wo_reject_change();
 
--- Why a bill (0043) and the tenant charges for its work orders recover the same money twice, or NULL. A line
+-- Why a bill (0044) and the tenant charges for its work orders recover the same money twice, or NULL. A line
 -- shared with tenants goes to all of them; a chargeback bills one. Together they may not pass the bill.
 -- p_work_order_id, p_charge_cents: a charge about to be recorded.
 CREATE OR REPLACE FUNCTION wo_bill_conflict(p_bill_id UUID, p_work_order_id UUID, p_charge_cents BIGINT) RETURNS TEXT
@@ -464,7 +464,7 @@ AS $$
    WHERE b.id = p_bill_id
 $$;
 
--- Called by ap_bill_warnings (0043): a draft that shares a cost which looks like work a tenant was charged for.
+-- Called by ap_bill_warnings (0044): a draft that shares a cost which looks like work a tenant was charged for.
 CREATE OR REPLACE FUNCTION wo_bill_warnings(p_bill_id UUID) RETURNS TABLE (code TEXT, message TEXT, needs_ack BOOLEAN)
 LANGUAGE sql STABLE
 SET search_path = public, pg_temp

@@ -1,4 +1,4 @@
--- 0048: QuickBooks comparison. A month's closed QuickBooks trial balance is stored next to the
+-- 0049: QuickBooks comparison. A month's closed QuickBooks trial balance is stored next to the
 -- ledger and compared account by account; a month is tied only when every difference is explained,
 -- to the cent, by a named document and a reason.
 --
@@ -19,7 +19,7 @@
 -- The ledger is presented the same way here. Until a company chooses its retained earnings account
 -- (gl_account_roles), earlier years' earnings show as a row with no account and stay unexplained.
 --
--- ORDERING: requires 0042. Re-runnable. Functions pin search_path = public, pg_temp.
+-- ORDERING: requires 0043. Re-runnable. Functions pin search_path = public, pg_temp.
 
 CREATE TABLE IF NOT EXISTS qb_trial_balances (
   id UUID PRIMARY KEY DEFAULT gen_random_uuid(),

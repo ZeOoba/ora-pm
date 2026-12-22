@@ -1,6 +1,6 @@
 // Work requests, tenant side (mounted at /api/portal/requests). Same isolation as portal.ts: every
 // handler first resolves the caller's own tenant row from the JWT, then reads or writes only rows of
-// that tenant that are shared with it (tenant_visible). 0046's functions check the pair again.
+// that tenant that are shared with it (tenant_visible). 0047's functions check the pair again.
 //
 // A tenant sees: the request, its status and visit time, its own photo list, and notes marked for it.
 // Never: internal notes, how to get in (an administrator may record a key code there), vendors, estimates,
