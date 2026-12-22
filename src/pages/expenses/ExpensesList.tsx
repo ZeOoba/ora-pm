@@ -119,7 +119,7 @@ function buildColumns(onDelete: (id: string) => void | Promise<void>) {
     h.display({
       id: 'actions',
       header: () => <span className="sr-only">Actions</span>,
-      cell: ({ row }) => (
+      cell: ({ row }) => row.original.bill_line_id ? <span className="whitespace-nowrap text-xs text-muted-foreground">From a bill</span> : (
         <button
           type="button"
           onClick={() => onDelete(row.original.id)}
