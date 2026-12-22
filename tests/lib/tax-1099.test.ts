@@ -91,3 +91,16 @@ it('CSV: quotes fields, neutralises formulas, keeps cents, lists card payments',
   expect(rows[2][8]).toBe('0.99')
   expect(new Set(rows.filter((r) => r.length > 1).map((r) => r.length))).toEqual(new Set([17]))
 })
+
+describe('a bill one company paid for another (26 CFR 1.6041-1(e))', () => {
+  const rows = [paid('a', 150000), paid('a', 90000, 'nec', { entity_id: 'e2', payer_entity_id: 'e1' })]
+  it('counts under the company that paid, or the one that owed, and says so', () => {
+    expect(build1099(2026, rows, [vendor('a')], E).rows).toMatchObject([{ entity_id: 'e1', amount_cents: 240000, status: 'report', notes: ['Includes $900.00 paid for Oak LLC'] }])
+    expect(build1099(2026, rows, [vendor('a')], E, { affiliateBasis: 'owed' }).rows).toMatchObject([
+      { entity_id: 'e1', amount_cents: 150000, status: 'below' }, { entity_id: 'e2', amount_cents: 90000, status: 'below' }])
+  })
+  it('limits to one company on the same basis', () => {
+    expect(build1099(2026, rows, [vendor('a')], E, { entityId: 'e2' }).rows).toEqual([])
+    expect(build1099(2026, rows, [vendor('a')], E, { entityId: 'e2', affiliateBasis: 'owed' }).rows).toHaveLength(1)
+  })
+})

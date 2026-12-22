@@ -120,6 +120,10 @@ export const WoCostSchema = z.object({
   description: text(500),
 }).strict()
 export const WoVoidSchema = z.object({ reason: text(500) }).strict()
+/** Puts a cost on the bill that pays it; null takes it off. */
+export const WoLinkBillSchema = z.object({ bill_id: uuid.nullable() }).strict()
+/** Says a bill that looks like this work is for something else, and how. */
+export const WoDifferentSchema = z.object({ bill_id: uuid, reason: text(500) }).strict()
 export const WoChargeSchema = z.object({
   attempt: z.number().int().positive(),
   lease_id: uuid,

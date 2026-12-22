@@ -20,10 +20,10 @@ export type BillLine = {
 export type BillDetailData = BillRow & {
   memo: string | null; posting_date: string | null; created_by: string; approved_by: string | null; voided_by: string | null; void_date: string | null; void_reason: string | null
   lines: BillLine[]; warnings: { code: string; message: string; needs_ack: boolean }[]
-  payments: { payment_id: string; payment_date: string; method: string; reference: string | null; status: 'posted' | 'void'; applied_cents: number; void_date: string | null }[]
+  payments: { payment_id: string; payment_date: string; method: string; reference: string | null; status: 'posted' | 'void'; applied_cents: number; void_date: string | null; payer_name: string | null }[]
 }
 export type PaymentRow = {
-  id: string; entity_name: string; vendor_name: string; payment_date: string; method: string; reference: string | null; account_name: string | null; amount_cents: number
+  id: string; entity_name: string; payer_name: string | null; vendor_name: string; payment_date: string; method: string; reference: string | null; account_name: string | null; amount_cents: number
   status: 'posted' | 'void'; void_date: string | null; bills: { bill_id: string; bill_number: string; kind: 'bill' | 'credit'; amount_cents: number }[]
 }
 
