@@ -86,6 +86,53 @@ describe.each(['accrual', 'cash'] as const)('%s company', (basis) => {
     expect(await check()).toBe(true)
     expect(await sql(`SELECT sum(debit_cents - credit_cents)::int n FROM gl_journal_lines WHERE entity_id = '${E}'`)).toEqual([{ n: 0 }])
   })
+
+  it('random months: tenant by tenant posts exactly what the whole run posts, on the same days, a closed month and a returned check included', async () => {
+    let s = basis === 'cash' ? 5 : 9
+    const rnd = (n: number) => { s = (s * 48271) % 2147483647; return s % n }
+    const day = (n: number) => new Date(Date.UTC(2026, 9, 1 + n)).toISOString().slice(0, 10)
+    const add = async (from: number, to: number) => {
+      for (let i = from; i < to; i++) {
+        const lease = 1 + rnd(2), d = day(rnd(70)), cents = 1 + rnd(90_000)
+        if (rnd(5) < 3) {
+          await charge(100 + i, lease, ['rent', 'rent', 'security_deposit', 'other'][rnd(4)], d, cents / 100)
+          if (rnd(5) === 0) await sb.pg.exec(`UPDATE charges SET voided_at = '${d}T18:00:00Z'::timestamptz + interval '${rnd(20)} days', void_reason = 'x' WHERE id = '${id('9', 100 + i)}'`)
+        } else {
+          await pay(100 + i, lease, d, rnd(2) ? 'check' : 'ach_stripe', cents / 100)
+          if (rnd(4) === 0) await sb.pg.exec(`UPDATE payments SET stripe_status = 'returned' WHERE id = '${id('5', 100 + i)}' AND method = 'ach_stripe'; DO $$ BEGIN IF EXISTS (SELECT 1 FROM payments WHERE id = '${id('5', 100 + i)}' AND method = 'check') THEN PERFORM record_payment_return('${id('5', 100 + i)}', '${d}'::date + ${rnd(12)}, 'x', NULL, NULL, 't'); END IF; END $$`)
+        }
+      }
+    }
+    // Every line with what it is for; no ids of entries, which differ by nature.
+    const books = () => sql(basis === 'cash'
+      ? `SELECT v.kind, v.source_id, v.event_date::text, v.alloc_date::text, c.leg, e.entry_date::text, e.memo, l.account_id, l.debit_cents::int d, l.credit_cents::int c FROM gl_ar_cash_events v LEFT JOIN gl_ar_cash_entries c ON c.event_id = v.id LEFT JOIN gl_journal_entries e ON e.id = c.entry_id LEFT JOIN gl_journal_lines l ON l.entry_id = e.id ORDER BY 1, 2, 5, 8, 9`
+      : `SELECT p.kind, p.source_id, e.entry_date::text, e.memo, l.account_id, l.debit_cents::int d, l.credit_cents::int c FROM gl_ar_postings p JOIN gl_journal_entries e ON e.id = p.entry_id JOIN gl_journal_lines l ON l.entry_id = e.id ORDER BY 1, 2, 5, 6`)
+    const compare = async () => {
+      const plan = await ok(`/gl/entities/${E}/ar/run`, { through: today })
+      const items = (withLease: boolean) => JSON.stringify(plan.items.map((i: { kind: string; source_id: string; lease_id: string }) => ({ kind: i.kind, source_id: i.source_id, ...(withLease ? { lease_id: i.lease_id } : {}) })))
+      await sb.pg.exec(`BEGIN; SELECT ${basis === 'cash' ? 'gl_post_ar_cash_batch' : 'gl_post_ar_batch'}('${E}', '${today}', '${items(false)}', 't')`)
+      const whole = await books()
+      await sb.pg.exec('ROLLBACK')
+      expect(await sql(`SELECT gl_post_ar_by_tenant('${E}', '${today}', '${items(true)}', 't') AS r`)).toEqual([{ r: { posted: plan.items.length, waiting: [] } }])
+      expect(await books()).toEqual(whole)
+      expect((await ok(`/gl/entities/${E}/ar/run`, { through: today })).items).toEqual([])
+      return plan.items.length as number
+    }
+    await add(0, 40)
+    expect(await compare()).toBeGreaterThan(30)
+    await sb.pg.exec(`SELECT gl_lock_period('${E}', '2026-10-01', 't')`)
+    await add(40, 75)
+    expect(await compare()).toBeGreaterThan(25)
+  }, 60_000)
+
+  it('names every tenant that waits, and does not take a lease the item is not on', async () => {
+    await charge(1, 1, 'rent', '2026-11-01'); await charge(2, 2, 'other', '2026-11-01', 50); await pay(1, 1, '2026-11-02'); await pay(2, 2, '2026-11-02', 'check', 50)
+    await sb.pg.exec(`UPDATE gl_accounts SET is_active = false WHERE id = '${A(8)}'`)
+    const r = await run()
+    expect(r).toMatchObject({ status: 201, data: { posted: 2, waiting: [{ lease_id: L(2), message: expect.stringContaining('Acorn Cabinets') }] } })
+    const swapped = JSON.stringify([{ kind: 'charge', source_id: id('9', 2), lease_id: L(1) }])
+    await expect(sb.pg.exec(`SELECT gl_post_ar_by_tenant('${E}', '${today}', '${swapped}', 't')`)).rejects.toThrow(/not on that lease/)
+  })
 })
 
 describe('cash company: the payment behind a deposit comes back, and what the deposit was used for was voided on a later day', () => {

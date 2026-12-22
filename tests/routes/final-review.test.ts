@@ -47,6 +47,7 @@ describe.each(['accrual', 'cash'] as const)('undeposited funds, %s company', (ba
     await run((await sql<{ d: string }>(`SELECT gl_today()::text d`))[0].d)
     const day = (await sql<{ d: string }>(`SELECT (gl_today() + 40)::text d`))[0].d // both sides are old by then
     expect(await undeposited(day)).toMatchObject({ ok: true })
+    expect((await undeposited('2026-10-31')).ok).toBe(false) // October did not know yet: its figure does not change
   })
 
   it('a returned check is two bank lines, and the close waits for both', async () => {

@@ -404,6 +404,24 @@ SELECT pg_temp.eq('nothing owed back on the day itself', pg_temp.due('b', 19, '2
 SELECT pg_temp.eq('nor by the app', pg_temp.owes('b', 19), 0);
 SELECT pg_temp.ties('cash, recorded again', 'b');
 
+-- Tenant by tenant (0046): the owed-back step runs once per tenant for the whole company, so a tenant that is refused
+-- must not take the others down, and a tenant that posts gets its owed-back record once.
+BEGIN;
+SELECT pg_temp.chg('b', l, 83 + l, '2026-11-01', 'security_deposit', 1000), pg_temp.pay('b', l, 83 + l, '2026-11-02', 1000) FROM generate_series(3, 5) l;
+SELECT pg_temp.run('b');
+SELECT deposit_record(pg_temp.id('b', '3', 83 + l), pg_temp.id('b', 'b', l), 'refunded', '2026-11-08', 70000, pg_temp.id('b', 'c', 1), NULL, NULL, NULL, NULL, 't') IS NOT NULL AS ok FROM generate_series(3, 5) l;
+SELECT deposit_record(pg_temp.id('b', '3', 90), pg_temp.id('b', 'b', 4), 'applied_damages', '2026-11-08', 30000, pg_temp.id('b', 'c', 9), NULL, NULL, NULL, NULL, 't') IS NOT NULL AS ok;
+SELECT count(pg_temp.ret('b', 83 + l, '2026-11-12', NULL, 10)) AS returned FROM generate_series(3, 5) l;  -- lease 4: O2, refused
+SELECT count(pg_temp.ret('b', 81, '2026-10-20')) AS returned;  -- lease 18: damages, no decision, refused
+CREATE TEMP TABLE by_tenant AS SELECT gl_post_ar_by_tenant(pg_temp.id('b', 'e', 1), gl_today(), (SELECT jsonb_agg(jsonb_build_object('kind', q.kind, 'source_id', q.source_id, 'lease_id', p.lease_id) ORDER BY q.item_date, q.source_id)
+  FROM gl_close_ar_pending(pg_temp.id('b', 'e', 1), gl_today()) q JOIN payments p ON p.id = q.source_id), 't') AS r;
+SELECT pg_temp.eq('two post', (r ->> 'posted')::bigint, 2) FROM by_tenant;
+SELECT pg_temp.eq('the two others wait', (SELECT count(*) FROM jsonb_array_elements(r -> 'waiting') w WHERE w.value ->> 'lease_id' IN (pg_temp.id('b', 'b', 4)::text, pg_temp.id('b', 'b', 18)::text)), 2) FROM by_tenant;
+SELECT pg_temp.eq('owed back, lease ' || l, pg_temp.due('b', l), CASE WHEN l = 4 THEN 0 ELSE 70000 END) FROM generate_series(3, 5) l;
+SELECT pg_temp.eq('one record each', (SELECT count(*) FROM deposit_events WHERE kind = 'owed_back' AND lease_id IN (SELECT pg_temp.id('b', 'b', l) FROM generate_series(3, 5) l)), 2);
+SELECT pg_temp.eq('nothing of the refused ones is in the books', (SELECT count(*) FROM gl_ar_cash_events WHERE kind = 'payment_return' AND source_id IN (pg_temp.id('b', '2', 81), pg_temp.id('b', '2', 87))), 0);
+ROLLBACK;
+
 -- ═══ Random: both bases against a plain replay kept by the test ═════════════════════════════════
 DO $$
 DECLARE e TEXT; i INT; k INT; l INT; amt INT; d DATE; pid UUID; r JSONB; n INT := 0; v_from DATE; want BIGINT; got BIGINT; m DATE; v_preview JSONB;
@@ -476,7 +494,9 @@ BEGIN
        -- names a property no company owns that has any payment; one that came back is still activity there
        'gl_close_unassigned',
        -- 0052: the two bank lines of a returned check both wait to be matched
-       'gl_close_receipts_waiting');
+       'gl_close_receipts_waiting',
+       -- only finds the lease an item is on
+       'gl_post_ar_by_tenant');
   IF v_new IS NOT NULL THEN RAISE EXCEPTION 'wrong: these read payments and have not been checked for returned ones: %', v_new; END IF;
   SELECT string_agg(p.proname, ', ') INTO v_raw FROM pg_proc p WHERE p.pronamespace = 'public'::regnamespace AND p.prosrc ~ 'method <> ''ach_stripe'' THEN (RETURN )?true';
   IF v_raw IS NOT NULL THEN RAISE EXCEPTION 'wrong: still says every manual payment counts: %', v_raw; END IF;
