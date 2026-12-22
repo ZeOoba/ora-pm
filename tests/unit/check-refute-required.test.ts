@@ -54,7 +54,7 @@ describe('check-refute-required — financial-source classification', () => {
     expect(isFinancialSourcePath('src/portal/pages/PortalDashboard.tsx')).toBe(false)
     expect(isFinancialSourcePath('server/routes/tenants.ts')).toBe(false)
     expect(isFinancialSourcePath('server/routes/properties.ts')).toBe(false)
-    expect(isFinancialSourcePath('server/routes/reports.ts')).toBe(false)
+    expect(isFinancialSourcePath('server/routes/search.ts')).toBe(false)
     expect(isFinancialSourcePath('scripts/check-refute-required.ts')).toBe(false)
   })
 
@@ -64,6 +64,8 @@ describe('check-refute-required — financial-source classification', () => {
   // what a tenant owes without touching a gated file.
   it('flags the paging library money totals depend on, the IIF journal and the AR-aging allocation', () => {
     expect(isFinancialSourcePath('server/lib/postgrest-paging.ts')).toBe(true)
+    // Decides what counts as cash in and out (0053's bill_cash_paid, 0052's returned payments).
+    expect(isFinancialSourcePath('server/routes/reports.ts')).toBe(true)
     expect(isFinancialSourcePath('server/routes/exports.ts')).toBe(true)
     expect(isFinancialSourcePath('server/lib/iif-export.ts')).toBe(true)
     expect(isFinancialSourcePath('server/lib/ar-aging.ts')).toBe(true)
