@@ -251,16 +251,18 @@ SELECT pg_temp.eq('cash: undeposited funds holds only the ACH', -pg_temp.cr('b',
 SELECT pg_temp.ties('cash applied', 'b');
 -- The ACH bounces after the deposit was used. The 400 applied now pays the billed deposit first (0029's order),
 -- so the register keeps 400 - 400 = 0 and nothing goes negative; one more dollar out would have been refused.
-UPDATE payments SET stripe_status = 'returned' WHERE id = pg_temp.id('b', '2', 3);
 BEGIN;
+UPDATE payments SET stripe_status = 'returned' WHERE id = pg_temp.id('b', '2', 3);
 SELECT gl_post_ar_cash_batch(pg_temp.id('b', 'e', 1), gl_today(), jsonb_build_array(jsonb_build_object('kind', 'payment_return', 'source_id', pg_temp.id('b', '2', 3))), 't');
 SELECT pg_temp.eq('cash: a bounced deposit after it was applied', pg_temp.held(pg_temp.id('b', 'b', 3), gl_today()), 0);
 SELECT pg_temp.ties('cash after the bounce', 'b');
 ROLLBACK;
 BEGIN;
 SELECT deposit_record(gen_random_uuid(), pg_temp.id('b', 'b', 3), 'applied_damages', gl_today(), 10000, pg_temp.id('b', 'c', 8), NULL, NULL, NULL, NULL, 't') IS NOT NULL AS ok;
+UPDATE payments SET stripe_status = 'returned' WHERE id = pg_temp.id('b', '2', 3);
 SELECT pg_temp.must_fail('S3 cash: a bounced deposit that was already used up', $q$SELECT gl_post_ar_cash_batch(pg_temp.id('b','e',1), gl_today(), jsonb_build_array(jsonb_build_object('kind', 'payment_return', 'source_id', pg_temp.id('b','2',3))), 't')$q$, '%deposit of Cedar Print%cannot go below zero%');
 ROLLBACK;
+UPDATE payments SET stripe_status = 'returned' WHERE id = pg_temp.id('b', '2', 3);
 -- A pre-start deposit from the tie-out and one from the list are both refundable.
 SELECT deposit_record(gen_random_uuid(), pg_temp.id('b', 'b', 1), 'refunded', '2026-11-20', 100000, pg_temp.id('b', 'c', 1), NULL, NULL, NULL, NULL, 't') IS NOT NULL AS ok;
 SELECT deposit_record(gen_random_uuid(), pg_temp.id('b', 'b', 2), 'refunded', '2026-11-20', 200000, pg_temp.id('b', 'c', 1), NULL, NULL, NULL, NULL, 't') IS NOT NULL AS ok;
