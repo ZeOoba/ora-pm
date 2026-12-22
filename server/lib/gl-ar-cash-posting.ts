@@ -26,8 +26,7 @@
 // the start, due on its as_of, after a deposit due that day and before rent (role 'balance_forward',
 // income to rent unless mapped); a counted negative one is cash already on account. Never an event.
 
-import { arRoleAccount, centralDate, counts, endedOn, exactCents, failed, uncountedForwardMessage, unmappedRoleMessage, type ArCharge, type ArPayment, type ArRole, type LiveBalanceForward } from './gl-ar-posting'
-import { isReturnedManual } from './payment-status'
+import { arRoleAccount, centralDate, counts, endedOn, exactCents, failed, isReturnedManual, uncountedForwardMessage, unmappedRoleMessage, type ArCharge, type ArPayment, type ArRole, type LiveBalanceForward } from './gl-ar-posting'
 
 export type CashKind = 'charge' | 'charge_void' | 'payment' | 'payment_return'
 export type CashCharge = ArCharge & { due_date: string }

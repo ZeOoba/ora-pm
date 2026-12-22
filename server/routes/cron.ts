@@ -13,7 +13,7 @@ import { cronAuthMiddleware } from '../middleware/auth'
 import { checkRateLimit } from '../lib/rate-limit'
 import { fetchChunked, fetchAllPages, POSTGREST_MAX_ROWS } from '../lib/postgrest-paging'
 import { MAX_PAYMENT_CENTS } from '../lib/schemas'
-import { COUNTS_FILTER, paymentCounts } from '../lib/payment-status'
+import { COUNTS_FILTER, paymentCounts } from '../lib/gl-ar-posting'
 import { resolveBillingPeriod } from '../lib/billing-period'
 import { ledgerToday } from '../lib/gl'
 

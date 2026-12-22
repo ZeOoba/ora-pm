@@ -1,5 +1,6 @@
 // server/lib/schemas.ts
 import { z } from 'zod'
+import { isoDate as bankDate, positiveDollars, reason, uuid } from './deposits'
 import { EXPENSE_CATEGORIES } from './cam'
 
 // Shared validators
@@ -166,6 +167,17 @@ export const PaymentInsertSchema = z.object({
   // a useless dedupe token, not a NULL, and would be silently accepted.
   idempotency_key: z.string().min(1).optional(),
 }).strict()
+
+// The bank returned a check, wire or other payment (0051).
+export const PaymentReturnSchema = z.object({
+  returned_on: bankDate,
+  reason,
+  /** The bank's fee in exact dollars, billed to the tenant in the same step. */
+  fee: positiveDollars.optional(),
+  /** Only when a cash-basis company already refunded this tenant's deposit. */
+  owe_back_account_id: uuid.optional(),
+}).strict()
+export const OweBackSchema = z.object({ account_id: uuid }).strict()
 
 // Stripe payment-intent client-generated idempotency token — one per pay
 // attempt, reused verbatim by the client on retry. Echoed into the Stripe

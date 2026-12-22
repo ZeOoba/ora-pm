@@ -1,10 +1,9 @@
 import { Hono, type Context } from 'hono'
 import { getDb } from '../db/client'
-import { PaymentInsertSchema } from '../lib/schemas'
+import { OweBackSchema, PaymentInsertSchema, PaymentReturnSchema } from '../lib/schemas'
 import { dbError } from '../lib/api-error'
 import { parseListQuery, listErrorResponse } from '../lib/list-query'
 import { glRuleMessage, isUuid } from '../lib/gl'
-import { OweBackSchema, PaymentReturnSchema } from '../lib/payment-return'
 import { POSTGREST_MAX_ROWS } from '../lib/postgrest-paging'
 
 type Env = { SUPABASE_URL: string; SUPABASE_SERVICE_ROLE_KEY: string }

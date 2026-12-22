@@ -22,7 +22,7 @@
 // Aging is as of `end`, oldest-first (OI-234) via allocateOldestFirst over the charges posted on
 // or before `end`, so the closing balance sits on the newest charges and the buckets sum to it.
 import { allocateOldestFirst, balanceForwardAgingCharge, daysPastDue, type AgingBucketsCents } from './ar-aging'
-import { isReturnedManual, paymentCounts, returnDate } from './payment-status'
+import { isReturnedManual, paymentCounts, returnDate } from './gl-ar-posting'
 
 export interface StatementCharge {
   id: string

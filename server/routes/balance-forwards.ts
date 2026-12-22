@@ -8,7 +8,7 @@ import { dbError } from '../lib/api-error'
 import { fetchAllPages, fetchChunked, POSTGREST_MAX_ROWS } from '../lib/postgrest-paging'
 import { toCents } from '../lib/ar-aging'
 import { ledgerToday } from '../lib/gl'
-import { paymentCountsOn } from '../lib/payment-status'
+import { paymentCountsOn } from '../lib/gl-ar-posting'
 import { MAX_AGING_CHARS, parseAgingSummary, planBalanceForwards, type BfLease, type BfPlan } from '../lib/balance-forward-import'
 
 type Env = { SUPABASE_URL: string; SUPABASE_SERVICE_ROLE_KEY: string }

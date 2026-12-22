@@ -15,7 +15,7 @@
 // the route fails closed (500) instead of under-reporting.
 
 import { toCents } from './ar-aging'
-import { isReturnedManual, paymentCounts, returnDate } from './payment-status'
+import { isReturnedManual, paymentCounts, returnDate } from './gl-ar-posting'
 
 // ---------------------------------------------------------------- input validation
 

@@ -149,7 +149,7 @@ payment_totals AS (
   SELECT lease_id,
     COALESCE(SUM(CASE
       WHEN method = 'ach_stripe' AND stripe_status = 'succeeded' THEN amount
-      WHEN method IN ('check', 'wire', 'other') AND stripe_status IS DISTINCT FROM 'returned' THEN amount
+      WHEN method IN ('check', 'wire', 'other') AND COALESCE(stripe_status, '') <> 'returned' THEN amount
       ELSE 0
     END), 0) AS total_paid
   FROM payments
