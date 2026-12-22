@@ -23,6 +23,15 @@ describe('costs that changed after tenants were billed', () => {
     qc.setQueryData(KEY, [])
     expect(html(qc)).toBe('')
   })
+  it('settled changes move to a history with who, why and the credit', () => {
+    const qc = client()
+    qc.setQueryData(KEY, [])
+    qc.setQueryData(['cam', 'changed-since-billed-settled'], [{ ...row(), settlement_id: 's', reason: 'Credited their share', settled_by: 'a@example.com', settled_at: '2026-04-02T12:00:00Z', link_kind: 'payment', link_date: '2026-04-01', link_amount: 150, link_text: null, link_void: false }])
+    const out = html(qc)
+    expect(out).toContain('Settled cost changes (1)')
+    expect(out).toContain('Payment or credit Apr 1, 2026, $150.00')
+    expect(out).not.toContain('role="alert"')
+  })
   it('a failed check is shown, never taken for no change', async () => {
     const qc = client()
     await qc.prefetchQuery({ queryKey: KEY, queryFn: () => Promise.reject(new Error('x')) })
