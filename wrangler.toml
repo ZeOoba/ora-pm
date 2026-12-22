@@ -29,6 +29,10 @@ pages_build_output_dir = "./dist"
 #       laptop:  ora-pm-daily-crons (same weekly run as above)
 #       backup:  .github/workflows/delinquency-backup.yml, `10 16 * * *` UTC
 #                (scripts/delinquency-backup.sh) — the daily path
+#   POST /api/cron/maintenance-schedules
+#       only:    .github/workflows/maintenance-schedules.yml, `25 12 * * *` UTC
+#                (scripts/maintenance-schedules.sh). No laptop task. Fails until
+#                the endpoint is deployed and migration 0047 is applied
 # Since OI-047 (2026-08-04), critical-dates-alerts and delinquency-check
 # return an `email` field instead of sending email; ping-crons.ps1 sends it
 # via Outlook COM. All writes are idempotent, so a laptop + backup double
