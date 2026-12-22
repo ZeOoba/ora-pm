@@ -95,12 +95,34 @@ it('CSV: quotes fields, neutralises formulas, keeps cents, lists card payments',
 describe('a bill one company paid for another (26 CFR 1.6041-1(e))', () => {
   const rows = [paid('a', 150000), paid('a', 90000, 'nec', { entity_id: 'e2', payer_entity_id: 'e1' })]
   it('counts under the company that paid, or the one that owed, and says so', () => {
-    expect(build1099(2026, rows, [vendor('a')], E).rows).toMatchObject([{ entity_id: 'e1', amount_cents: 240000, status: 'report', notes: ['Includes $900.00 paid for Oak LLC'] }])
+    expect(build1099(2026, rows, [vendor('a')], E, { affiliateBasis: 'paid' }).rows).toMatchObject([{ entity_id: 'e1', amount_cents: 240000, status: 'report', notes: ['Includes $900.00 paid for Oak LLC'] }])
+    // the default until a person chooses
+    expect(build1099(2026, rows, [vendor('a')], E)).toEqual(build1099(2026, rows, [vendor('a')], E, { affiliateBasis: 'owed' }))
     expect(build1099(2026, rows, [vendor('a')], E, { affiliateBasis: 'owed' }).rows).toMatchObject([
       { entity_id: 'e1', amount_cents: 150000, status: 'below' }, { entity_id: 'e2', amount_cents: 90000, status: 'below' }])
   })
   it('limits to one company on the same basis', () => {
-    expect(build1099(2026, rows, [vendor('a')], E, { entityId: 'e2' }).rows).toEqual([])
+    expect(build1099(2026, rows, [vendor('a')], E, { entityId: 'e2', affiliateBasis: 'paid' }).rows).toEqual([])
     expect(build1099(2026, rows, [vendor('a')], E, { entityId: 'e2', affiliateBasis: 'owed' }).rows).toHaveLength(1)
+  })
+  it('one company alone says what is counted under the other, so neither page looks complete without it', () => {
+    const paidView = build1099(2026, rows, [vendor('a')], E, { entityId: 'e2', affiliateBasis: 'paid' })
+    expect(paidView.warnings.join()).toContain('$900.00 of bills Oak LLC owed was paid by Elm LLC and is counted there, not here')
+    expect(paidView.affiliates).toEqual({ basis: 'paid', any: true })
+    expect(build1099(2026, rows, [vendor('a')], E, { entityId: 'e1', affiliateBasis: 'owed' }).warnings.join()).toContain('$900.00 Elm LLC paid was for bills of Oak LLC and is counted there, not here')
+    expect(build1099(2026, [paid('a', 5)], [vendor('a')], E, { affiliateBasis: 'owed' }).affiliates).toEqual({ basis: 'owed', any: false })
+  })
+  it('counts every payment exactly once on either basis, whole or company by company', () => {
+    let seed = 11; const rnd = (n: number) => { seed = (seed * 1103515245 + 12345) % 2147483648; return seed % n }
+    const many = Array.from({ length: 200 }, () => {
+      const owes = rnd(2) ? 'e1' : 'e2'
+      return paid('a', 1 + rnd(99_999), 'nec', { entity_id: owes, payer_entity_id: rnd(3) === 0 ? (owes === 'e1' ? 'e2' : 'e1') : null, method: rnd(4) === 0 ? 'credit_card' : 'ach' })
+    })
+    const all = many.reduce((s, r) => s + r.cents, 0)
+    const total = (t: ReturnType<typeof build1099>) => t.rows.reduce((s, r) => s + r.amount_cents, 0) + t.card.reduce((s, r) => s + r.amount_cents, 0)
+    for (const affiliateBasis of ['paid', 'owed'] as const) {
+      expect(total(build1099(2026, many, [vendor('a')], E, { affiliateBasis }))).toBe(all)
+      expect(['e1', 'e2'].reduce((s, entityId) => s + total(build1099(2026, many, [vendor('a')], E, { affiliateBasis, entityId })), 0)).toBe(all)
+    }
   })
 })
