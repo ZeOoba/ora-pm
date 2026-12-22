@@ -774,6 +774,7 @@ AS $$
 DECLARE
   v deposit_events%ROWTYPE;
   v_entry UUID;
+  v_by DATE;
 BEGIN
   SELECT * INTO v FROM deposit_events WHERE id = p_id;
   IF NOT FOUND THEN
@@ -792,6 +793,15 @@ BEGIN
   END IF;
   IF p_void_date IS NULL OR p_void_date < v.event_date OR p_void_date > gl_today() THEN
     RAISE EXCEPTION 'gl: a void is dated from % to today, not %', v.event_date, p_void_date USING ERRCODE = 'check_violation';
+  END IF;
+  -- S3 for the days in between: once the bill for this deposit is void, money put back only later would leave the
+  -- deposit short from the one day to the other, and neither date can change after that.
+  IF v.kind NOT IN ('received', 'interest') THEN
+    SELECT min(gl_first_open_date(v.entity_id, GREATEST(r.on_date, v.event_date))) INTO v_by
+      FROM deposit_unposted_reversals(v.entity_id, v.lease_id) r JOIN charges c ON c.id = r.source_id;
+    IF p_void_date > v_by THEN
+      RAISE EXCEPTION 'gl: the bill for this deposit was voided and is not in the books yet. Date this void % or earlier, so the deposit is never short', v_by USING ERRCODE = 'check_violation';
+    END IF;
   END IF;
   IF v.payment_id IS NOT NULL THEN
     PERFORM 1 FROM payments WHERE id = v.payment_id FOR UPDATE;
@@ -1820,6 +1830,49 @@ BEGIN
 END;
 $$;
 
+-- ── Tenant activity when one tenant cannot post ────────────────────────────────────────────────
+-- The run is one transaction, so one deposit that would go below zero (S3) used to stop every tenant's rent. This posts
+-- the same items tenant by tenant, through the same functions and with every check at once, and keeps back only the
+-- tenants that are refused, each with the reason. Leases do not share any balance the run reads. The close still
+-- fails while anything waits (gl_close_check_tenant_activity), and with nobody else to post it is refused as before.
+-- p_items: as for gl_post_ar_batch, plus lease_id. Returns {posted, waiting: [{lease_id, items, message}]}.
+CREATE OR REPLACE FUNCTION gl_post_ar_by_tenant(p_entity_id UUID, p_through DATE, p_items JSONB, p_posted_by TEXT) RETURNS JSONB
+LANGUAGE plpgsql
+SET search_path = public, pg_temp
+AS $$
+DECLARE
+  v_basis TEXT;
+  x RECORD;
+  v_n INTEGER;
+  v_posted INTEGER := 0;
+  v_waiting JSONB := '[]'::jsonb;
+  v_first TEXT;
+BEGIN
+  SELECT accounting_basis INTO v_basis FROM gl_entities WHERE id = p_entity_id FOR UPDATE;
+  IF NOT FOUND THEN RAISE EXCEPTION 'gl: company not found' USING ERRCODE = 'no_data_found'; END IF;
+  IF jsonb_typeof(p_items) IS DISTINCT FROM 'array' THEN
+    RAISE EXCEPTION 'gl: items must be a JSON array' USING ERRCODE = 'check_violation';
+  END IF;
+  FOR x IN SELECT i.value OPERATOR(pg_catalog.->>) 'lease_id'::text AS lease, jsonb_agg(i.value ORDER BY i.ordinality) AS items
+             FROM jsonb_array_elements(p_items) WITH ORDINALITY i GROUP BY 1 ORDER BY min(i.ordinality) LOOP
+    BEGIN
+      v_n := CASE WHEN v_basis = 'cash' THEN gl_post_ar_cash_batch(p_entity_id, p_through, x.items, p_posted_by) ELSE gl_post_ar_batch(p_entity_id, p_through, x.items, p_posted_by) END;
+      SET CONSTRAINTS ALL IMMEDIATE; -- what would fail at commit fails here, for this tenant alone
+      SET CONSTRAINTS ALL DEFERRED;
+      v_posted := v_posted + v_n;
+    EXCEPTION WHEN check_violation OR restrict_violation THEN
+      IF SQLERRM NOT LIKE 'gl: %' THEN RAISE; END IF;
+      v_first := coalesce(v_first, SQLERRM);
+      v_waiting := v_waiting || jsonb_build_object('lease_id', x.lease, 'items', jsonb_array_length(x.items), 'message', pg_catalog.substr(SQLERRM, 5));
+    END;
+  END LOOP;
+  IF v_posted = 0 AND v_first IS NOT NULL THEN
+    RAISE EXCEPTION '%', v_first USING ERRCODE = 'check_violation';
+  END IF;
+  RETURN jsonb_build_object('posted', v_posted, 'waiting', v_waiting);
+END;
+$$;
+
 -- ── Access (0043's pattern) ────────────────────────────────────────────────────────────────────
 DO $$
 DECLARE
@@ -1841,7 +1894,7 @@ BEGIN
   FOR f IN SELECT p.oid::regprocedure::text AS sig FROM pg_catalog.pg_proc p
             WHERE p.pronamespace = 'public'::regnamespace
               AND (p.proname LIKE 'deposit\_%' OR p.proname LIKE 'owner\_%'
-                   OR p.proname IN ('gl_verify_doc_deposit_event', 'gl_verify_doc_owner_transfer', 'close_check_deposits', 'close_check_affiliates', 'gl_check_ar_tieout')) LOOP
+                   OR p.proname IN ('gl_verify_doc_deposit_event', 'gl_verify_doc_owner_transfer', 'close_check_deposits', 'close_check_affiliates', 'gl_check_ar_tieout', 'gl_post_ar_by_tenant')) LOOP
     EXECUTE 'REVOKE EXECUTE ON FUNCTION ' || f.sig || ' FROM PUBLIC, anon, authenticated';
     EXECUTE 'GRANT EXECUTE ON FUNCTION ' || f.sig || ' TO service_role';
   END LOOP;

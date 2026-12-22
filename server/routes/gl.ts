@@ -512,7 +512,9 @@ glRouter.post('/entities/:id/ar/run', async (c) => {
         balanceForwards: state.data.balanceForwards, liveBalanceForwards: state.data.liveBalanceForwards })
     : planArRun({ startDate: start, through, ...state.data })
   plan.errors.push(...state.data.bfProblems)
-  const result = { ...plan, through, plan_hash: await arPlanHash(id, through, plan.items), applied: false, posted: 0 }
+  /** waiting: tenants the ledger refused while everyone else posted, each with the reason. */
+  const waiting: { lease_id: string; items: number; message: string }[] = []
+  const result = { ...plan, through, plan_hash: await arPlanHash(id, through, plan.items), applied: false, posted: 0, waiting }
   if (apply !== true) return c.json({ data: result }, plan.errors.length ? 422 : 200)
   if (plan.errors.length) return c.json({ error: 'The run cannot be posted', data: result }, 422)
   if (expected !== result.plan_hash) return c.json({ error: 'AR activity changed since the preview; preview again', data: result }, 409)
@@ -525,6 +527,16 @@ glRouter.post('/entities/:id/ar/run', async (c) => {
   })
   if (error) {
     if (error.code === '23505') return c.json({ error: 'Some of this activity was posted meanwhile; preview again' }, 409)
+    // One tenant's deposit can stop the whole run. Then post tenant by tenant, each with every check, and name who waits.
+    if (glRuleMessage(error) && new Set(plan.items.map((i) => i.lease_id)).size > 1) {
+      const each = await db.rpc('gl_post_ar_by_tenant', {
+        p_entity_id: id, p_through: through, p_posted_by: by,
+        p_items: plan.items.map((i) => ({ kind: i.kind, source_id: i.source_id, lease_id: i.lease_id })),
+      })
+      if (!each.error) return c.json({ data: { ...result, applied: true, ...(each.data as { posted: number; waiting: typeof waiting }) } }, 201)
+      if (each.error.code === '23505') return c.json({ error: 'Some of this activity was posted meanwhile; preview again' }, 409)
+      return writeError(c, each.error, 'Failed to post AR')
+    }
     return writeError(c, error, 'Failed to post AR')
   }
   return c.json({ data: { ...result, applied: true, posted: data as number } }, 201)
