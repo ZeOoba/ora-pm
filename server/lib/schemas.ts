@@ -202,6 +202,14 @@ export const CamCalculateSchema = z.object({
   total_leased_sf: positiveAmount.optional(),
 })
 
+// POST /cam/changed-since-billed/settle (0050). current_total: the total the person saw, as an exact string.
+export const CamSettleSchema = z.object({
+  reconciliation_ids: z.array(z.string().uuid()).min(1).max(500),
+  current_total: z.string().regex(/^-?\d{1,12}(\.\d{1,2})?$/, 'Must be an amount like 1250.00'),
+  reason: z.string().trim().min(1, 'Say how this was settled').max(500),
+  link: z.object({ kind: z.enum(['payment', 'charge']), id: z.string().uuid() }).strict().nullish(),
+}).strict()
+
 // POST /cam/:id/approve. reviewed_other_charge_ids: the 'other' and utility charges the page listed and
 // the person confirmed are not for this year's recoverable expenses. Must be exactly what the server finds now.
 export const CamApproveSchema = z.object({

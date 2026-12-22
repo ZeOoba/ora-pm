@@ -11,6 +11,7 @@ import { QueryState } from '../../components/QueryState'
 import { billStatus, CATEGORIES, methodLabel, money, TAX_BOX_LABELS, today, type BillDetailData } from './bill-helpers'
 import { PayableAccountSetup } from './PayableAccountSetup'
 import { VoidDialog } from './VoidDialog'
+import { BillLinks } from '../work-orders/BillLinks'
 
 export function BillDetail({ id, onBack, onEdit, onPay }: { id: string; onBack: () => void; onEdit: (b: BillDetailData) => void; onPay: (b: BillDetailData) => void }) {
   const query = useQuery({ queryKey: ['ap', 'bill', id], queryFn: () => api.get<{ data: BillDetailData }>(`/ap/bills/${id}`) })
@@ -103,13 +104,15 @@ function Loaded({ b, onBack, onEdit, onPay }: { b: BillDetailData; onBack: () =>
         </div>
       </Card>
 
+      {b.kind === 'bill' && b.status !== 'void' && <BillLinks billId={b.id} />}
+
       {b.payments.length > 0 && (
         <Card className="p-4 sm:p-6">
           <h3 className="mb-2 text-sm font-semibold text-foreground">Payments and credits applied</h3>
           <ul className="divide-y divide-border">
             {b.payments.map((p) => (
               <li key={p.payment_id} className="flex flex-wrap items-center justify-between gap-2 py-2 text-sm">
-                <span className="text-foreground">{formatDate(p.payment_date)} · {methodLabel(p.method)} {p.reference}</span>
+                <span className="text-foreground">{formatDate(p.payment_date)} · {methodLabel(p.method)} {p.reference}{p.payer_name ? `, paid by ${p.payer_name}` : ''}</span>
                 <span className="flex items-center gap-3">
                   <span className="font-mono">{money(p.applied_cents)}</span>
                   {p.status === 'void' ? <Badge tone="neutral">Void {formatDate(p.void_date)}</Badge> : (

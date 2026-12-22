@@ -8,7 +8,7 @@ import { glRuleMessage, isUuid, ledgerToday } from '../lib/gl'
 import { fetchAllPages, POSTGREST_MAX_ROWS } from '../lib/postgrest-paging'
 import {
   STATUSES, TRANSITIONS, ScheduleCreateSchema, ScheduleRunSchema, ScheduleUpdateSchema, WoApproveSchema, WoChargeSchema, WoCostSchema,
-  WoCreateSchema, WoNoteSchema, WoSettingsSchema, WoUpdateSchema, WoVoidSchema,
+  WoCreateSchema, WoDifferentSchema, WoLinkBillSchema, WoNoteSchema, WoSettingsSchema, WoUpdateSchema, WoVoidSchema,
   approvalNeeded, draftTenantMessage, draftVendorMessage, nextOccurrence, schedulePlanHash, suggestPayer, timingFlags, updatePatch, vendorWarnings,
   type Cadence, type Payer, type Provision, type Urgency, type WoCategory, type WoStatus,
 } from '../lib/work-orders'
@@ -387,6 +387,43 @@ workOrdersRouter.post('/:id/costs/:costId/void', async (c) => {
   if (!p.ok) return p.res
   const { error } = await getDb(c.env).rpc('wo_void_cost', { p_id: id, p_cost_id: costId, p_reason: p.data.reason, p_actor: by })
   if (error) return writeError(c, error, 'Failed to void the cost')
+  return c.json({ data: { ok: true } })
+})
+
+// ── The bill that pays a cost (0046, 0050) ─────────────────────────────────────────────────────
+workOrdersRouter.get('/:id/bills', async (c) => {
+  const id = c.req.param('id')
+  if (!isUuid(id)) return notFound(c)
+  const { data, error } = await getDb(c.env).rpc('wo_bill_match_list', { p_work_order_id: id, p_bill_id: null })
+  if (error) return dbError(c, error, 'Failed to load bills')
+  return c.json({ data })
+})
+
+workOrdersRouter.post('/:id/costs/:costId/bill', async (c) => {
+  const by = c.get('adminEmail')
+  if (!by) return noActor(c)
+  const { id, costId } = c.req.param()
+  if (!isUuid(id) || !isUuid(costId)) return c.json({ error: 'Cost not found' }, 404)
+  const p = await parse(c, WoLinkBillSchema)
+  if (!p.ok) return p.res
+  const db = getDb(c.env)
+  const cost = await db.from('work_order_costs').select('id').eq('id', costId).eq('work_order_id', id).maybeSingle()
+  if (cost.error) return dbError(c, cost.error, 'Failed to load the cost')
+  if (!cost.data) return c.json({ error: 'Cost not found' }, 404)
+  const { error } = await db.rpc('wo_link_bill', { p_cost_id: costId, p_bill_id: p.data.bill_id, p_actor: by })
+  if (error) return writeError(c, error, 'Failed to link the bill')
+  return c.json({ data: { ok: true } })
+})
+
+workOrdersRouter.post('/:id/different-bill', async (c) => {
+  const by = c.get('adminEmail')
+  if (!by) return noActor(c)
+  const id = c.req.param('id')
+  if (!isUuid(id)) return notFound(c)
+  const p = await parse(c, WoDifferentSchema)
+  if (!p.ok) return p.res
+  const { error } = await getDb(c.env).rpc('wo_mark_different', { p_work_order_id: id, p_bill_id: p.data.bill_id, p_reason: p.data.reason, p_actor: by })
+  if (error) return writeError(c, error, 'Failed to save')
   return c.json({ data: { ok: true } })
 })
 

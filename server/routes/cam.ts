@@ -1,11 +1,12 @@
-import { Hono } from 'hono'
+import { Hono, type Context } from 'hono'
 import { getDb } from '../db/client'
 import {
   assertBaseYearCategoriesMatch, assertCamReconciled, assertDenominatorCoversPool, assertNoStaleClosedLeases, assertValidCategories, calculateCAMTrueUp,
   chargeTypesToReview, computeCamPool, CAMTermsError, describeOtherCharges, EXPENSE_CATEGORIES, otherChargesToReview, overRecoveryWarningByCategory, peakConcurrentLeasedSF, poolExpensesLabel, poolForCategories,
   resolvePriorEstimates, resolveTenantShare, sameMonths, unbilledEstimateMonths, type CAMPool, type CAMRentType, type ExpenseCategory, type OtherCharge, type ResolvedShare,
 } from '../lib/cam'
-import { CamApproveSchema, CamCalculateSchema, CamPriorEstimatesSchema, CamRecoverableQuerySchema } from '../lib/schemas'
+import { CamApproveSchema, CamCalculateSchema, CamPriorEstimatesSchema, CamRecoverableQuerySchema, CamSettleSchema } from '../lib/schemas'
+import { glRuleMessage, isUuid } from '../lib/gl'
 import { dbError } from '../lib/api-error'
 import { fetchAllPages, fetchChunked, POSTGREST_MAX_ROWS } from '../lib/postgrest-paging'
 
@@ -37,6 +38,49 @@ camRouter.get('/changed-since-billed', async (c) => {
   const { data, error } = await getDb(c.env).rpc('cam_billed_cost_changes')
   if (error) return dbError(c, error, 'Failed to check billed reconciliations')
   return c.json({ data })
+})
+
+// Settling one of those (0050): a reason and, when the tenant was credited or charged, that payment or charge.
+const settleError = (c: Context<{ Bindings: Env }>, error: PgErr, publicMsg: string) => {
+  const rule = glRuleMessage(error)
+  return rule ? c.json({ error: rule }, error.code === 'P0002' ? 404 : error.code === '23505' ? 409 : 422) : dbError(c, error, publicMsg)
+}
+
+camRouter.get('/changed-since-billed/settled', async (c) => {
+  const { data, error } = await getDb(c.env).rpc('cam_settled_cost_changes')
+  if (error) return dbError(c, error, 'Failed to load settled changes')
+  return c.json({ data })
+})
+
+camRouter.get('/changed-since-billed/:id/links', async (c) => {
+  const id = c.req.param('id')
+  if (!isUuid(id)) return c.json({ error: 'id must be a uuid' }, 422)
+  const { data, error } = await getDb(c.env).rpc('cam_settlement_links', { p_reconciliation_id: id })
+  if (error) return dbError(c, error, "Failed to load the tenant's account")
+  return c.json({ data })
+})
+
+camRouter.post('/changed-since-billed/settle', async (c) => {
+  const parsed = CamSettleSchema.safeParse(await c.req.json().catch(() => undefined))
+  if (!parsed.success) return c.json({ error: parsed.error.flatten().fieldErrors }, 422)
+  const by = c.get('adminEmail')
+  if (!by) return c.json({ error: 'Settling this requires an identified admin' }, 403)
+  const { reconciliation_ids, current_total, reason, link } = parsed.data
+  const { data, error } = await getDb(c.env).rpc('cam_settle_cost_changes', {
+    p_ids: reconciliation_ids, p_current_total: current_total, p_reason: reason, p_link_kind: link?.kind ?? null, p_link_id: link?.id ?? null, p_by: by,
+  })
+  if (error) return settleError(c, error, 'Failed to settle this')
+  return c.json({ data: { settled: data } })
+})
+
+camRouter.post('/changed-since-billed/settled/:id/undo', async (c) => {
+  const id = c.req.param('id')
+  if (!isUuid(id)) return c.json({ error: 'id must be a uuid' }, 422)
+  const by = c.get('adminEmail')
+  if (!by) return c.json({ error: 'Undoing this requires an identified admin' }, 403)
+  const { error } = await getDb(c.env).rpc('cam_undo_settlement', { p_id: id, p_by: by })
+  if (error) return settleError(c, error, 'Failed to undo this')
+  return c.json({ data: { ok: true } })
 })
 
 // Total recoverable expenses for a property/year. Computed here, not in the browser: GET /expenses
