@@ -62,12 +62,13 @@ export function coverage(setup: Setup, r: RebuildResult): CoverageMonth[] {
   for (const c of setup.companies) for (const m of monthRange(c.books_from, setup.through)) {
     const [from, to] = [`${m}-01`, lastDay(m)]
     const live = <T extends { from: string; to?: string | null }>(xs: T[]) => xs.filter((x) => x.from <= m && (!x.to || m <= x.to))
+    // A CPA schedule can hold monthly depreciation, so a missing one leaves the whole year in doubt.
     const needs = [
       ...live(c.bank_accounts).map((b) => need(c, 'bank_statement', b.key, from, to, true)),
       ...live(c.managers).map((x) => need(c, 'manager_statement', x.key, from, to, true)),
       ...live(c.loans).map((x) => need(c, 'loan_statement', x.key, from, to, false)),
       ...(m === c.books_from ? c.expects.filter((e) => e.every === 'once').map((e) => need(c, e.kind, e.subject ?? null, '0000-01-01', '9999-12-31', false)) : []),
-      ...c.expects.filter((e) => e.every === 'year' && e.month === Number(m.slice(5))).map((e) => need(c, e.kind, e.subject ?? null, `${m.slice(0, 4)}-01-01`, `${m.slice(0, 4)}-12-31`, false)),
+      ...c.expects.filter((e) => e.every === 'year' && (e.kind === 'cpa_schedule' || e.month === Number(m.slice(5)))).map((e) => need(c, e.kind, e.subject ?? null, `${m.slice(0, 4)}-01-01`, `${m.slice(0, 4)}-12-31`, false)),
     ]
     const unposted = r.unposted.filter((u) => u.company === c.id && u.month === m)
     const conflicts = r.conflicts.filter((x) => x.company === c.id && x.month === m && !x.resolved)

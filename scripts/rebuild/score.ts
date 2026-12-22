@@ -91,6 +91,8 @@ type Look = { company: string; entries: string[]; resembles: string; what?: stri
 export type FindingScore = {
   byDetector: { detector: string; planted: number; hits: number; amountRight: number; falseAlarms: number }[]
   planted: number; hits: number; amountRight: number; falseAlarms: number
+  /** Hits whose hidden entry states an amount (0 means none stated). */
+  amountStated: number
   /** Findings that point at the trace a real error left in another rule. Not a hit, not a false alarm. */
   related: number
   /** A second finding about an error already found. */
@@ -100,7 +102,7 @@ export type FindingScore = {
 }
 
 export function scoreFindings(found: Found[], hidden: Hidden[], lookAlikes: Look[] = [], minConfidence = 0): FindingScore {
-  const s: FindingScore = { byDetector: [], planted: hidden.length, hits: 0, amountRight: 0, falseAlarms: 0, related: 0, repeats: 0, lookAlikes: lookAlikes.length, lookAlikesFlagged: 0, missed: [], wrong: [] }
+  const s: FindingScore = { byDetector: [], planted: hidden.length, hits: 0, amountRight: 0, amountStated: 0, falseAlarms: 0, related: 0, repeats: 0, lookAlikes: lookAlikes.length, lookAlikesFlagged: 0, missed: [], wrong: [] }
   const row = (d: string) => { let r = s.byDetector.find((x) => x.detector === d); if (!r) s.byDetector.push(r = { detector: d, planted: 0, hits: 0, amountRight: 0, falseAlarms: 0 }); return r }
   const same = (f: Found, h: Hidden) => f.detector === h.detector && (h.entries.length && f.entries.length ? f.entries.some((e) => h.entries.includes(e)) : f.company === h.company && f.month === h.month)
   const pool = found.filter((f) => f.confidence >= minConfidence).sort((a, b) => b.confidence - a.confidence)
@@ -113,7 +115,8 @@ export function scoreFindings(found: Found[], hidden: Hidden[], lookAlikes: Look
     if (!hit) { s.missed.push(h); continue }
     used.add(hit)
     r.hits++; s.hits++
-    if (hit.amount_cents === h.amount_cents) { r.amountRight++; s.amountRight++ }
+    if (h.amount_cents) s.amountStated++
+    if (h.amount_cents && hit.amount_cents === h.amount_cents) { r.amountRight++; s.amountRight++ }
   }
   for (const f of pool) {
     if (used.has(f)) continue
@@ -143,7 +146,7 @@ export function printTb(s: TbScore, reveal: boolean): string[] {
 
 export function printFindings(s: FindingScore, reveal: boolean): string[] {
   const out = [
-    `errors found: ${s.hits} of ${s.planted} (${pct(s.hits, s.planted)}); amount right on ${s.amountRight} of ${s.hits}`,
+    `errors found: ${s.hits} of ${s.planted} (${pct(s.hits, s.planted)}); amount right on ${s.amountRight} of ${s.amountStated} with a stated amount`,
     `false alarms: ${s.falseAlarms} (${pct(s.hits, s.hits + s.falseAlarms)} of findings are real)`,
     `traces of a known error seen by another rule: ${s.related}; repeats: ${s.repeats}`,
     `look-alikes wrongly flagged: ${s.lookAlikesFlagged} of ${s.lookAlikes}`,

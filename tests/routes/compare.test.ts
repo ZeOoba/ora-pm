@@ -1,0 +1,159 @@
+// QuickBooks comparison over the real schema (every migration on PGlite), through the real app.
+import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest'
+import { startPgliteSupabase, type PgliteSupabase } from '../fixtures/pglite-supabase'
+
+let sb: PgliteSupabase
+beforeAll(async () => { sb = await startPgliteSupabase() }, 120_000)
+afterAll(() => sb.stop())
+beforeEach(() => sb.reset())
+
+const E = 'e4800000-0000-4000-8000-000000000001'
+const O = 'e4800000-0000-4000-8000-000000000002'
+const acct = (n: number) => `a4800000-0000-4000-8000-${String(n).padStart(12, '0')}`
+const CHART = [['Checking', 'asset'], ['Building', 'asset'], ['Mortgage', 'liability'], ['Retained Earnings', 'equity'], ['Capital', 'equity'], ['Rent', 'income'], ['Repairs', 'expense'], ['Utilities', 'expense']] as const
+const cents = (n: number) => (n / 100).toFixed(2)
+
+async function setup(role = true) {
+  await sb.pg.query(`INSERT INTO gl_entities (id, name, accounting_basis) VALUES ($1, 'Plum Yard LLC', 'accrual'), ($2, 'Quartz Yard LLC', 'cash')`, [E, O])
+  for (const [i, [name, type]] of CHART.entries()) await sb.pg.query('INSERT INTO gl_accounts (id, entity_id, qb_name, account_type) VALUES ($1, $2, $3, $4)', [acct(i + 1), E, name, type])
+  await sb.pg.query(`INSERT INTO gl_accounts (id, entity_id, qb_name, account_type) VALUES ($1, $2, 'Checking', 'asset')`, [acct(99), O])
+  if (role) await sb.pg.query(`INSERT INTO gl_account_roles (entity_id, role, account_id, updated_by) VALUES ($1, 'retained_earnings', $2, 'x')`, [E, acct(4)])
+}
+const post = async (date: string, dr: number, cr: number, c: number, memo = 'entry') => sb.pg.query('SELECT gl_post_entry($1, $2, $3, $4, $5, $6)',
+  [E, date, memo, 'manual', 'x', JSON.stringify([{ account_id: acct(dr), debit_cents: c }, { account_id: acct(cr), credit_cents: c }])])
+function csv(net: Record<string, number>, asOf = 'January 31, 2025') {
+  const rows = Object.entries(net).filter(([, n]) => n)
+  const total = cents(rows.reduce((s, [, n]) => s + Math.max(n, 0), 0))
+  return ['Plum Yard LLC,,', 'Trial Balance,,', `"As of ${asOf}",,`, 'Accrual Basis,,', 'Account,Debit,Credit', ...rows.map(([a, n]) => `${a},${n > 0 ? cents(n) : ''},${n < 0 ? cents(-n) : ''}`), `TOTAL,${total},${total}`].join('\n')
+}
+const json = async (r: Response) => (await r.json()) as { data: Record<string, unknown> & { plan_hash: string; errors: string[] }; error?: unknown }
+async function importTb(month: string, text: string) {
+  const preview = await sb.request(`/api/compare/${E}/trial-balance`, { body: { month, csv: text, file_name: 'tb.csv' } })
+  const p = await json(preview)
+  if (preview.status !== 200) return { status: preview.status, body: p }
+  const res = await sb.request(`/api/compare/${E}/trial-balance`, { body: { month, csv: text, file_name: 'tb.csv', apply: true, expected_plan_hash: p.data.plan_hash } })
+  return { status: res.status, body: await json(res) }
+}
+const month = async (m: string) => (await json(await sb.request(`/api/compare/${E}?month=${m}`))).data as unknown as { rows: { account_id: string | null; qb_name: string; difference_cents: number; unexplained_cents: number }[]; unexplained_cents: number; accounts_open: number; tied: boolean; trial_balance: unknown; explanations: { id: string }[] }
+const why = { document_name: 'Invoice 88.pdf', document_page: 2, reason: 'QuickBooks left out the trip charge' }
+
+describe('compare with QuickBooks', () => {
+  it('imports, explains to the cent, and only then counts as tied', async () => {
+    await setup()
+    await post('2024-06-01', 1, 6, 100_000)
+    await post('2025-01-05', 1, 6, 50_000)
+    await post('2025-01-20', 7, 1, 12_000)
+    expect((await month('2025-01-01')).tied).toBe(false) // nothing imported is not tied
+
+    expect((await importTb('2025-01-01', csv({ Checking: 140_000, Repairs: 10_000, Rent: -50_000, 'Retained Earnings': -100_000 }))).status).toBe(201)
+    let m = await month('2025-01-01')
+    expect(m.unexplained_cents).toBe(4_000)
+    expect(m.rows.filter((r) => r.difference_cents).map((r) => [r.qb_name, r.difference_cents]).sort()).toEqual([['Checking', -2_000], ['Repairs', 2_000]])
+
+    const before = (await sb.pg.query('SELECT count(*)::int AS n FROM gl_journal_lines')).rows
+    const ok = await sb.request(`/api/compare/${E}/explanations`, { body: { month: '2025-01-01', ...why, lines: [{ account_id: acct(1), amount: '-20.00' }, { account_id: acct(7), amount: '19.99' }] } })
+    expect(ok.status).toBe(201)
+    m = await month('2025-01-01')
+    expect([m.unexplained_cents, m.tied, m.accounts_open]).toEqual([1, false, 1])
+    await sb.request(`/api/compare/${E}/explanations`, { body: { month: '2025-01-01', ...why, lines: [{ account_id: acct(7), amount: '0.01' }] } })
+    m = await month('2025-01-01')
+    expect(m.tied).toBe(true)
+    expect((await sb.pg.query('SELECT count(*)::int AS n FROM gl_journal_lines')).rows).toEqual(before)
+
+    const status = await json(await sb.request('/api/compare/status?from=2025-01-01&to=2025-02-01'))
+    expect((status.data as unknown as { id: string; months: unknown[] }[]).find((e) => e.id === E)!.months).toEqual([{ month: '2025-01-01', unexplained_cents: 0 }, { month: '2025-02-01', unexplained_cents: null }])
+
+    const w = await sb.request(`/api/compare/explanations/${m.explanations[0].id}/withdraw`, { body: {} })
+    expect(w.status).toBe(200)
+    expect((await month('2025-01-01')).tied).toBe(false)
+    const again = await sb.request(`/api/compare/explanations/${m.explanations[0].id}/withdraw`, { body: {} })
+    expect([again.status, (await again.json() as { error: string }).error]).toEqual([422, 'this explanation was already withdrawn'])
+  })
+
+  it('refuses a file for another month, a lost row, an unknown account and an unended month', async () => {
+    await setup()
+    const bad = async (m: string, t: string) => { const r = await importTb(m, t); return [r.status, JSON.stringify(r.body.data?.errors ?? r.body.error)] }
+    expect(await bad('2025-02-01', csv({ Checking: 5, Rent: -5 }))).toEqual([422, expect.stringContaining('but the month being compared ends 2025-02-28')])
+    expect(await bad('2025-01-01', csv({ Checking: 5, Rent: -5 }).replace('TOTAL,0.05,0.05', 'TOTAL,9.00,9.00'))).toEqual([422, expect.stringContaining('a row may be missing')])
+    expect(await bad('2025-01-01', csv({ Mystery: 5, Rent: -5 }))).toEqual([422, expect.stringContaining("not in this LLC's chart")])
+    expect(await bad('2099-01-01', csv({ Checking: 5, Rent: -5 }, 'January 31, 2099'))).toEqual([422, expect.stringContaining('has not ended yet')])
+  })
+
+  it('needs a preview hash, a document, a reason and an account of this company', async () => {
+    await setup()
+    const text = csv({ Checking: 500, Rent: -500 })
+    const send = (body: unknown, path = 'trial-balance') => sb.request(`/api/compare/${E}/${path}`, { body })
+    expect((await send({ month: '2025-01-01', csv: text, file_name: 'x', apply: true })).status).toBe(422)
+    expect((await send({ month: '2025-01-01', csv: text, file_name: 'x', apply: true, expected_plan_hash: 'a'.repeat(64) })).status).toBe(409)
+    const line = { account_id: acct(1), amount: '5.00' }
+    expect((await send({ month: '2025-01-01', ...why, lines: [line] }, 'explanations')).status).toBe(422) // nothing imported
+    expect((await importTb('2025-01-01', text)).status).toBe(201)
+    for (const body of [{ ...why, document_name: ' ' }, { ...why, reason: 'because' }, { ...why, extra: 1 }]) expect((await send({ month: '2025-01-01', ...body, lines: [line] }, 'explanations')).status).toBe(422)
+    expect((await send({ month: '2025-01-01', ...why, lines: [{ ...line, amount: '0.00' }] }, 'explanations')).status).toBe(422)
+    const other = await send({ month: '2025-01-01', ...why, lines: [line, { ...line, account_id: acct(99) }] }, 'explanations')
+    expect(other.status).toBe(422)
+    expect((await month('2025-01-01')).explanations).toHaveLength(0) // all or none
+    expect((await send({ month: '2025-01-01', ...why, lines: [line] }, 'explanations')).status).toBe(201)
+  })
+
+  it('shows earlier years as unexplained until a retained earnings account is chosen', async () => {
+    await setup(false)
+    await post('2024-06-01', 1, 6, 100_000)
+    await importTb('2025-01-01', csv({ Checking: 100_000, 'Retained Earnings': -100_000 }))
+    const m = await month('2025-01-01')
+    expect(m.unexplained_cents).toBe(200_000)
+    expect(m.rows.some((r) => r.account_id === null && /choose this company's retained earnings/.test(r.qb_name))).toBe(true)
+  })
+
+  it('repeats last month\'s explanations only where the same difference is still there', async () => {
+    await setup()
+    await post('2025-01-05', 2, 5, 70_000)
+    await importTb('2025-01-01', csv({ Building: 60_000, Capital: -60_000 }))
+    await sb.request(`/api/compare/${E}/explanations`, { body: { month: '2025-01-01', ...why, lines: [{ account_id: acct(2), amount: '100.00' }, { account_id: acct(5), amount: '-100.00' }] } })
+    await post('2025-02-05', 2, 1, 500)
+    await importTb('2025-02-01', csv({ Building: 60_000, Capital: -60_000 }, 'February 28, 2025'))
+    const p = await json(await sb.request(`/api/compare/${E}/carry-forward`, { body: { month: '2025-02-01' } }))
+    expect((p.data.explanations as { account_id: string }[]).map((x) => x.account_id)).toEqual([acct(5)]) // Building now differs by more
+    expect((await sb.request(`/api/compare/${E}/carry-forward`, { body: { month: '2025-02-01', apply: true, expected_plan_hash: p.data.plan_hash } })).status).toBe(201)
+    expect((await month('2025-02-01')).unexplained_cents).toBe(10_000 + 500 + 500)
+  })
+
+  it('agrees with a simple running total on random books', async () => {
+    let s = 7
+    const rnd = (n: number) => (s = (s * 1103515245 + 12345) % 2147483648) % n
+    await setup()
+    const entries: { date: string; dr: number; cr: number; c: number }[] = []
+    for (let i = 0; i < 60; i++) {
+      const [dr, x] = [1 + rnd(8), 1 + rnd(7)]
+      const e = { date: `202${3 + rnd(3)}-${String(1 + rnd(12)).padStart(2, '0')}-${String(1 + rnd(28)).padStart(2, '0')}`, dr, cr: x >= dr ? x + 1 : x, c: 1 + rnd(900_000) }
+      entries.push(e)
+      await post(e.date, e.dr, e.cr, e.c)
+    }
+    for (const m of ['2023-12', '2024-01', '2024-07', '2025-12']) {
+      const end = `${m}-31`
+      const want = new Map<number, number>()
+      for (const e of entries.filter((x) => x.date <= end)) for (const [a, v] of [[e.dr, e.c], [e.cr, -e.c]]) { const at = a >= 6 && e.date.slice(0, 4) < m.slice(0, 4) ? 4 : a; want.set(at, (want.get(at) ?? 0) + v) }
+      const shift = 1 + rnd(5_000)
+      const qb = new Map(want); qb.set(1, (qb.get(1) ?? 0) + shift); qb.set(2, (qb.get(2) ?? 0) - shift)
+      const last = new Date(Date.UTC(Number(m.slice(0, 4)), Number(m.slice(5)), 0)).getUTCDate()
+      const label = new Date(`${m}-15T00:00:00Z`).toLocaleString('en-US', { month: 'long', timeZone: 'UTC' })
+      const r = await importTb(`${m}-01`, csv(Object.fromEntries([...qb].map(([a, v]) => [CHART[a - 1][0], v])), `${label} ${last}, ${m.slice(0, 4)}`))
+      expect(r.status).toBe(201)
+      expect((await month(`${m}-01`)).unexplained_cents).toBe(2 * shift)
+    }
+  }, 60_000)
+
+  it('asks about errors in the ledger without posting anything', async () => {
+    await setup()
+    await post('2025-01-10', 7, 1, 2_500_000, 'Owner distribution')
+    await post('2025-01-12', 7, 1, 20_000, 'Repair distribution panel')
+    const r = await json(await sb.request('/api/compare/findings?from=2025-01-01&to=2025-03-01'))
+    const f = r.data as unknown as { detector: string; amount_cents: number; entries: { memo: string }[] }[]
+    expect(f.map((x) => [x.detector, x.amount_cents, x.entries[0].memo])).toEqual([['distribution_as_expense', 2_500_000, 'Owner distribution']])
+    expect((await sb.request('/api/compare/findings?from=2024-01-01&to=2025-03-01')).status).toBe(422)
+  })
+
+  it('is closed to anyone but an admin', async () => {
+    expect((await sb.request('/api/compare/status?from=2025-01-01&to=2025-01-01', { admin: null })).status).toBe(401)
+  })
+})

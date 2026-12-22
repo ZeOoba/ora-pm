@@ -96,8 +96,12 @@ export function detect(books: Books, evidence?: Evidence): Finding[] {
   managers()
   // When only the net remittance was booked, that month's rents and costs are all absent for one reason, and
   // a late payment that landed in it is gone too. One finding says so.
-  const netted = new Set(out.filter((f) => f.detector === 'manager_disagrees' && f.explanation.startsWith('Only the')).flatMap((f) => [-1, 0, 1].map((n) => `${f.company}|${shift(f.month, n)}`)))
-  return out.filter((f) => f.detector !== 'missing_recurring' || !netted.has(`${f.company}|${f.month}`)).sort((a, b) => (a.company + a.month + a.id < b.company + b.month + b.id ? -1 : 1))
+  const netted = new Set(out.filter((f) => f.detector === 'manager_disagrees' && f.explanation.startsWith('Only the')).flatMap((f) => [-1, 0, 1].map((n) => `${f.company}|${shift(f.month, n)}|${n}`)))
+  const inNetted = (f: Finding) => {
+    const income = kinds.get(f.company)!.get(f.subject.split(' / ').pop()!) === 'income'
+    return netted.has(`${f.company}|${f.month}|0`) || (income && (netted.has(`${f.company}|${f.month}|-1`) || netted.has(`${f.company}|${f.month}|1`)))
+  }
+  return out.filter((f) => f.detector !== 'missing_recurring' || !inNetted(f)).sort((a, b) => (a.company + a.month + a.id < b.company + b.month + b.id ? -1 : 1))
 
   // ── 1. Distributions booked as expense ──────────────────────────────────────────────────────
   function ownerDistributions(c: BookCompany, es: BookEntry[]) {
@@ -180,10 +184,10 @@ export function detect(books: Books, evidence?: Evidence): Finding[] {
     }
     const groups = new Map<string, typeof small>()
     for (const s of small) if (s.e.name) { const k = `${nameKey(s.e.name)}|${s.what}`; groups.set(k, [...(groups.get(k) ?? []), s]) }
-    // One vendor can do several jobs: a pause of more than 60 days starts a new one.
+    // One vendor can do several jobs: a pause of more than 60 days, or a new "1 of 3", starts another.
     const jobs = [...groups.values()].flatMap((g) => g.reduce<(typeof small)[]>((js, s) => {
       const job = js[js.length - 1]
-      if (job && daysApart(job[job.length - 1].e.date, s.e.date) <= 60) job.push(s)
+      if (job && daysApart(job[job.length - 1].e.date, s.e.date) <= 60 && !/\b(1 of \d+|payment 1|phase (1|one|i))\b/.test(text(s.e, s.l))) job.push(s)
       else js.push([s])
       return js
     }, []))
