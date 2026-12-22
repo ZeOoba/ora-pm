@@ -92,7 +92,7 @@ export const NAV_GROUPS: NavGroup[] = [
       { to: '/books/banking', label: 'Bank matching', icon: Landmark },
       { to: '/books/financials', label: 'Financials', icon: ChartNoAxesColumn },
       { to: '/books/deposits', label: 'Security deposits', icon: Vault },
-      { to: '/books/owner-funds', label: 'Transfers & distributions', icon: ArrowRightLeft },
+      { to: '/books/owner-funds', label: 'Owner funds', icon: ArrowRightLeft },
       { to: '/books/tax-forms', label: '1099 data', icon: FileCheck2 },
       { to: '/books/compare', label: 'QuickBooks compare', icon: GitCompare },
       { to: '/books/close', label: 'Month-end close', icon: CalendarCheck2 },

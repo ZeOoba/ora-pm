@@ -1,5 +1,5 @@
 import { PageHeader } from '../../components/PageHeader'
 
 export function OwnerFundsPage() {
-  return <PageHeader title="Transfers &amp; distributions" />
+  return <PageHeader title="Owner funds" />
 }
