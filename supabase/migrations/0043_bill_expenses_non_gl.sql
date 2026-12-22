@@ -12,7 +12,7 @@
 --       entering one by hand is refused when a bill with that reference and amount is already there
 --       (spaces, dashes and case ignored).
 --   E5. Billing tenants for a year is not undone by a later bill, credit or void. cam_billed_cost_changes()
---       lists every billed reconciliation whose costs have changed since, until someone has settled it, and a
+--       lists every billed reconciliation whose costs are no longer what was billed (the CAM page shows it), and a
 --       bill that replaces a voided one tenants already paid for needs a confirmation.
 --   E6. An expense row says when a cost arose, not when it was paid. Reports of cash paid leave the linked rows
 --       out and read bill_cash_paid instead: bills on the date paid.

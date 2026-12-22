@@ -81,6 +81,9 @@ export const PG_MEM_SKIP: RegExp[] = [
   // Run on real Postgres by tests/db/validate-amount-ceilings-0037.test.ts.
   /^ALTER TABLE lease_rent_schedule VALIDATE CONSTRAINT lease_rent_schedule_amount_ceiling$/i,
   /^ALTER TABLE lease_recurring_charges VALIDATE CONSTRAINT lease_recurring_charges_amount_ceiling$/i,
+  // 0042: an index on regexp_replace(), which pg-mem does not have. Run on real Postgres by
+  // supabase/tests/books_ap_review.test.sql (one vendor entered twice with other punctuation).
+  /^CREATE UNIQUE INDEX IF NOT EXISTS vendors_name_key\b/i,
 ]
 
 // pg-mem gives an unnamed table constraint NO name, while Postgres names it

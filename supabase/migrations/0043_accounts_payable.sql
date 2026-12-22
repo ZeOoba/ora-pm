@@ -1099,6 +1099,16 @@ AS $$
      GROUP BY p.id, coalesce(l.tax_box, 'undecided')) x
 $$;
 
+-- Payments of a year voided only after it ended: a form may already have gone out with them in it.
+CREATE OR REPLACE FUNCTION ap_1099_late_voids(p_year INTEGER) RETURNS JSONB
+LANGUAGE sql STABLE
+SET search_path = public, pg_temp
+AS $$
+  SELECT coalesce(jsonb_agg(jsonb_build_object('entity_id', entity_id, 'vendor_id', vendor_id, 'payment_date', payment_date, 'void_date', void_date, 'amount_cents', amount_cents) ORDER BY payment_date, id), '[]'::jsonb)
+    FROM bill_payments WHERE status = 'void' AND amount_cents > 0 AND method NOT IN ('credit_card', 'payment_network')
+     AND payment_date BETWEEN make_date(p_year, 1, 1) AND make_date(p_year, 12, 31) AND void_date > make_date(p_year, 12, 31)
+$$;
+
 -- Bill lines paid in the year with no 1099 box chosen (or, with p_all, every line paid), for one vendor.
 CREATE OR REPLACE FUNCTION ap_1099_lines(p_year INTEGER, p_entity_id UUID, p_vendor_id UUID) RETURNS JSONB
 LANGUAGE sql STABLE
@@ -1190,7 +1200,7 @@ BEGIN
     'ap_save_bill(jsonb, text)', 'ap_delete_bill(uuid)', 'ap_bill_warnings(uuid)', 'ap_approve_bill(uuid, integer, boolean, text)', 'ap_void_bill(uuid, date, text, text)',
     'ap_record_payment(jsonb, text)', 'ap_void_payment(uuid, date, text, text)', 'ap_set_tax_box(uuid[], text, text)', 'ap_open_cents(uuid)',
     'ap_bill_list(uuid, uuid, text, text, integer, integer)', 'ap_bill_detail(uuid)', 'ap_payment_list(uuid, uuid, integer, integer)', 'ap_aging(uuid, date)',
-    'ap_1099_payments(integer)', 'ap_1099_lines(integer, uuid, uuid)', 'close_check_bills(uuid, date)'] LOOP
+    'ap_1099_payments(integer)', 'ap_1099_late_voids(integer)', 'ap_1099_lines(integer, uuid, uuid)', 'close_check_bills(uuid, date)'] LOOP
     EXECUTE 'REVOKE EXECUTE ON FUNCTION ' || f || ' FROM PUBLIC, anon, authenticated';
     EXECUTE 'GRANT EXECUTE ON FUNCTION ' || f || ' TO service_role';
   END LOOP;

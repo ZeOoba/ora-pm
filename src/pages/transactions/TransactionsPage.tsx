@@ -88,7 +88,7 @@ export function TransactionsPage() {
         <h2 className="mb-3 font-display text-base text-navy">Summary</h2>
         <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
           <KpiStat accent="positive" label="Total Cash In" value={formatCurrency(t?.cash_in)} sub="Payments received" />
-          <KpiStat accent="negative" label="Cash Out" value={formatCurrency(t?.cash_out)} sub="Expenses recorded" />
+          <KpiStat accent="negative" label="Cash Out" value={formatCurrency(t?.cash_out)} sub="Bills paid and expenses entered" />
           <KpiStat accent="navy" label="Net Cash Flow" value={formatCurrency(t?.net)} sub="Cash in − cash out" />
         </div>
         {t && t.pending_ach > 0 && (

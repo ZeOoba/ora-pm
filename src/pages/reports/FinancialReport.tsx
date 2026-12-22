@@ -21,7 +21,7 @@ import type { Property } from '../../types'
 const KINDS = {
   'income-statement': { title: 'Income Statement', basis: 'Billed basis: non-voided charges by charge date; expenses by expense date. Security deposits are excluded from income.' },
   'income-statement-12-month': { title: 'Income Statement - 12 Month', basis: 'Billed basis: non-voided charges by charge date; expenses by expense date. Twelve months ending in the month of the selected end date.' },
-  'cash-flow': { title: 'Cash Flow', basis: 'Cash basis: payments the AR ledger counts as received (settled ACH, check, wire, other); recorded expenses as cash out.' },
+  'cash-flow': { title: 'Cash Flow', basis: 'Cash basis: payments the AR ledger counts as received (settled ACH, check, wire, other); bills on the date they were paid, and expenses entered by hand on their date, as cash out.' },
 } as const
 type Kind = keyof typeof KINDS
 const isKind = (k: string | undefined): k is Kind => !!k && k in KINDS

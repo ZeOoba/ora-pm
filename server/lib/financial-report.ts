@@ -1,13 +1,14 @@
 // Read-only report math for the AppFolio-style dashboard, Transactions page and report library.
 //
-// Basis (there is no GL until roadmap P3, so these are NOT ledger statements):
+// Basis (these are NOT ledger statements; those are in gl-statements.ts):
 //   - Income statement: billed basis — non-voided `charges` by charge_date, `expenses` by
-//     expense_date. Security-deposit charges are a liability, not income: excluded and reported
+//     expense_date (an approved bill is an expense on its bill date). Security-deposit charges are a liability, not income: excluded and reported
 //     separately. Capital expenses sit below NOI.
 //   - Cash flow / cash activity: cash basis — payments the AR ledger counts as received
 //     (isCashReceived mirrors the ar_ledger view's CASE in migration 0016 exactly) by payment_date;
-//     recorded `expenses` as cash out by expense_date (no AP/bill-pay exists, so an expense row is
-//     treated as paid on its date).
+//     as cash out, bills on the date they were paid (view bill_cash_paid, 0043) and `expenses`
+//     entered by hand on their expense_date. Pass cash-out rows, not `expenses`: a row that comes
+//     from a bill says when the cost arose, and is not cash until the bill is paid.
 //
 // Money is summed in integer cents and converted to dollars once at the end. Every row's amount
 // and date is validated; a non-numeric amount, malformed date, or unknown type/category THROWS so
@@ -241,6 +242,8 @@ export type ActivityExpense = StmtExpense & {
   property_id: string
   vendor: string | null
   description: string | null
+  /** Set when the row comes from an approved bill: a cost on that date, not cash paid (0043). */
+  bill_line_id?: string | null
   properties?: { name: string | null } | null
 }
 

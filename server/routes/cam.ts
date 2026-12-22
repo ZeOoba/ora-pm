@@ -31,6 +31,14 @@ camRouter.get('/', async (c) => {
   return c.json({ data })
 })
 
+// Reconciliations already billed whose costs have changed since (a voided or credited bill, a late one, an
+// edited expense). Billing is never undone by itself, so a person has to credit the tenants (0043, E5).
+camRouter.get('/changed-since-billed', async (c) => {
+  const { data, error } = await getDb(c.env).rpc('cam_billed_cost_changes')
+  if (error) return dbError(c, error, 'Failed to check billed reconciliations')
+  return c.json({ data })
+})
+
 // Total recoverable expenses for a property/year. Computed here, not in the browser: GET /expenses
 // returns one PaginationSchema page (50 rows by default), so a client-side sum silently dropped
 // every expense past it, and a browser `getFullYear()` on a DATE shifted Jan 1 into the prior year.
@@ -482,6 +490,9 @@ async function computeReconciliation(db: Db, lease_id: string, reconciliation_ye
   let total_property_recoverable_expenses: number
   try {
     total_property_recoverable_expenses = poolForCategories(recoverable.byCategory, recoverableCategories)
+    if (total_property_recoverable_expenses < 0) {
+      return refused(`Vendor credits dated in ${reconciliation_year} come to more than that year's shared costs, so tenants are owed money. Work out and credit their share by hand.`)
+    }
   } catch (err) {
     if (err instanceof CAMTermsError) return refused(err.message)
     throw err
