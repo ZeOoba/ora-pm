@@ -40,6 +40,9 @@ export const leasing: SeedModule = {
         tenant_id: tenant.id, unit_id: unit.id, status, start_date: start, end_date: end, base_rent_monthly: p.rent, cam_estimate_monthly: p.cam,
         rent_type: rentType, security_deposit: p.startsIn > 12 ? 0 : p.rent, proportionate_share_pct: rentType === 'nnn' ? Number((unit.sf / PROPERTY_SF[p.company]).toFixed(4)) : null,
       })
+      // Entered when the company started using the app, not today: the billing page reads this to spot late entries.
+      const entered = await ctx.db.from('leases').update({ created_at: `${start < ctx.months[0] ? ctx.months[0] : startMonth}-01T15:00:00Z` }).eq('id', lease.id).lt('start_date', ctx.today)
+      if (entered.error) throw new Error(entered.error.message)
       if (status === 'active') await ctx.api('PUT', `/api/units/${unit.id}`, { status: 'occupied' })
       if (p.coi !== null) {
         await ctx.api('POST', '/api/insurance', {
