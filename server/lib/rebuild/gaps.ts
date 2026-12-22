@@ -22,6 +22,8 @@ export type Gap = {
   id: string; company: string
   /** The month of the paper that is missing or in doubt. */
   month: string
+  /** Every month of a run of the same missing paper. One gap, however long the run. */
+  months: string[]
   status: 'missing' | 'unreadable' | 'partial' | 'refused' | 'conflicting' | 'does_not_agree' | 'not_posted'
   /** The paper that would settle it, in words, and its file when there is one. */
   paper: string
@@ -39,7 +41,7 @@ export type MonthGaps = {
   proved: { account: string; fact: string; rounding_cents: number }[]
 }
 
-type NewGap = Omit<Gap, 'id' | 'company'>
+type NewGap = Omit<Gap, 'id' | 'company' | 'months'>
 const usd = (cents: number) => `$${(Math.abs(cents) / 100).toLocaleString('en-US', { minimumFractionDigits: 2 })}`
 
 /** Accounts a fact would move, and by how much, had it been posted. */
@@ -53,8 +55,9 @@ function wouldPost(c: Company, r: RebuildResult, f: Fact): [string | undefined, 
   const signed = (x: { side: string; amount_cents: number }) => (x.side === 'debit' ? x.amount_cents : -x.amount_cents)
   switch (f.type) {
     case 'loan_payment': return [[loan?.principal_account, f.principal_cents], [c.roles.loan_interest, f.interest_cents], [loan?.escrow_account, f.escrow_cents], [c.roles.loan_fees, f.fees_cents]]
+    case 'escrow_deposit': return [[loan?.escrow_account, f.amount_cents]]
     case 'escrow_payment': return [[cat(f.category), null], [c.roles.payable, null], [loan?.escrow_account, -f.amount_cents]]
-    case 'manager_remittance': return [[manager, -f.amount_cents]]
+    case 'manager_remittance': return [[manager, -f.amount_cents], ...(f.paid_to === 'member' ? [[f.amount_cents > 0 ? c.roles.distributions : c.roles.contributions, f.amount_cents] as [string | undefined, number]] : [])]
     case 'manager_receipt': return [[manager, f.amount_cents], [accrual && f.category !== 'security_deposit' ? c.roles.receivable : cat(f.category), null]]
     case 'manager_payment': return [[manager, -f.amount_cents], [cat(f.category), null], ...(accrual ? [[c.roles.payable, null] as [string | undefined, null]] : [])]
     case 'manager_charge': return accrual ? [[c.roles.receivable, null], [cat(f.category), null]] : []
@@ -81,7 +84,7 @@ export function gaps(setup: Setup, r: RebuildResult, months: CoverageMonth[]): {
     const list: Gap[] = []
     /** Totals the missing months must reach, where no exact amount can be placed. */
     const spoken: { months: string[]; note: string }[] = []
-    const add = (g: NewGap) => { list.push({ id: `${c.id}-gap-${String(list.length + 1).padStart(3, '0')}`, company: c.id, ...g }) }
+    const add = (g: NewGap) => { list.push({ id: `${c.id}-gap-${String(list.length + 1).padStart(3, '0')}`, company: c.id, months: [g.month], ...g }) }
     /** Lines waiting for the same paper are one gap, so the list says what to look for, not every line. */
     const groups = new Map<string, { gap: Gap; count: number; total: number }>()
     const together = (key: string, g: NewGap, cents: number) => {
@@ -115,8 +118,13 @@ export function gaps(setup: Setup, r: RebuildResult, months: CoverageMonth[]): {
       const costs = facts.flatMap((f) => (f.type === 'bill' || f.type === 'manager_payment' ? [c.categories[f.category]] : []))
       const bill = (re: RegExp) => [...c.accounts.filter((a) => a.type === 'expense' && re.test(a.name)).map((a) => a.name), ...touched(kind, null), ...(c.basis === 'accrual' ? [c.roles.payable, c.roles.prepaid] : []), ...c.loans.map((l) => l.escrow_account)]
       switch (kind) {
-        // On the accrual basis a cost with no invoice is known only from its payment.
-        case 'bank_statement': return [held(kind, subject), ...throughBank(held(kind, subject)!), ...costs, ...owed]
+        // What this account is known to pay, and what only a bank pays. Costs a manager pays are not in doubt because of it.
+        case 'bank_statement': {
+          const bank = held(kind, subject)!
+          const seen = throughBank(bank)
+          const unpaid = facts.flatMap((f) => (f.type === 'bill' && r.unpaid.includes(f.id) ? [c.categories[f.category]] : []))
+          return [bank, ...seen, ...unpaid, ...(c.managers.length ? [] : costs), ...owed, ...c.managers.map((m) => m.account), ...c.loans.flatMap((l) => [l.principal_account, l.escrow_account]), ...(c.loans.length ? [c.roles.loan_interest] : []), c.roles.distributions, c.roles.contributions, c.roles.due_from_affiliates, c.roles.due_to_affiliates]
+        }
         case 'manager_statement': return [held(kind, subject), ...touched(kind, null).filter((a) => !c.managers.some((m) => m.account === a)), c.roles.deposits_held, ...(c.basis === 'accrual' ? [c.roles.receivable] : [])]
         case 'loan_statement': return [loan?.principal_account, loan?.escrow_account, c.roles.loan_interest, ...touched(kind, subject), ...(loan?.escrow_account ? owed : [])]
         case 'tax_bill': return bill(/\btax/i)
@@ -152,18 +160,37 @@ export function gaps(setup: Setup, r: RebuildResult, months: CoverageMonth[]): {
     for (const x of r.controls) if (x.company === c.id && x.result === 'months_missing' && !bounds.some((b) => b.note.includes(x.note))) spoken.push({ months: x.missing_months, note: `${x.document}: ${x.note}` })
 
     // ── Papers that are missing, unreadable, partial or refused ─────────────────────────────
+    const runs = new Map<string, { gap: Gap; status: string; detail: string; first: string; next: string; notes: string[] }>()
+    const after = (when: string) => (when.length === 4 ? String(Number(when) + 1) : monthOf(addDays(`${when}-28`, 5)))
     const seen = new Set<string>()
     for (const m of months.filter((x) => x.company === c.id)) for (const n of m.needs) if (n.status !== 'present') {
       const yearly = !['bank_statement', 'manager_statement', 'loan_statement'].includes(n.kind)
       const k = `${n.kind}|${n.subject}|${yearly ? m.month.slice(0, 4) : m.month}`
       if (seen.has(k)) continue
       seen.add(k)
+      const direct = n.kind === 'bank_statement' && c.managers.length > 0 && !c.managers.some((x) => x.handles_all) ? '; a cost or rent paid straight through this account would not show' : ''
       const from = `${m.month}-01` // for a yearly paper, the month it is expected in
       const paper = r.papers.find((p) => n.papers.includes(p.id) && p.status !== 'readable')
       if (n.kind === 'cpa_schedule') add({ month: `${m.month.slice(0, 4)}-12`, status: n.status as Gap['status'], paper: `cpa schedule for ${m.month.slice(0, 4)}: ${n.detail}; it can also move costs between accounts at year end`, document: paper?.document ?? null, effects: unknown([...c.accounts.filter((a) => a.type === 'expense').map((a) => a.name), ...Object.values(c.categories)], `${m.month.slice(0, 4)}-12-31`), unplaced: [] })
       const bounded = n.kind === 'manager_statement' ? bounds.filter((b) => b.subject === n.subject && b.missing.includes(m.month)) : []
       const until = (e: Effect): Effect[] => { const b = e.amount_cents === null ? bounded.find((x) => x.account === e.account) : undefined; const last = b && `${b.missing[b.missing.length - 1]}-01`; return !b ? [e] : m.month === b.missing[b.missing.length - 1] ? effect(b.account, b.cents, last!) : [{ ...e, to: last! }] }
-      add({ month: m.month, status: n.status as Gap['status'], paper: `${n.kind.replace(/_/g, ' ')}${n.subject ? ` ${n.subject}` : ''} for ${yearly ? m.month.slice(0, 4) : m.month}: ${n.detail}${bounded.length ? `; ${[...new Set(bounded.map((b) => b.note))].join('; ')}` : ''}`, document: paper?.document ?? null, effects: unknown(accountsOf(n.kind, n.subject), from, null, yearly ? later(`${m.month.slice(0, 4)}-12-31`, n.kind) : undefined).flatMap(until), unplaced: [] })
+      const label = `${n.kind.replace(/_/g, ' ')}${n.subject ? ` ${n.subject}` : ''} for `
+      const effects = unknown(accountsOf(n.kind, n.subject), from, null, yearly ? later(`${m.month.slice(0, 4)}-12-31`, n.kind) : undefined).flatMap(until)
+      const when = yearly ? m.month.slice(0, 4) : m.month
+      // The same paper missing month after month is one thing to find.
+      const run = runs.get(`${n.kind}|${n.subject}`)
+      const notes = [...new Set(bounded.map((b) => b.note))]
+      if (run && run.status === n.status && run.detail === n.detail && run.next === when) {
+        run.gap.months.push(m.month)
+        run.gap.effects.push(...effects)
+        run.gap.paper = `${label}${run.first} to ${when} (${run.gap.months.length} ${yearly ? 'years' : 'months'}): ${n.detail}${direct}`
+        for (const x of notes) if (!run.notes.includes(x)) run.notes.push(x)
+        if (run.notes.length) run.gap.paper += `; ${run.notes.join('; ')}`
+        run.next = after(when)
+        continue
+      }
+      add({ month: m.month, status: n.status as Gap['status'], paper: `${label}${when}: ${n.detail}${direct}${notes.length ? `; ${notes.join('; ')}` : ''}`, document: paper?.document ?? null, effects, unplaced: [] })
+      runs.set(`${n.kind}|${n.subject}`, { gap: list[list.length - 1], status: n.status, detail: n.detail, first: when, next: after(when), notes })
     }
     for (const p of mine) if (p.status !== 'readable' && !['bank_statement', 'manager_statement', 'loan_statement'].includes(p.kind)) {
       add({ month: monthOf(p.period_start < start ? start : p.period_start), status: p.status, paper: `${p.kind.replace(/_/g, ' ')} dated ${p.period_start}: ${p.note ?? 'it could not be read'}`, document: p.document, effects: unknown(accountsOf(p.kind, p.subject ?? null), p.period_start, null, later(p.period_end, p.kind)), unplaced: [] })
@@ -248,6 +275,23 @@ export function gaps(setup: Setup, r: RebuildResult, months: CoverageMonth[]): {
         const slack = t ? (t.unexplained_cents ? p.rounding : t.rounding_cents) + allowed([e, p.date].sort()[0], [e, p.date].sort()[1]) : allowed('0000-01-01', e, p)
         return blurred ? null : { cents: Math.abs(left) <= slack ? 0 : left, fact: p.fact, rounding: slack }
       })
+    }
+
+    // ── Payments the manager reports and a missing bank statement hides ─────────────────────
+    for (const x of r.clearing) if (x.company === c.id) {
+      const [first, last] = [monthOf(x.from), monthOf(x.to)]
+      const at = `${last}-01`
+      const effects = [...(first < last ? unknown([c.roles.manager_clearing], x.from, at) : []), ...effect(c.roles.manager_clearing, -x.amount_cents, at)]
+      // Until it reached the bank, books kept by the bank's dates still show it with the manager.
+      const waits = first < last ? [{ amount_cents: x.amount_cents, from: x.from, to: at }] : []
+      const g = list.find((y) => y.paper.startsWith('bank statement') && y.status !== 'does_not_agree' && y.months.includes(first))
+      if (g) { g.effects.push(...effects); g.unplaced.push(...waits) }
+      else { const s = r.facts.get(x.fact)!.source; add({ month: first, status: 'missing', paper: `a bank statement for ${first}: ${s.document} ${placeOf(s)} says ${usd(x.amount_cents)} was sent, and no bank account is set up to receive it`, document: null, effects, unplaced: waits }) }
+    }
+    // ── Leasing commissions whose lease nobody has read ─────────────────────────────────────
+    for (const x of r.commissions) if (x.company === c.id) {
+      const s = r.facts.get(x.fact)!.source
+      add({ month: monthOf(x.date), status: 'missing', paper: `${x.needs}: ${usd(x.amount_cents)} of leasing commission on ${s.document} ${placeOf(s)} stays whole until then`, document: null, effects: unknown([c.leasing_commissions!.asset, c.leasing_commissions!.expense], x.date, null, lastDay(setup.through)), unplaced: [] })
     }
 
     // ── Amounts papers print that are not in the books ───────────────────────────────────────
@@ -347,7 +391,7 @@ export function gaps(setup: Setup, r: RebuildResult, months: CoverageMonth[]): {
       const since = before ? addDays(before.date, 1) : start
       const named = t.accounts.filter((a) => type.has(a))
       const one = t.accounts.length === 1 && t.date >= start && !t.rounding_cents && t.date === e
-      add({ month: monthOf(since > t.date ? t.date < start ? start : t.date : since), status: 'does_not_agree', paper: `${s.document} ${placeOf(s)}: it states ${usd(t.paper_cents)} for ${t.subject} on ${t.date} and the books have ${usd(t.books_cents)}; the difference arose after ${before ? before.date : 'the books began'}`, document: s.document,
+      add({ month: monthOf(since > t.date ? t.date < start ? start : t.date : since), status: 'does_not_agree', paper: `${s.document} ${placeOf(s)}: it states ${usd(t.paper_cents)} for ${t.subject} on ${t.date} and the books have ${usd(t.books_cents)}; the difference arose after ${before ? before.date : 'the books began'}${!before && t.accounts.length === 1 && !entries.some((x) => x.kind === 'opening' && x.lines.some((l) => l.account === t.accounts[0])) ? ', or the opening balance for it is missing' : ''}`, document: s.document,
         effects: one ? [...(monthOf(since) < monthOf(t.date) ? unknown(named, since, `${monthOf(t.date)}-01`) : []), ...effect(t.accounts[0], t.unexplained_cents, `${monthOf(t.date)}-01`)] : unknown(named, since), unplaced: [] })
     }
     for (const x of r.controls) if (x.company === c.id && x.result === 'differs' && !x.decided) {
@@ -364,12 +408,13 @@ export function gaps(setup: Setup, r: RebuildResult, months: CoverageMonth[]): {
       if (accounts.length || x.statements.length) add({ month: x.month, status: 'conflicting', paper: `${x.note} (${x.statements.map((s) => `${s.document} ${s.where}: ${usd(s.amount_cents)}`).join('; ')})`, document: x.statements[0]?.document ?? null, effects: unknown(accounts, `${x.month}-01`), unplaced: [] })
     }
 
-    for (const x of spoken) { const g = list.find((y) => y.status !== 'does_not_agree' && y.paper.startsWith('manager statement') && x.months.includes(y.month)) ?? list.find((y) => x.months.includes(y.month)); if (g && !g.paper.includes(x.note)) g.paper += `; ${x.note}` }
+    for (const x of spoken) { const g = list.find((y) => y.status !== 'does_not_agree' && y.paper.startsWith('manager statement') && x.months.some((k) => y.months.includes(k))) ?? list.find((y) => x.months.some((k) => y.months.includes(k))); if (g && !g.paper.includes(x.note)) g.paper += `; ${x.note}` }
     for (const { gap, count, total } of groups.values()) if (count > 1) gap.paper += ` (${count} lines like it, ${usd(total)} in all)`
 
     // ── Month by month ───────────────────────────────────────────────────────────────────────
     const re = c.roles.retained_earnings!
     const odd = new Map<string, string>()
+    const opened = new Set(entries.filter((e) => e.kind === 'opening' || e.kind === 'closing').flatMap((e) => e.lines.map((l) => l.account)))
     for (const month of monthRange(c.books_from, setup.through)) {
       const e = lastDay(month)
       const year = `${month.slice(0, 4)}-01-01`
@@ -397,7 +442,7 @@ export function gaps(setup: Setup, r: RebuildResult, months: CoverageMonth[]): {
           if (!by.size) {
             // Nothing else says why, so the statement itself is the paper that disagrees.
             const src = r.facts.get(v.fact)!.source
-            const id = odd.get(account) ?? (add({ month, status: 'does_not_agree', paper: `${src.document} ${placeOf(src)}: it states a balance the books do not reach, ${v.rounding ? 'about ' : ''}${usd(v.cents)} apart on ${account}, and no paper says why`, document: src.document, effects: [], unplaced: [] }), list[list.length - 1].id)
+            const id = odd.get(account) ?? (add({ month, status: 'does_not_agree', paper: `${src.document} ${placeOf(src)}: it states a balance the books do not reach, ${v.rounding ? 'about ' : ''}${usd(v.cents)} apart on ${account}, ${opened.has(account) ? 'and no paper says why' : 'and the books have no opening balance for it; an opening entry is probably missing'}`, document: src.document, effects: v.rounding ? unknown([account], `${month}-01`, null, lastDay(setup.through)) : effect(account, v.cents, `${month}-01`), unplaced: [] }), list[list.length - 1].id)
             odd.set(account, id)
             by.add(id)
           }

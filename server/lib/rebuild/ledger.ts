@@ -5,6 +5,8 @@
 //   L3. An amount is used at most once as a debit and once as a credit in the whole ledger.
 //       Only a full mirror of an entry (the bank returned the money) frees its amounts to be used again.
 //   L4. An entry whose cited amounts do not balance is refused, never completed.
+//   L6. The account for manager payments not yet seen at the bank takes only amounts a manager's report states
+//       as sent to the owner, one line per payment, so it cannot absorb anything else.
 //   L5. Accounts for unexplained items are refused, and so is an account missing from the chart.
 // verifyLedger re-derives all of it from the facts alone, after the engine has finished.
 import { PLUG_ACCOUNT, amountOf, type Company, type Fact } from './facts'
@@ -53,6 +55,7 @@ export function verifyEntry(e: Entry, company: Company, facts: Map<string, Fact>
   for (const l of e.lines) {
     if (!chart.has(l.account)) throw new Error(`"${l.account}" is not in the chart`)
     if (PLUG_ACCOUNT.test(l.account)) throw new Error(`"${l.account}" is an account for unexplained items`)
+    if (l.account === company.roles.manager_clearing && (l.parts.length !== 1 || facts.get(l.parts[0].fact)?.type !== 'manager_remittance')) throw new Error(`"${l.account}" takes only payments a manager's report states`)
     const values = l.parts.map((p) => partCents(p, facts))
     if (!values.length || (values.some((v) => v > 0) && values.some((v) => v < 0))) throw new Error(`the ${l.account} line is not a plain sum of cited amounts`)
     if (l.debit_cents < 0 || l.credit_cents < 0 || (l.debit_cents > 0) === (l.credit_cents > 0)) throw new Error(`the ${l.account} line needs one side`)

@@ -85,6 +85,8 @@ export function runRebuild(data: string, out: string): string[] {
   write(out, 'not-used.json', r.notUsed.map((u) => ({ ...u, source: r.facts.get(u.fact)?.source })))
   write(out, 'coverage.json', months)
   write(out, 'controls.json', r.controls)
+  write(out, 'payments-not-seen-at-bank.json', r.clearing.map((x) => ({ ...x, source: r.facts.get(x.fact)?.source })))
+  write(out, 'commissions-waiting.json', r.commissions.map((x) => ({ ...x, source: r.facts.get(x.fact)?.source })))
   const loose = r.papers.filter((p) => !p.sha256)
   write(out, 'not-hashed.json', loose.map((p) => ({ paper: p.id, document: p.document, source_uri: p.source_uri })))
   write(out, 'gaps.json', { gaps: gaps(setup, r, months).gaps, months: months.map(({ company, month, state, grade, corrections, unplaced, accounts }) => ({ company, month, state, grade, corrections, unplaced, rounding: accounts.filter((a) => a.rounding_cents).map((a) => ({ account: a.account, cents: a.rounding_cents })) })) })

@@ -1,10 +1,10 @@
 // Source-paper rebuild: which papers each company-month has, and what a missing one prevents.
-import { isControl, type Company, type Setup } from './facts'
-import { covers, liveProperties } from './controls'
+import { isControl, placeOf, type Company, type Setup } from './facts'
+import { covers, liveProperties, readInFull } from './controls'
 import { addDays, monthRange, type RebuildResult } from './engine'
 import { gaps, type MonthGaps } from './gaps'
 import { lastDay } from './ledger'
-import { proofs, type Grade, type Proof } from './proof'
+import { missingStatements, proofs, type Grade, type Proof } from './proof'
 
 export type PaperNeed = {
   kind: string; subject: string | null
@@ -70,7 +70,7 @@ export function coverage(setup: Setup, r: RebuildResult): CoverageMonth[] {
   const g = gaps(setup, r, months)
   const proved = proofs(setup, r, g.months)
   return months.map((m, i) => {
-    const own = g.gaps.some((x) => x.company === m.company && x.month === m.month)
+    const own = g.gaps.some((x) => x.company === m.company && x.months.includes(m.month))
     const { corrections, unplaced } = g.months[i]
     // A printed balance the books miss, and no gap says so.
     const stray = m.unexplained_cents !== 0 && !corrections.length && !unplaced.length
@@ -83,6 +83,8 @@ export function coverage(setup: Setup, r: RebuildResult): CoverageMonth[] {
 /** Each month by its own papers only. */
 function monthsAlone(setup: Setup, r: RebuildResult): CoverageMonth[] {
   const out: CoverageMonth[] = []
+  const full = new Map<string, Set<string>>()
+  const inFull = (c: Company, subject: string) => { const k = `${c.id}|${subject}`; if (!full.has(k)) full.set(k, readInFull(c, r, subject).proved); return full.get(k)! }
   const need = (c: Company, kind: string, subject: string | null, from: string, to: string, everyDay: boolean): PaperNeed => {
     const ps = r.papers.filter((p) => p.company === c.id && p.kind === kind && (subject === null || p.subject === subject) && p.period_start <= to && p.period_end >= from && !isControl(p))
     const usable = ps.filter((p) => p.status !== 'unreadable' && !p.note?.includes('[set aside'))
@@ -92,11 +94,13 @@ function monthsAlone(setup: Setup, r: RebuildResult): CoverageMonth[] {
     const without = kind === 'manager_statement' && usable.length && !days ? liveProperties(c, from.slice(0, 7)).filter((x) => !covers(c, usable, from, to, x)) : []
     const gap = days ?? (without.length ? `property ${without.join(', ')}` : null)
     // Without its closing balance a statement cannot prove that every line was read.
-    const unproved = everyDay && usable.some((p) => !p.facts.some((f) => 'when' in f && f.when === 'closing'))
-    const status = !ps.length ? 'missing' : !usable.length ? 'unreadable' : gap || unproved || (everyDay ? readable.length < usable.length : !readable.length) ? 'partial' : 'present'
+    // It does not matter which paper prints it: a later one, or the year report, shows the same.
+    const unproved = everyDay && !(kind === 'manager_statement' && inFull(c, subject!).has(from.slice(0, 7))) && usable.some((p) => !p.facts.some((f) => 'when' in f && f.when === 'closing'))
+    const escrowOnly = kind === 'loan_statement' && usable.length > 0 && !usable.some((p) => p.facts.some((f) => f.type === 'loan_payment' || (f.type === 'loan_balance' && f.principal_cents !== undefined)))
+    const status = !ps.length ? 'missing' : !usable.length ? 'unreadable' : gap || unproved || escrowOnly || (everyDay ? readable.length < usable.length : !readable.length) ? 'partial' : 'present'
     const detail = status === 'missing' ? 'not in the folder'
       : status === 'unreadable' ? (ps[0].note || 'here, but it cannot be read')
-        : gap ? `nothing covers ${gap}` : unproved ? (usable.some((p) => p.facts.some((f) => f.type === 'manager_balance' || f.type === 'bank_balance' || f.type === 'manager_remittance')) || !usable.some((p) => p.facts.length) ? 'its closing balance was not read' : 'it states no balance for the money the manager holds, and none sent to the owner') : status === 'partial' ? (usable.find((p) => p.status === 'partial')?.note || 'part of it cannot be read') : ''
+        : gap ? `nothing covers ${gap}` : unproved ? (usable.some((p) => p.facts.some((f) => f.type === 'manager_balance' || f.type === 'bank_balance' || f.type === 'manager_remittance')) || !usable.some((p) => p.facts.length) ? 'its closing balance was not read' : 'it states no balance for the money the manager holds, and none sent to the owner') : escrowOnly ? 'it shows the escrow account only, not how payments split' : status === 'partial' ? (usable.find((p) => p.status === 'partial')?.note || 'part of it cannot be read') : ''
     return { kind, subject, status, papers: ps.map((p) => p.id), detail, prevents: status === 'present' ? '' : PREVENTS[kind] }
   }
   for (const c of setup.companies) for (const m of monthRange(c.books_from, setup.through)) {
@@ -112,7 +116,7 @@ function monthsAlone(setup: Setup, r: RebuildResult): CoverageMonth[] {
     ]
     const unposted = r.unposted.filter((u) => u.company === c.id && u.month === m)
     const conflicts = r.conflicts.filter((x) => x.company === c.id && x.month === m && !x.resolved)
-    const gap = r.tieouts.filter((t) => t.company === c.id && t.month === m).reduce((s, t) => s + Math.abs(t.unexplained_cents), 0)
+    const gap = r.tieouts.filter((t) => t.company === c.id && t.month === m).reduce((s, t) => s + (t.unchanged_since ? 0 : Math.abs(t.unexplained_cents)), 0)
     const later = c.basis === 'accrual' ? r.unposted.filter((u) => {
       const f = r.facts.get(u.fact)
       return u.company === c.id && u.month > m && f?.type === 'bank_transaction' && f.amount_cents < 0 && addDays(f.date, -60) <= to
@@ -156,8 +160,16 @@ export function coverageMarkdown(setup: Setup, r: RebuildResult, months: Coverag
       const known = [...sums].map(([a, n]) => `${a} ${usd(n)}`)
       const open = [...new Set(g.effects.filter((e) => e.amount_cents === null).map((e) => e.account))]
       const loose = g.unplaced.length ? [`${usd(g.unplaced.reduce((s, u) => s + u.amount_cents, 0))} on accounts the paper will tell`] : []
-      out.push(`- **${g.month}** \`${g.id}\` ${g.paper}.${known.length ? ` Known: ${known.join(', ')}.` : ''}${loose.length ? ` ${loose.join(', ')}.` : ''}${open.length ? ` May change: ${open.join(', ')}.` : ''}`)
+      out.push(`- **${g.months.length > 1 ? `${g.months[0]} to ${g.months[g.months.length - 1]}` : g.month}** \`${g.id}\` ${g.paper}.${known.length ? ` Known: ${known.join(', ')}.` : ''}${loose.length ? ` ${loose.join(', ')}.` : ''}${open.length ? ` May change: ${open.join(', ')}.` : ''}`)
     }
+  }
+  if (r.clearing.length) {
+    out.push('', '## Payments from a manager not yet seen at the bank', '', "A manager's report states each of these, and the bank statement that would show it is missing. They wait in one account, never proved, until it comes.", '')
+    for (const x of r.clearing) { const s = r.facts.get(x.fact)!.source; out.push(`- ${name.get(x.company)}: ${usd(x.amount_cents)}, ${s.document} ${placeOf(s)}; needs ${missingStatements(x)}`) }
+  }
+  if (r.commissions.length) {
+    out.push('', '## Leasing commissions waiting for a lease', '', 'They stay whole on the balance sheet.', '')
+    for (const x of r.commissions) { const s = r.facts.get(x.fact)!.source; out.push(`- ${name.get(x.company)}: ${usd(x.amount_cents)}, ${s.document} ${placeOf(s)}; needs ${x.needs}`) }
   }
   const loose = r.papers.filter((p) => !p.sha256)
   if (loose.length) out.push('', '## Not hashed', '', `${loose.length} papers are known only by their address. If a file changes at that address, nothing here will notice.`, '', ...loose.slice(0, 50).map((p) => `- ${p.document}: ${p.source_uri}`), ...(loose.length > 50 ? [`- and ${loose.length - 50} more, listed in \`not-hashed.json\``] : []))
@@ -181,7 +193,7 @@ export function coverageMarkdown(setup: Setup, r: RebuildResult, months: Coverag
     out.push('', `### ${name.get(m.company)}, ${m.month}${m.state === 'carried' ? ' (own papers all here)' : ''}`, '')
     for (const n of m.needs) if (n.status !== 'present') out.push(`- ${n.kind.replace(/_/g, ' ')}${n.subject ? ` (${n.subject})` : ''}: ${n.status}, ${n.detail}. ${n.prevents}`)
     if (m.unexplained_later_payments) out.push(`- ${m.unexplained_later_payments} payment(s) in the next 60 days have no bill. If a bill is dated in this month, its cost is missing here.`)
-    for (const t of r.tieouts) if (t.company === m.company && t.month === m.month && t.unexplained_cents) out.push(`- ${t.what} (${t.subject}) on ${t.date}: the paper says ${usd(t.paper_cents)}, the books ${usd(t.books_cents)}, ${usd(t.waiting_cents)} is waiting, ${usd(t.unexplained_cents)} is unexplained.`)
+    for (const t of r.tieouts) if (t.company === m.company && t.month === m.month && t.unexplained_cents && !t.unchanged_since) out.push(`- ${t.what} (${t.subject}) on ${t.date}: the paper says ${usd(t.paper_cents)}, the books ${usd(t.books_cents)}, ${usd(t.waiting_cents)} is waiting, ${usd(t.unexplained_cents)} is unexplained.`)
     const known = m.corrections.filter((x) => x.amount_cents !== null).map((x) => `${x.account} ${usd(x.amount_cents!)}`)
     const vague = m.corrections.filter((x) => x.amount_cents === null).map((x) => `${x.account}${x.about_cents !== undefined ? ` (about ${usd(x.about_cents)})` : ''}`)
     if (known.length) out.push(`- The books still need: ${known.join(', ')}.`)

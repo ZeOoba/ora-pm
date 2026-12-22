@@ -424,7 +424,7 @@ export function detect(books: Books, evidence?: Evidence): Finding[] {
         const want = new Map<string, number[]>()
         let remitted = 0
         for (const f of p.facts) {
-          if (f.type === 'manager_remittance') { remitted += f.amount_cents; continue }
+          if (f.type === 'manager_remittance') { if (f.paid_to !== 'member') remitted += f.amount_cents; continue }
           if (f.type !== 'manager_receipt' && f.type !== 'manager_payment' && f.type !== 'manager_charge') continue
           const account = setup.categories[f.category]
           const t = c.accounts.find((a) => a.name === account)?.type

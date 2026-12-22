@@ -49,6 +49,33 @@ export function covers(c: Company, papers: Paper[], from: string, to: string, pr
   return true
 }
 
+/**
+ * Months whose manager lines were all read, shown by printed balances wherever they are printed: two balances the lines
+ * lead between, or one that agrees with everything read since the manager started. A year report's closing cash is enough.
+ */
+export function readInFull(c: Company, r: RebuildResult, subject: string): { proved: Set<string>; broken: Set<string> } {
+  const proved = new Set<string>()
+  const broken = new Set<string>()
+  const m = c.managers.find((x) => x.key === subject)
+  const b = r.balances.find((x) => x.company === c.id && x.subject === subject)
+  if (!m || !b) return { proved, broken }
+  const papers = r.papers.filter((p) => p.company === c.id && p.subject === subject && p.kind === 'manager_statement' && !isControl(p) && p.status === 'readable')
+  const printed = [...b.printed].sort((x, y) => (x.date < y.date ? -1 : 1))
+  for (let i = 1; i < printed.length; i++) {
+    const [x, y] = [printed[i - 1], printed[i]]
+    if (x.date >= y.date) { if (Math.abs(x.cents - y.cents) > x.rounding + y.rounding) broken.add(monthOf(y.date)); continue }
+    const ls = b.lines.filter((l) => l.date > x.date && l.date <= y.date)
+    const off = Math.abs(y.cents - x.cents - ls.reduce((s, l) => s + l.cents, 0))
+    const ok = off <= x.rounding + y.rounding + roundingAllowance(ls.filter((l) => l.rounding).map((l) => l.cents), Math.max(0, ...ls.map((l) => l.rounding ?? 0)))
+    const months = monthRange(monthOf(addDays(x.date, 1)), monthOf(y.date))
+    if (!ok) for (const k of months) broken.add(k)
+    else if (covers(c, papers, addDays(x.date, 1), y.date)) for (const k of months) proved.add(k)
+  }
+  const first = `${m.from > c.books_from ? m.from : c.books_from}-01`
+  for (const t of r.tieouts) if (t.company === c.id && t.subject === subject && !t.stated && !t.unexplained_cents && t.date >= first && covers(c, papers, first, t.date)) for (const k of monthRange(monthOf(first), monthOf(t.date))) if (!broken.has(k)) proved.add(k)
+  return { proved, broken }
+}
+
 export function checkControls(setup: Setup, r: RebuildResult): ControlCheck[] {
   const out: ControlCheck[] = []
   for (const c of setup.companies) {
@@ -91,19 +118,7 @@ export function checkControls(setup: Setup, r: RebuildResult): ControlCheck[] {
       }
       const monthly = posting.filter((x) => x.kind === 'manager_statement' && x.subject === p.subject)
       const whole = propertiesOf(p, c)
-      // Between two printed balances, the lines either lead from one to the other or something was not read.
-      const proved = new Set<string>()
-      const broken = new Set<string>()
-      const b = r.balances.find((x) => x.company === c.id && x.subject === p.subject)
-      const printed = [...(b?.printed ?? [])].sort((x, y) => (x.date < y.date ? -1 : 1))
-      for (let i = 1; i < printed.length; i++) {
-        const [x, y] = [printed[i - 1], printed[i]]
-        if (x.date >= y.date) { if (x.cents !== y.cents && Math.abs(x.cents - y.cents) > x.rounding + y.rounding) broken.add(monthOf(y.date)); continue }
-        const ls = b!.lines.filter((l) => l.date > x.date && l.date <= y.date)
-        const off = Math.abs(y.cents - x.cents - ls.reduce((s, l) => s + l.cents, 0))
-        const ok = off <= x.rounding + y.rounding + roundingAllowance(ls.filter((l) => l.rounding).map((l) => l.cents), Math.max(0, ...ls.map((l) => l.rounding ?? 0)))
-        for (const m of monthRange(monthOf(addDays(x.date, 1)), monthOf(y.date))) (ok ? proved : broken).add(m)
-      }
+      const { proved, broken } = readInFull(c, r, p.subject ?? '')
       const done = new Set<string>()
       const compare = (type: string, category: string, property: string | null, from: string, to: string, stated: Fact[]) => {
         const scope = property ? [property] : whole
