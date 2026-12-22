@@ -114,8 +114,12 @@ export type Tax1099 = {
 export type AffiliateBasis = 'paid' | 'owed'
 export type LateVoid = { entity_id: string; payer_entity_id?: string | null; vendor_id: string; payment_date: string; void_date: string; amount_cents: number }
 
-/** Until a person chooses for the year. */
-export const DEFAULT_AFFILIATE_BASIS: AffiliateBasis = 'paid'
+/**
+ * Until a person chooses for the year: the company that owed the bill. A sister company whose account was used neither
+ * oversees the work nor loses a lien if it goes unpaid, which is what 1.6041-1(e)(1) asks of someone paying for another
+ * (examples 3, 6 and 10: the one who only pays does not report). The expense and the work are the owing company's too.
+ */
+export const DEFAULT_AFFILIATE_BASIS: AffiliateBasis = 'owed'
 
 /**
  * `entityId` limits what comes back to one company; the note about a vendor's total across companies still counts all
@@ -226,7 +230,7 @@ export function build1099(year: number, payments: TaxPaymentRow[], vendors: TaxV
   if (rows.some((r) => r.notes.some((n) => n.startsWith('Includes $')))) {
     warnings.push(basis === 'paid'
       ? 'Some bills were paid by another company. They are counted under the company that paid. That is right when it manages or oversees the payment; if it only sent the money, the company that owed the bill reports it. Ask the CPA.'
-      : 'Some bills were paid by another company. They are counted under the company that owed the bill. Ask the CPA.')
+      : 'Some bills were paid by another company. They are counted under the company that owed the bill. If the company that paid manages or oversees these payments, it reports them instead. Ask the CPA.')
   }
   for (const x of elsewhere.values()) {
     warnings.push(basis === 'paid' ? `$${dollars(x.cents)} of bills ${x.owes} owed was paid by ${x.payer} and is counted there, not here.` : `$${dollars(x.cents)} ${x.payer} paid was for bills of ${x.owes} and is counted there, not here.`)

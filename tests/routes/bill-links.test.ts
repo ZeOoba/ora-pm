@@ -63,12 +63,13 @@ describe('a bill paid by another company', () => {
     expect(await items(oak)).toMatchObject([{ amount_cents: -240000 }])
     expect(await items(elm)).toEqual([])
 
-    const paid = (await call('/tax-forms/1099?year=2026')).data
+    expect((await call('/tax-forms/1099?year=2026')).data).toMatchObject({ rows: [{ entity_name: 'Elm LLC' }], affiliates: { basis: 'owed' } })
+    const paid = (await call('/tax-forms/1099?year=2026&affiliates=paid')).data
     expect(paid.rows).toMatchObject([{ entity_name: 'Oak LLC', amount_cents: 240000, status: 'report', notes: ['Includes $2400.00 paid for Elm LLC'] }])
     expect(paid.warnings.join()).toMatch(/Ask the CPA/)
     const owed = (await call('/tax-forms/1099?year=2026&affiliates=owed')).data
     expect(owed.rows).toMatchObject([{ entity_name: 'Elm LLC', amount_cents: 240000, notes: ['Includes $2400.00 paid by Oak LLC'] }])
-    expect((await call(`/tax-forms/1099/lines?year=2026&entity_id=${oak.id}&vendor_id=${vendor}`)).data).toHaveLength(1)
+    expect((await call(`/tax-forms/1099/lines?year=2026&entity_id=${oak.id}&vendor_id=${vendor}&affiliates=paid`)).data).toHaveLength(1)
     expect((await call(`/tax-forms/1099/lines?year=2026&entity_id=${oak.id}&vendor_id=${vendor}&affiliates=owed`)).data).toHaveLength(0)
 
     // One choice for the year, kept: two people, or two exports, cannot use different rules and report it twice or not at all.
