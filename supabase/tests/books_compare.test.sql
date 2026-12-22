@@ -91,6 +91,15 @@ SELECT pg_temp.must_fail('Q3 un-withdrawing', $q$UPDATE qb_difference_explanatio
 SELECT qb_import_trial_balance('48000000-0000-0000-0000-000000000001', '2025-01-01', 'tb-jan-2.csv', repeat('b',64), 't',
   '[{"account_id":"48100000-0000-0000-0000-000000000001","debit_cents":138000},{"account_id":"48100000-0000-0000-0000-000000000003","debit_cents":12000},{"account_id":"48100000-0000-0000-0000-000000000002","credit_cents":50000},{"account_id":"48100000-0000-0000-0000-000000000004","credit_cents":100000}]');
 SELECT pg_temp.must_be('an out-of-date explanation is not hidden', pg_temp.chk('2025-01-31'), 'false 3999');
+-- A numbered insert must not outrank later imports, or hide behind an earlier one.
+BEGIN;
+WITH t AS (INSERT INTO qb_trial_balances (entity_id, month, file_name, file_sha256, imported_by, import_no) OVERRIDING SYSTEM VALUE
+  VALUES ('48000000-0000-0000-0000-000000000001', '2025-01-01', 'numbered.csv', repeat('c',64), 't', 9000000000000) RETURNING id, entity_id)
+INSERT INTO qb_trial_balance_lines SELECT t.id, t.entity_id, x.a::uuid, x.n FROM t, (VALUES ('48100000-0000-0000-0000-000000000001', 5), ('48100000-0000-0000-0000-000000000002', -5)) x(a, n);
+COMMIT;
+SELECT qb_import_trial_balance('48000000-0000-0000-0000-000000000001', '2025-01-01', 'tb-jan-3.csv', repeat('d',64), 't',
+  '[{"account_id":"48100000-0000-0000-0000-000000000001","debit_cents":138000},{"account_id":"48100000-0000-0000-0000-000000000003","debit_cents":12000},{"account_id":"48100000-0000-0000-0000-000000000002","credit_cents":50000},{"account_id":"48100000-0000-0000-0000-000000000004","credit_cents":100000}]');
+SELECT pg_temp.must_be('the last file imported is the one compared, whatever number an insert carries', pg_temp.chk('2025-01-31'), 'false 3999');
 SELECT pg_temp.must_be('Q1 the books did not move', (SELECT (count(*), sum(debit_cents))::text FROM gl_journal_lines), (SELECT (n, d)::text FROM before_books));
 SELECT pg_temp.must_be('the status lists every company and month', (SELECT count(*)::text FROM jsonb_array_elements(qb_compare_status('2025-01-01', '2025-03-01')) x WHERE x->>'entity_id' LIKE '48000000%'), '6');
 RESET ROLE;

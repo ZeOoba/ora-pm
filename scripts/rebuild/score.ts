@@ -1,6 +1,6 @@
 // Scores a rebuild against hidden closed books, and detector findings against a hidden list.
 //
-//   npx tsx scripts/rebuild/score.ts tb --rebuilt <dir> --hidden <dir> [--reveal]
+//   npx tsx scripts/rebuild/score.ts tb --rebuilt <dir> --hidden <dir> [--gaps <gaps.json>] [--reveal]
 //   npx tsx scripts/rebuild/score.ts findings --found <findings.json> --hidden <dir> [--min-confidence 0.5] [--reveal]
 //
 // Run it as a different agent from the one that builds or tunes the engine. It shares no code with
@@ -9,7 +9,7 @@
 import { existsSync, readFileSync, readdirSync } from 'node:fs'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
-import { option, requireOutsideRepository } from './private-paths'
+import { isInside, option, requireOutsideRepository } from './private-paths'
 
 export type Balances = Map<string, number> // account → debit-positive cents
 
@@ -60,7 +60,7 @@ export function readTrialBalance(text: string): Balances {
 export type TbScore = {
   months: number; tied: number; missing: number
   accounts: number; accountsRight: number
-  byCompany: { company: string; months: number; tied: number; accounts: number; accountsRight: number }[]
+  byCompany: { company: string; known: boolean; months: number; tied: number; accounts: number; accountsRight: number }[]
   /** Printed only with --reveal. */
   differences: { company: string; month: string; account: string; rebuilt: number; hidden: number }[]
 }
@@ -71,7 +71,7 @@ export function scoreTrialBalances(rebuilt: Map<string, Balances>, hidden: Map<s
   for (const [k, want] of [...hidden].sort(([a], [b]) => (a < b ? -1 : 1))) {
     const [company, month] = k.split('/')
     let c = s.byCompany.find((x) => x.company === company)
-    if (!c) s.byCompany.push(c = { company, months: 0, tied: 0, accounts: 0, accountsRight: 0 })
+    if (!c) s.byCompany.push(c = { company, known: [...rebuilt.keys()].some((x) => x.startsWith(`${company}/`)), months: 0, tied: 0, accounts: 0, accountsRight: 0 })
     const got = rebuilt.get(k)
     const names = [...new Set([...want.keys(), ...(got?.keys() ?? [])])]
     const wrong = names.filter((n) => !got || (got.get(n) ?? 0) !== (want.get(n) ?? 0))
@@ -81,6 +81,75 @@ export function scoreTrialBalances(rebuilt: Map<string, Balances>, hidden: Map<s
     s.accounts += names.length; c.accounts += names.length
     s.accountsRight += names.length - wrong.length; c.accountsRight += names.length - wrong.length
     for (const n of wrong) s.differences.push({ company, month, account: n, rebuilt: got?.get(n) ?? 0, hidden: want.get(n) ?? 0 })
+  }
+  return s
+}
+
+/** One month of gaps.json: what the rebuild says is missing from its own balances. Cents are what to add, debit positive. */
+export type StatedGaps = { company: string; month: string; corrections: { account: string; amount_cents: number | null; gaps: string[] }[]; unplaced: { amount_cents: number; gap: string }[] }
+export type ExplainedScore = {
+  months: number; tied: number
+  /** Not tied, and the stated corrections bring every balance to the cent. */
+  toTheCent: number
+  /** Not tied, every wrong account is stated with a named paper, some amounts "not known". */
+  named: number
+  unexplained: number
+  /** Not tied only because of an earlier month: this month's own activity is right to the cent. */
+  carried: number
+  /** Accounts stated as affected in the untied months, and how many of those really differ. */
+  accountsStated: number; accountsStatedWrong: number
+  /** Dollars of difference, and the part whose exact amount is stated. */
+  centsOff: number; centsStated: number
+  /** Months that are right but said to have something missing in them. */
+  doubted: number
+  /** Printed only with --reveal. */
+  open: { company: string; month: string; accounts: string[] }[]
+}
+
+/** Can the listed amounts, each used once, add up to this difference? */
+function takes(pool: number[], want: number): number[] | null {
+  if (pool.includes(want)) return pool.filter((_, i) => i !== pool.indexOf(want))
+  for (let i = 0; i < pool.length && pool.length <= 60; i++) for (let j = i + 1; j < pool.length; j++) if (pool[i] + pool[j] === want) return pool.filter((_, k) => k !== i && k !== j)
+  return null
+}
+
+/**
+ * Tied, explained and unexplained, apart. A stated amount must be exactly right; an account stated with no
+ * amount must be named; and a difference on an account that is not named counts only when it equals an
+ * amount the rebuild quotes from a paper as "account not known".
+ */
+export function scoreExplained(rebuilt: Map<string, Balances>, hidden: Map<string, Balances>, stated: StatedGaps[]): ExplainedScore {
+  const s: ExplainedScore = { months: 0, tied: 0, toTheCent: 0, named: 0, unexplained: 0, carried: 0, accountsStated: 0, accountsStatedWrong: 0, centsOff: 0, centsStated: 0, doubted: 0, open: [] }
+  const by = new Map(stated.map((g) => [`${g.company}/${g.month}`, g]))
+  let last = null as { company: string; off: Map<string, number> } | null
+  for (const [k, want] of [...hidden].sort(([a], [b]) => (a < b ? -1 : 1))) {
+    s.months++
+    const got: Balances = rebuilt.get(k) ?? new Map()
+    const g = by.get(k)
+    const off = new Map([...new Set([...want.keys(), ...got.keys()])].map((n) => [n, (want.get(n) ?? 0) - (got.get(n) ?? 0)] as const).filter(([, n]) => n !== 0))
+    const company = k.split('/')[0]
+    // In January earlier income and expense move into retained earnings, so only the total can be compared then.
+    const total = (m: Map<string, number>) => [...m.values()].reduce((x, n) => x + Math.abs(n), 0)
+    if (off.size && last?.company === company && !k.endsWith('-01') && total(last.off) > 0 && last.off.size === off.size && [...off].every(([n, v]) => last!.off.get(n) === v)) s.carried++
+    last = { company, off }
+    if (!off.size) { s.tied++; if (g?.corrections.length || g?.unplaced.length) s.doubted++; continue }
+    const named = new Map((g?.corrections ?? []).filter((c) => c.gaps.length).map((c) => [c.account.toLowerCase(), c.amount_cents]))
+    s.accountsStated += named.size
+    s.accountsStatedWrong += [...named.keys()].filter((n) => off.has(n)).length
+    for (const [n, cents] of off) { s.centsOff += Math.abs(cents); if (named.get(n) === cents) s.centsStated += Math.abs(cents) }
+    let exact = [...named].every(([n, cents]) => cents !== null && (off.get(n) ?? 0) === cents)
+    let pool: number[] | null = (g?.unplaced ?? []).map((u) => u.amount_cents)
+    const open: string[] = []
+    for (const [n, cents] of off) {
+      if (named.has(n)) { const c = named.get(n)!; if (c !== null && c !== cents) open.push(n); continue }
+      exact = false
+      const left: number[] | null = takes(pool, cents)
+      if (left) pool = left
+      else open.push(n)
+    }
+    if (exact) s.toTheCent++
+    else if (!open.length) s.named++
+    else { s.unexplained++; const [company, month] = k.split('/'); s.open.push({ company, month, accounts: open }) }
   }
   return s
 }
@@ -131,16 +200,30 @@ export function scoreFindings(found: Found[], hidden: Hidden[], lookAlikes: Look
   return s
 }
 
-const pct = (a: number, b: number) => (b ? `${((100 * a) / b).toFixed(1)}%` : 'n/a')
+/** Rounded down, so 100.0% means every one. */
+const pct = (a: number, b: number) => (b ? `${(Math.floor((1000 * a) / b) / 10).toFixed(1)}%` : 'n/a')
 
 export function printTb(s: TbScore, reveal: boolean): string[] {
   const out = [
     `company-months tied to the cent: ${s.tied} of ${s.months} (${pct(s.tied, s.months)})`,
     `company-months with no rebuilt trial balance: ${s.missing}`,
     `account balances right to the cent: ${pct(s.accountsRight, s.accounts)}`,
-    ...s.byCompany.map((c) => `  ${c.company}: ${c.tied} of ${c.months} months tied, ${pct(c.accountsRight, c.accounts)} of balances right`),
+    ...s.byCompany.map((c, i) => `  ${reveal || c.known ? c.company : `hidden company ${i + 1}, not rebuilt`}: ${c.tied} of ${c.months} months tied, ${pct(c.accountsRight, c.accounts)} of balances right`),
   ]
   if (reveal) out.push('', 'Differences (hidden values shown because of --reveal):', ...s.differences.map((d) => `  ${d.company} ${d.month} ${d.account}: rebuilt ${(d.rebuilt / 100).toFixed(2)}, closed ${(d.hidden / 100).toFixed(2)}`))
+  return out
+}
+
+export function printExplained(s: ExplainedScore, reveal: boolean): string[] {
+  const untied = s.months - s.tied
+  const out = [
+    `not tied, the stated amounts explain every cent: ${s.toTheCent} of ${untied} (${pct(s.toTheCent, untied)})`,
+    `not tied, every wrong account has a named paper but not every amount is known: ${s.named} of ${untied} (${pct(s.named, untied)})`,
+    `not tied and not explained: ${s.unexplained} of ${untied} (${pct(s.unexplained, untied)})`,
+    `not tied only because of an earlier month, own activity right to the cent: ${s.carried} of ${untied} (${pct(s.carried, untied)})`,
+    `accounts named as affected that really are: ${pct(s.accountsStatedWrong, s.accountsStated)}; dollars of difference whose exact amount is stated: ${pct(s.centsStated, s.centsOff)}; tied months that were doubted: ${s.doubted}`,
+  ]
+  if (reveal) out.push('', 'Not explained (--reveal):', ...s.open.map((o) => `  ${o.company} ${o.month}: ${o.accounts.join(', ')}`))
   return out
 }
 
@@ -161,7 +244,10 @@ export function loadTrialBalances(dir: string, what: string): Map<string, Balanc
   const out = new Map<string, Balances>()
   let n = 0
   for (const company of readdirSync(dir, { withFileTypes: true }).filter((d) => d.isDirectory()).map((d) => d.name).sort()) {
-    for (const f of readdirSync(join(dir, company)).filter((x) => /^\d{4}-\d{2}\.csv$/.test(x)).sort()) {
+    const files = readdirSync(join(dir, company)).filter((x) => /\.csv$/i.test(x)).sort()
+    // A month under another name would be left out of the score without anyone knowing.
+    if (files.some((x) => !/^\d{4}-(0[1-9]|1[0-2])\.csv$/.test(x))) throw new Error(`the ${what} folder has a file that is not named <YYYY-MM>.csv`)
+    for (const f of files) {
       n++
       try { out.set(`${company}/${f.slice(0, 7)}`, readTrialBalance(readFileSync(join(dir, company, f), 'utf8'))) } catch (e) { throw new Error(`${what} trial balance number ${n} cannot be used: ${(e as Error).message}`) }
     }
@@ -178,14 +264,26 @@ export function main(args: string[]): string[] {
   const reveal = args.includes('--reveal')
   const need = (n: string) => { const v = option(args, n); if (!v) throw new Error(`--${n} is required`); return v }
   const hidden = requireOutsideRepository(need('hidden'), 'hidden answers')
-  if (args[0] === 'tb') return printTb(scoreTrialBalances(loadTrialBalances(requireOutsideRepository(need('rebuilt'), 'rebuilt'), 'rebuilt'), loadTrialBalances(hidden, 'hidden')), reveal)
+  const apart = (path: string) => { if (isInside(path, hidden) || isInside(hidden, path)) throw new Error('keep the hidden answers in a folder of their own, away from the engine\'s input and output'); return path }
+  if (args[0] === 'tb') {
+    const rebuilt = loadTrialBalances(apart(requireOutsideRepository(need('rebuilt'), 'rebuilt')), 'rebuilt')
+    const closed = loadTrialBalances(hidden, 'hidden')
+    const out = printTb(scoreTrialBalances(rebuilt, closed), reveal)
+    const file = option(args, 'gaps')
+    if (!file) return out
+    const stated = (readJson(apart(requireOutsideRepository(file, 'gaps')), 'gaps') as { months?: StatedGaps[] }).months
+    if (!Array.isArray(stated)) throw new Error('the gaps file has no list of months')
+    return [...out, ...printExplained(scoreExplained(rebuilt, closed, stated), reveal)]
+  }
   if (args[0] === 'findings') {
-    const found = readJson(requireOutsideRepository(need('found'), 'findings'), 'findings') as Found[]
+    const found = readJson(apart(requireOutsideRepository(need('found'), 'findings')), 'findings') as Found[]
+    const least = Number(option(args, 'min-confidence') ?? 0)
+    if (!(least >= 0 && least <= 1)) throw new Error('--min-confidence must be between 0 and 1')
     const truth = readJson(join(hidden, 'errors.json'), 'hidden errors') as Hidden[]
     const looks = existsSync(join(hidden, 'look-alikes.json')) ? readJson(join(hidden, 'look-alikes.json'), 'hidden look-alikes') as Look[] : []
-    return printFindings(scoreFindings(found, truth, looks, Number(option(args, 'min-confidence') ?? 0)), reveal)
+    return printFindings(scoreFindings(found, truth, looks, least), reveal)
   }
-  throw new Error('usage: score.ts tb --rebuilt <dir> --hidden <dir> | findings --found <file> --hidden <dir>  [--reveal]')
+  throw new Error('usage: score.ts tb --rebuilt <dir> --hidden <dir> [--gaps <file>] | findings --found <file> --hidden <dir>  [--reveal]')
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
