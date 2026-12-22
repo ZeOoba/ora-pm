@@ -120,7 +120,7 @@ export function gaps(setup: Setup, r: RebuildResult, months: CoverageMonth[]): {
         case 'cpa_schedule': return [c.roles.depreciation, c.roles.accumulated_depreciation, c.roles.amortization, c.roles.accumulated_amortization, ...touched(kind, null)]
         case 'owner_record': return [c.roles.distributions, c.roles.contributions]
         case 'deposit_detail': return touched(kind, null)
-        case 'closing_statement': return [c.roles.closing_deposits, ...c.loans.flatMap((l) => [l.principal_account, l.escrow_account]), c.categories.building, c.categories.land, c.roles.loan_interest, c.roles.loan_fees, ...touched(kind, null), ...Object.values(c.categories)]
+        case 'closing_statement': return [c.roles.closing_deposits, c.roles.deposits_held, ...c.loans.flatMap((l) => [l.principal_account, l.escrow_account]), c.categories.building, c.categories.land, c.roles.loan_interest, c.roles.loan_fees, ...touched(kind, null), ...Object.values(c.categories)]
         default: return c.accounts.map((a) => a.name)
       }
     }

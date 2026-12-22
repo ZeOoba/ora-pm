@@ -160,7 +160,7 @@ npx tsx scripts/rebuild/score.ts findings --found /private/findings/findings.jso
 
 "Explained" here means the output names the paper and the accounts. It does not mean the amount is known: 48% of the dollars of difference have an exact amount. A missing paper is named with every account it could change, so more than half of the accounts named turn out to be right.
 
-A reviewer also wrote papers for three companies by hand, without reading the generator (`tests/fixtures/rebuild-hand-papers.ts`). The engine first tied 29 of their 57 company-months and called 9 wrong months complete; after fixes it ties all 57. With each of the 206 papers removed in turn, 19 of 1,949 untied months were not explained. Those papers were then used to fix the engine, so they are no longer an independent test.
+A reviewer also wrote papers for three companies by hand, without reading the generator (`tests/fixtures/rebuild-hand-papers.ts`). The engine first tied 29 of their 57 company-months and called 9 wrong months complete; after fixes it ties all 57. With each of the 206 papers removed in turn, 1 of 1,949 untied months was not explained. Those papers were then used to fix the engine, so they are no longer an independent test.
 
 Expect real papers, with stranger names and layouts, to do worse. Expect the first real run to be mostly a list of missing papers and account choices.
 
