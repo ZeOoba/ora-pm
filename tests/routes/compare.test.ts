@@ -87,6 +87,9 @@ describe('compare with QuickBooks', () => {
     expect((await importTb('2025-01-01', bare)).status).toBe(201) // the same month again is fine
     const r = await importTb('2025-02-01', bare)
     expect([r.status, r.body.data.errors[0]]).toEqual([422, 'this same file was already imported for 2025-01; export the trial balance as of 2025-02-28'])
+    // February's file was put in January by mistake. Once January has its own file, February can have this one.
+    expect((await importTb('2025-01-01', csv({ Checking: 400, Rent: -400 }))).status).toBe(201)
+    expect((await importTb('2025-02-01', bare)).status).toBe(201)
   })
 
   it('needs a preview hash, a document, a reason and an account of this company', async () => {

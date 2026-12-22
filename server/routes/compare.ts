@@ -51,11 +51,15 @@ async function loadEntity(db: Db, id: string) {
   return db.from('gl_entities').select('id, name, accounting_basis').eq('id', id).maybeSingle()
 }
 
+/** The import a month is compared with: the last one, in the order qb_compare_rows uses. */
+const latestImport = (db: Db, entityId: string, month: string, cols: 'id, file_name, imported_by, imported_at' | 'month, file_sha256') =>
+  db.from('qb_trial_balances').select(cols).eq('entity_id', entityId).eq('month', month).order('imported_at', { ascending: false }).order('import_no', { ascending: false }).limit(1)
+
 /** The month as the page shows it. Fails closed: any unreadable part is an error, not a gap. */
 async function loadMonth(db: Db, entityId: string, month: string, chart: ChartAccount[]) {
   const [cents, imports, expl] = await Promise.all([
     db.rpc('qb_compare_month', { p_entity_id: entityId, p_month: month }),
-    db.from('qb_trial_balances').select('id, file_name, imported_by, imported_at').eq('entity_id', entityId).eq('month', month).order('imported_at', { ascending: false }).order('import_no', { ascending: false }).limit(1),
+    latestImport(db, entityId, month, 'id, file_name, imported_by, imported_at'),
     fetchAllPages<Explanation & { created_by: string; created_at: string }>((after) => {
       let q = db.from('qb_difference_explanations').select('id, account_id, amount_cents, document_name, document_page, reason, created_by, created_at')
         .eq('entity_id', entityId).eq('month', month).is('withdrawn_at', null)
@@ -142,11 +146,16 @@ compareRouter.post('/:entityId/trial-balance', async (c) => {
   const chart = await loadChart(db, id)
   if (chart.error) return dbError(c, chart.error, 'Failed to load accounts')
   // The same file for two months means one of them is the wrong date, which a file without its title rows cannot show.
+  // Only a month still compared with that file counts: one put in the wrong month and since replaced is not in the way.
   const hash = await sha256Hex(b.csv)
-  const reused = await db.from('qb_trial_balances').select('month').eq('entity_id', id).eq('file_sha256', hash).neq('month', b.month).limit(1)
-  if (reused.error) return dbError(c, reused.error, 'Failed to check earlier imports')
+  const same = await db.from('qb_trial_balances').select('month').eq('entity_id', id).eq('file_sha256', hash).neq('month', b.month).order('month').limit(24)
+  if (same.error) return dbError(c, same.error, 'Failed to check earlier imports')
+  const inUse = await Promise.all([...new Set(same.data.map((r) => String(r.month)))].map((month) => latestImport(db, id, month, 'month, file_sha256')))
+  const failed = inUse.find((r) => r.error)
+  if (failed?.error) return dbError(c, failed.error, 'Failed to check earlier imports')
+  const reused = (inUse.flatMap((r) => r.data ?? []) as unknown as { month: string; file_sha256: string }[]).find((r) => r.file_sha256 === hash)
   const plan = planComparisonImport(b.csv, chart.data, b.month, entity.data.accounting_basis as 'accrual' | 'cash')
-  if (reused.data?.length) plan.errors.push(`this same file was already imported for ${String(reused.data[0].month).slice(0, 7)}; export the trial balance as of ${monthEnd(b.month)}`)
+  if (reused) plan.errors.push(`this same file was already imported for ${reused.month.slice(0, 7)}; export the trial balance as of ${monthEnd(b.month)}`)
   const lines = plan.lines.map((l) => ({ account_id: l.account_id, debit_cents: l.debit_cents, credit_cents: l.credit_cents }))
   const data = { ...plan, month: b.month, plan_hash: await sha256Hex(JSON.stringify([id, b.month, lines.map((l) => [l.account_id, l.debit_cents, l.credit_cents])])), applied: false, trial_balance_id: null as string | null }
   if (plan.errors.length) return c.json({ error: 'The trial balance cannot be used', data }, 422)
