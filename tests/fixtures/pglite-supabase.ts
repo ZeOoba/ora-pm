@@ -56,7 +56,8 @@ export async function startPgliteSupabase(envOverrides: Partial<Env> = {}): Prom
   const { rows } = await pg.query<{ t: string }>(`SELECT format('%I.%I', schemaname, tablename) AS t FROM pg_tables WHERE schemaname IN ('public', 'auth')`)
   const empty: string[] = []
   for (const { t } of rows) if (!(await pg.query(`SELECT 1 FROM ${t} LIMIT 1`)).rows.length) empty.push(t)
-  let calls = 0
+  // Test files can share one rate limiter in memory, so each file starts its admin ids somewhere else.
+  let calls = Math.floor(Math.random() * 600) * 100
   return {
     pg, local, env,
     client: createClient(local.url, 'local-service-key', { auth: { persistSession: false } }),
