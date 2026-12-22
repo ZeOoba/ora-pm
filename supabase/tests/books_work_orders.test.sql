@@ -7,6 +7,9 @@ ALTER TABLE charges ADD COLUMN IF NOT EXISTS period_start DATE, ADD COLUMN IF NO
 -- Supabase grants service_role everything on the app's tables; the harness creates these before its default grants.
 GRANT SELECT, INSERT, UPDATE, DELETE ON charges, leases, units, properties, tenants TO service_role;
 INSERT INTO properties (id, name) VALUES ('46000000-0000-4000-8000-000000000001', 'WO Park'), ('46000000-0000-4000-8000-000000000002', 'WO Yard');
+INSERT INTO gl_entities (id, name, accounting_basis, ledger_start_date) VALUES ('46800000-0000-4000-8000-000000000001', 'WO Park LLC', 'cash', '2026-01-01');
+INSERT INTO gl_accounts (id, entity_id, qb_name, account_type) VALUES ('46900000-0000-4000-8000-000000000001', '46800000-0000-4000-8000-000000000001', 'Repairs', 'expense');
+UPDATE properties SET gl_entity_id = '46800000-0000-4000-8000-000000000001' WHERE id = '46000000-0000-4000-8000-000000000001';
 INSERT INTO units (id, property_id, suite) VALUES ('46100000-0000-4000-8000-000000000001', '46000000-0000-4000-8000-000000000001', 'A'),
   ('46100000-0000-4000-8000-000000000002', '46000000-0000-4000-8000-000000000001', 'B'), ('46100000-0000-4000-8000-000000000003', '46000000-0000-4000-8000-000000000002', 'C');
 INSERT INTO tenants (id, name) VALUES ('46200000-0000-4000-8000-00000000000a', 'WO Tenant A'), ('46200000-0000-4000-8000-00000000000b', 'WO Tenant B');
@@ -90,7 +93,7 @@ SELECT pg_temp.is('W5 the total is the sum of the costs, a repeat counts once', 
 SELECT pg_temp.must_fail('W3 cost above what was approved', $q$SELECT pg_temp.up(1, '{"status":"done"}')$q$, '%approve $600.01 first%');
 SELECT pg_temp.must_fail('W5 a recorded cost is fixed', $q$UPDATE work_order_costs SET amount_cents = 1 WHERE request_id = '46600000-0000-4000-8000-000000000001'$q$, '%cannot change%');
 SELECT pg_temp.must_fail('W5 a future cost', $q$SELECT wo_add_cost(pg_temp.wo(1), gen_random_uuid(), NULL, gl_today() + 1, 5, NULL, 'x', 'a')$q$, '%in the future%');
-SELECT wo_link_bill(id, '46700000-0000-4000-8000-000000000001', 'admin@example.com') FROM work_order_costs WHERE request_id = '46600000-0000-4000-8000-000000000001';
+SELECT wo_link_bill(id, ap_save_bill('{"entity_id":"46800000-0000-4000-8000-000000000001","vendor_id":"46400000-0000-4000-8000-000000000001","bill_number":"S-1","bill_date":"2026-12-02","lines":[{"account_id":"46900000-0000-4000-8000-000000000001","amount_cents":40001}]}', 'admin@example.com'), 'admin@example.com') FROM work_order_costs WHERE request_id = '46600000-0000-4000-8000-000000000001';
 SELECT pg_temp.must_fail('W5 voiding a cost on a bill', $q$SELECT wo_void_cost(pg_temp.wo(1), (SELECT id FROM work_order_costs WHERE request_id = '46600000-0000-4000-8000-000000000001'), 'x', 'a')$q$, '%on a bill%');
 SELECT pg_temp.must_fail('a cost on two bills', $q$SELECT wo_link_bill(id, gen_random_uuid(), 'a') FROM work_order_costs WHERE request_id = '46600000-0000-4000-8000-000000000001'$q$, '%another bill%');
 SELECT pg_temp.must_fail('voiding a cost through another work order', $q$SELECT wo_void_cost(pg_temp.wo(2), (SELECT id FROM work_order_costs WHERE request_id = '46600000-0000-4000-8000-000000000002'), 'x', 'a')$q$, '%cost not found%');

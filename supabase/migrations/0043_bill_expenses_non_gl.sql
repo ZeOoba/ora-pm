@@ -9,7 +9,13 @@
 --   E3. Bills from before the ledger start get no row: those costs were entered under Expenses when they
 --       arose, and only the unpaid part is entered here.
 --   E4. Approving warns (and needs a confirmation) when an expense entered by hand looks like the same cost;
---       entering one by hand is refused when a bill with that reference and amount is already there.
+--       entering one by hand is refused when a bill with that reference and amount is already there
+--       (spaces, dashes and case ignored).
+--   E5. Billing tenants for a year is not undone by a later bill, credit or void. cam_billed_cost_changes()
+--       lists every billed reconciliation whose costs have changed since, until someone has settled it, and a
+--       bill that replaces a voided one tenants already paid for needs a confirmation.
+--   E6. An expense row says when a cost arose, not when it was paid. Reports of cash paid leave the linked rows
+--       out and read bill_cash_paid instead: bills on the date paid.
 -- Shared-cost recovery uses the bill date for both accrual and cash-basis companies, as it does today.
 --
 -- ORDERING: after 0043_accounts_payable.sql. Re-runnable.
@@ -42,9 +48,9 @@ BEGIN
     IF v_ok IS NOT TRUE THEN
       RAISE EXCEPTION 'gl: this expense does not match the bill it names' USING ERRCODE = 'check_violation';
     END IF;
-  ELSIF btrim(coalesce(NEW.invoice_ref, '')) <> '' AND EXISTS (
+  ELSIF regexp_replace(lower(coalesce(NEW.invoice_ref, '')), '[^a-z0-9]', '', 'g') <> '' AND EXISTS (
     SELECT 1 FROM expenses x WHERE x.bill_line_id IS NOT NULL AND x.property_id = NEW.property_id AND x.amount = NEW.amount
-       AND lower(btrim(x.invoice_ref)) = lower(btrim(NEW.invoice_ref))) THEN
+       AND regexp_replace(lower(x.invoice_ref), '[^a-z0-9]', '', 'g') = regexp_replace(lower(NEW.invoice_ref), '[^a-z0-9]', '', 'g')) THEN
     RAISE EXCEPTION 'gl: this invoice is already here from Bills' USING ERRCODE = 'unique_violation';
   END IF;
   RETURN NEW;
@@ -96,6 +102,16 @@ BEGIN
          AND ((x.amount = s.c / 100.0 AND abs(x.expense_date - b.bill_date) <= 45)
               OR regexp_replace(lower(coalesce(x.invoice_ref, '')), '[^a-z0-9]', '', 'g') = b.number_key)
        WHERE b.kind = 'bill' ORDER BY x.id LIMIT 5;
+    -- Same year: the next warning says it all. Another year: this bill would be billed to tenants as well.
+    RETURN QUERY
+      SELECT DISTINCT 'replaces_billed'::text, format('Number %s for $%s was voided on %s, after tenants at %s were billed for it in their %s shared costs. If this bill replaces it, credit them first or do not share it, or they pay twice.',
+               o.bill_number, to_char(o.total_cents / 100.0, 'FM999,999,999,990.00'), o.void_date, p.name, extract(year FROM o.bill_date)::int), TRUE
+        FROM bills o JOIN bill_lines ol ON ol.bill_id = o.id AND ol.recoverable JOIN bill_lines l ON l.bill_id = b.id AND l.recoverable AND l.property_id = ol.property_id
+        JOIN properties p ON p.id = l.property_id JOIN units u ON u.property_id = p.id JOIN leases s ON s.unit_id = u.id
+        JOIN cam_reconciliations r ON r.lease_id = s.id AND r.reconciliation_year = extract(year FROM o.bill_date)::int AND r.status <> 'draft'
+       WHERE o.id <> b.id AND o.status = 'void' AND NOT o.is_opening AND o.vendor_id = b.vendor_id AND o.kind = 'bill' AND b.kind = 'bill'
+         AND (o.number_key = b.number_key OR o.total_cents = b.total_cents) AND extract(year FROM o.bill_date) <> extract(year FROM b.bill_date)
+         AND (r.billed_date IS NULL OR r.billed_date BETWEEN o.approved_at::date AND o.voided_at::date);
   END IF;
   RETURN QUERY
     SELECT DISTINCT 'shared_costs_billed'::text, format('Shared costs for %s are already billed at %s. %s', extract(year FROM b.bill_date)::int, p.name,
@@ -107,4 +123,46 @@ END;
 $$;
 REVOKE EXECUTE ON FUNCTION ap_expense_warnings(UUID) FROM PUBLIC, anon, authenticated;
 GRANT EXECUTE ON FUNCTION ap_expense_warnings(UUID) TO service_role;
+
+-- E5: billed reconciliations whose costs are no longer what was billed (any change: a void, a credit, a late
+-- bill, or an expense edited by hand). Compares the pool each one stored with the same pool now.
+CREATE OR REPLACE FUNCTION cam_billed_cost_changes() RETURNS JSONB
+LANGUAGE sql STABLE
+SET search_path = public, pg_temp
+AS $$
+  SELECT coalesce(jsonb_agg(to_jsonb(x) ORDER BY x.property_name, x.year, x.suite, x.id), '[]'::jsonb) FROM (
+    SELECT r.id, r.lease_id, r.reconciliation_year AS year, p.id AS property_id, p.name AS property_name, u.suite, t.name AS tenant_name,
+           round(r.total_property_recoverable_expenses, 2) AS billed_total, n.total AS current_total
+      FROM cam_reconciliations r JOIN leases l ON l.id = r.lease_id JOIN units u ON u.id = l.unit_id JOIN properties p ON p.id = u.property_id LEFT JOIN tenants t ON t.id = l.tenant_id
+      CROSS JOIN LATERAL (SELECT coalesce(sum(e.amount), 0) AS total FROM expenses e WHERE e.property_id = p.id AND e.recoverable
+                             AND e.expense_date BETWEEN make_date(r.reconciliation_year, 1, 1) AND make_date(r.reconciliation_year, 12, 31)
+                             AND (r.recoverable_categories IS NULL OR e.category = ANY (r.recoverable_categories))) n
+     WHERE r.status <> 'draft' AND n.total <> round(r.total_property_recoverable_expenses, 2)) x
+$$;
+REVOKE EXECUTE ON FUNCTION cam_billed_cost_changes() FROM PUBLIC, anon, authenticated;
+GRANT EXECUTE ON FUNCTION cam_billed_cost_changes() TO service_role;
+
+-- E6: what bill payments cost each property, on the date paid (positive = money out). Voided payments and
+-- credits used with no money moving are left out. A bill from before the ledger start was usually typed under
+-- Expenses when it arose, where it reads as paid that day: the part entered here as still unpaid is taken back
+-- out on that day ("opening:" rows), so it counts once, when paid.
+CREATE OR REPLACE VIEW bill_cash_paid WITH (security_invoker = true) AS
+  SELECT a.payment_id::text || ':' || a.line_id::text AS id, l.property_id, pr.name AS property_name, p.payment_date AS paid_on, l.category,
+         round((CASE b.kind WHEN 'bill' THEN a.amount_cents ELSE -a.amount_cents END) / 100.0, 2) AS amount, v.name AS vendor,
+         (CASE b.kind WHEN 'bill' THEN 'Bill ' ELSE 'Vendor credit ' END) || b.bill_number || coalesce(': ' || coalesce(l.memo, b.memo), '') AS description
+    FROM bill_payment_allocations a JOIN bill_payments p ON p.id = a.payment_id JOIN bill_lines l ON l.id = a.line_id JOIN bills b ON b.id = a.bill_id
+    JOIN properties pr ON pr.id = l.property_id JOIN vendors v ON v.id = b.vendor_id
+   WHERE p.status = 'posted' AND p.amount_cents <> 0
+  UNION ALL
+  (SELECT DISTINCT ON (s.bill_id, s.property_id, s.category) 'opening:' || s.bill_id::text || ':' || x.id::text, s.property_id, pr.name, x.expense_date, s.category,
+          -LEAST(x.amount, round(s.cents / 100.0, 2)), x.vendor, 'Not paid that day: bill ' || s.bill_number
+     FROM (SELECT b.id AS bill_id, b.number_key, b.bill_number, l.property_id, l.category, sum(l.amount_cents) AS cents FROM bills b JOIN bill_lines l ON l.bill_id = b.id
+            WHERE b.is_opening AND b.status = 'approved' AND b.kind = 'bill' AND l.property_id IS NOT NULL GROUP BY b.id, l.property_id, l.category) s
+     JOIN expenses x ON x.bill_line_id IS NULL AND x.property_id = s.property_id AND x.category = s.category AND regexp_replace(lower(coalesce(x.invoice_ref, '')), '[^a-z0-9]', '', 'g') = s.number_key
+     JOIN properties pr ON pr.id = s.property_id
+    WHERE s.cents > 0 ORDER BY s.bill_id, s.property_id, s.category, x.expense_date, x.id);
+REVOKE ALL ON bill_cash_paid FROM PUBLIC, anon, authenticated, service_role;
+GRANT SELECT ON bill_cash_paid TO service_role;
+COMMENT ON VIEW bill_cash_paid IS 'Property cash paid through bills, on the date paid. Reports of cash read this instead of the expenses rows that come from bills.';
+
 COMMENT ON COLUMN expenses.bill_line_id IS 'Set when the expense comes from an approved bill line (0043). Such rows are maintained by the bill, never by hand.';
