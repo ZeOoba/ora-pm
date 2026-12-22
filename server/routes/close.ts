@@ -10,7 +10,7 @@ import { fetchAllPages, POSTGREST_MAX_ROWS } from '../lib/postgrest-paging'
 import {
   AcknowledgeSchema, AdoptSchema, ContraSchema, MonthSchema, NoteSchema, ReasonSchema, RecurringRunSchema, RecurringTemplateSchema, SettingsSchema, SignSchema,
   monthsBack, previousMonth, recurringPlanHash,
-  type CloseCheck, type ClosePackage, type CloseRow, type HistoryItem, type RecurringDue,
+  type CloseCheck, type ClosePackage, type CloseRow, type HistoryItem, type RecurringDue, type UnassignedProperty,
 } from '../lib/close'
 
 type Env = { SUPABASE_URL: string; SUPABASE_SERVICE_ROLE_KEY: string; GL_PERIOD_LOCK_EMAILS?: string }
@@ -51,9 +51,11 @@ function writeError(c: Ctx, err: { message: string; code?: string }, publicMsg: 
 closeRouter.get('/', async (c) => {
   const month = MonthSchema.safeParse(c.req.query('month') ?? previousMonth())
   if (!month.success) return c.json({ error: 'month must be YYYY-MM' }, 422)
-  const { data, error } = await getDb(c.env).rpc('gl_close_board', { p_month: month.data })
+  const db = getDb(c.env)
+  const [board, unassigned] = await Promise.all([db.rpc('gl_close_board', { p_month: month.data }), db.rpc('gl_close_unassigned', { p_month: month.data })])
+  const error = board.error ?? unassigned.error
   if (error) return writeError(c, error, 'Failed to load the close')
-  return c.json({ data: { month: month.data, can_sign: canLockPeriods(c.get('adminEmail'), c.env.GL_PERIOD_LOCK_EMAILS), companies: data as CloseRow[] } })
+  return c.json({ data: { month: month.data, can_sign: canLockPeriods(c.get('adminEmail'), c.env.GL_PERIOD_LOCK_EMAILS), companies: board.data as CloseRow[], unassigned: unassigned.data as UnassignedProperty[] } })
 })
 
 /** Days to close per company and month: /api/close/history?through=2026-11&months=12. */

@@ -631,7 +631,11 @@ glRouter.get('/periods', async (c) => {
   return c.json({ data })
 })
 
-/** Lock a month. Permanent. Only admins on GL_PERIOD_LOCK_EMAILS (fail-closed when unset). */
+/**
+ * Lock a month with none of the close's checks. Permanent. Only admins on GL_PERIOD_LOCK_EMAILS (fail-closed when unset).
+ * Only for months before the company's first required close: history that was closed in the old books and may have no
+ * statements here. From that month on the database locks a month only by signing its close (0047 M4).
+ */
 glRouter.post('/periods/lock', async (c) => {
   const email = c.get('adminEmail')
   if (!canLockPeriods(email, c.env.GL_PERIOD_LOCK_EMAILS)) {
@@ -639,7 +643,13 @@ glRouter.post('/periods/lock', async (c) => {
   }
   const parsed = PeriodLockSchema.safeParse(await body(c))
   if (!parsed.success) return c.json({ error: parsed.error.flatten().fieldErrors }, 422)
-  const { error } = await getDb(c.env).rpc('gl_lock_period', {
+  const db = getDb(c.env)
+  const close = await db.from('gl_close_settings').select('adopted_from').eq('entity_id', parsed.data.entity_id).maybeSingle()
+  if (close.error) return dbError(c, close.error, 'Failed to lock period')
+  if (!close.data?.adopted_from) {
+    return c.json({ error: 'Months are locked by signing them under Books, Month-end close. To lock older months without checks, first choose there the month this company\'s close starts' }, 422)
+  }
+  const { error } = await db.rpc('gl_lock_period', {
     p_entity_id: parsed.data.entity_id,
     p_period_start: parsed.data.period_start,
     p_locked_by: email,
