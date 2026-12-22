@@ -274,6 +274,39 @@ describe('a late fee after a returned payment: the grace window restarts on the 
     })
   })
 
+  describe('bouncing again does not restart the window', () => {
+    it.each([[29, 1, NONE], [30, 1, FEE], [40, 1, FEE], [29, 19, NONE]])('first returned %i days ago, its replacement %i days ago', async (one, two, want) => {
+      await giveBack(await setUp(), day(one))
+      await giveBack(await pay(L(1, 1), day(one), 1000, { check_number: '1043' }), day(two))
+      expect(await owes(L(1, 1))).toBe(1000)
+      expect(await lateFeeJob()).toMatchObject(want)
+    })
+    it('five bounces 29 days apart: the fee is due', async () => {
+      await company(1, 'accrual')
+      await charge(L(1, 1), day(150), 'rent', 1000)
+      await feedIsLive()
+      for (const n of [118, 89, 60, 31, 2]) await giveBack(await pay(L(1, 1), day(n + 5), 1000, { check_number: `${n}` }), day(n))
+      expect(await lateFeeJob()).toMatchObject(FEE)
+    })
+    it('a larger replacement: what had paid other rent has its own window, the bounced rent does not', async () => {
+      const p = await setUp()
+      await charge(L(1, 1), day(60), 'rent', 500)
+      await giveBack(p, day(33))
+      await giveBack(await pay(L(1, 1), day(32), 1500, { check_number: '1043' }), day(3))
+      expect(await lateFeeJob()).toMatchObject(FEE)
+      await pay(L(1, 1), day(1), 1000, { check_number: '1044' }) // the bounced rent for good; 500 is left, 3 days old
+      await sb.pg.exec(`DELETE FROM charges WHERE type = 'late_fee'`)
+      expect(await lateFeeJob()).toMatchObject(NONE)
+    })
+    it('next month\'s check bounces after this month\'s was paid for good: its own window', async () => {
+      const p = await setUp()
+      await charge(L(1, 1), day(45), 'rent', 1000)
+      await giveBack(p, day(44)); await pay(L(1, 1), day(43), 1000, { check_number: '1043' })
+      await giveBack(await pay(L(1, 1), day(42), 1000, { check_number: '1044' }), day(3))
+      expect(await lateFeeJob()).toMatchObject(NONE)
+    })
+  })
+
   // The job reads the balance, then the payments. Something recorded between the two reads must not look like overdue rent.
   it.each([
     ['/ar_ledger?', 'the tenant pays again'],
@@ -395,6 +428,13 @@ describe('a late fee after a returned payment: the grace window restarts on the 
       expect(await owes(L(1, 1))).toBe(1700)
       expect(await lateFeeJob()).toMatchObject(NONE)
       await charge(L(1, 1), day(60), 'rent', 1)
+      expect(await lateFeeJob()).toMatchObject(FEE)
+    })
+
+    it('a check replaced by an online payment that was returned too: the first date stays', async () => {
+      const p = await setUp()
+      await giveBack(p, day(33))
+      await ach(L(1, 1), day(32), 1000, [['processing', day(32)], ['succeeded', day(28)], ['returned', day(4)]])
       expect(await lateFeeJob()).toMatchObject(FEE)
     })
 

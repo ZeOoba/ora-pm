@@ -31,10 +31,54 @@ describe('returnedInGrace', () => {
     const since = (status: string) => cents([x, ach('2026-06-12', 1000, ['processing', '2026-06-12'], [status, '2026-06-12'])])
     expect([since('succeeded'), since('processing'), since('returned')]).toEqual([0, 100000, 100000])
   })
-  it('a replacement that is returned too leaves the amount open once, from its own return date', () => {
-    const rows = [bounced('2026-05-01', '2026-05-20', 1000), bounced('2026-05-25', '2026-06-05', 1000)]
-    expect(cents(rows)).toBe(100000)
-    expect(cents(rows, '2026-05-01')).toBe(100000)
+  describe('a replacement that is returned too: what it had paid keeps the first return date', () => {
+    /** What is protected at each cutoff. */
+    const at = (rows: WithHistory[], ...cutoffs: string[]) => cutoffs.map((c) => cents(rows, c) / 100)
+    const first = bounced('2026-05-01', '2026-05-20', 1000)
+
+    it('the same amount, once', () => {
+      expect(at([first, bounced('2026-05-25', '2026-06-05', 1000)], '2026-05-19', '2026-05-20')).toEqual([1000, 0])
+    })
+    it('five bounces 29 days apart: protected for 30 days after the first, never again', () => {
+      const plus = (d: number) => new Date(Date.UTC(2026, 0, 10 + d)).toISOString().slice(0, 10)
+      const all = [0, 29, 58, 87, 116].map((d) => bounced(plus(d - 5), plus(d), 1000))
+      for (let k = 1; k <= 5; k++) expect(at(all.slice(0, k), plus(-1), plus(0), plus(29 * k - 30))).toEqual([1000, 0, k === 1 ? 1000 : 0])
+    })
+    it('it covered two bounces with different dates: each part goes back to its own', () => {
+      const rows = [first, bounced('2026-05-02', '2026-05-28', 700), bounced('2026-05-30', '2026-06-10', 1700)]
+      expect(at(rows, '2026-05-19', '2026-05-20', '2026-05-27', '2026-05-28')).toEqual([1700, 700, 700, 0])
+    })
+    it('it covered part: that part and the rest keep the date', () => {
+      expect(at([first, bounced('2026-05-25', '2026-06-05', 400)], '2026-05-19', '2026-05-20')).toEqual([1000, 0])
+    })
+    it('it was larger: only the part that had paid something else has its own window', () => {
+      const rows = [first, bounced('2026-05-25', '2026-06-05', 1500)]
+      expect(at(rows, '2026-05-19', '2026-05-20', '2026-06-04', '2026-06-05')).toEqual([1500, 500, 500, 0])
+      // ... and that part keeps that date when the next replacement bounces.
+      expect(at([...rows, bounced('2026-06-07', '2026-07-01', 1500)], '2026-05-19', '2026-05-20', '2026-06-04', '2026-06-05')).toEqual([1500, 500, 500, 0])
+    })
+    it('received on the day of the return, or received and returned on it', () => {
+      expect(at([first, bounced('2026-05-20', '2026-06-05', 1000)], '2026-05-19', '2026-05-20')).toEqual([1000, 0])
+      expect(at([first, bounced('2026-05-20', '2026-05-20', 1000)], '2026-05-19', '2026-05-20')).toEqual([1000, 0])
+      expect(at([first, bounced('2026-05-25', '2026-05-25', 1000)], '2026-05-19', '2026-05-20')).toEqual([1000, 0])
+    })
+    it('check, then online, then check', () => {
+      const online = ach('2026-05-22', 1000, ['processing', '2026-05-22'], ['succeeded', '2026-05-26'], ['disputed', '2026-06-01'], ['failed', '2026-06-09'])
+      expect(at([first, online, bounced('2026-06-02', '2026-06-20', 1000)], '2026-05-19', '2026-05-20')).toEqual([1000, 0])
+    })
+    it('an online replacement whose dispute was won still pays it', () => {
+      expect(at([first, ach('2026-05-22', 1000, ['succeeded', '2026-05-26'], ['disputed', '2026-06-01'], ['succeeded', '2026-06-09'])], '2026-05-19')).toEqual([0])
+    })
+    it('paid again for good, then next month\'s check bounces: its own window', () => {
+      expect(at([first, pay('2026-05-25', 1000), bounced('2026-06-01', '2026-06-05', 1000)], '2026-06-04', '2026-06-05')).toEqual([1000, 0])
+    })
+    it('next month\'s check while this month\'s is still open pays the old debt first, so it keeps the old date', () => {
+      expect(at([first, bounced('2026-06-01', '2026-06-05', 1000)], '2026-05-19', '2026-05-20')).toEqual([1000, 0])
+    })
+    it('a later good payment pays the earliest date first, also after dates were put back', () => {
+      const rows = [first, bounced('2026-05-02', '2026-05-28', 700), bounced('2026-05-29', '2026-06-10', 1000), pay('2026-06-11', 1000)]
+      expect(at(rows, '2026-05-19', '2026-05-27', '2026-05-28')).toEqual([700, 700, 0])
+    })
   })
   it('two checks received and returned the same day do not pay for each other', () => {
     expect(cents([bounced('2026-06-10', '2026-06-10', 100), bounced('2026-06-10', '2026-06-10', 200)])).toBe(30000)
@@ -92,11 +136,14 @@ describe('returnedInGrace', () => {
         return what === 4 ? { row: bounced(from, to, amount), got: from, back: to } : { row: pay(from, amount), got: from, back: null }
       })
       const cutoff = date(rnd(40))
-      let dollars: string[] = [] // one entry per bounced dollar still open: its return date
+      // One entry per bounced dollar still open: the day it first came back. A payment holds the ones it paid.
+      let dollars: string[] = []
+      const held = new Map<object, string[]>()
       for (let d = 0; d < 40; d++) {
         for (const r of rows) {
-          if (r.back === date(d)) dollars = [...dollars, ...Array<string>(Number(r.row.amount)).fill(date(d))]
-          if (r.got === date(d)) dollars = dollars.slice(Number(r.row.amount))
+          const amount = Number(r.row.amount)
+          if (r.back === date(d)) dollars = [...dollars, ...Array.from({ length: amount }, (_, i) => held.get(r)![i] ?? date(d))].sort()
+          if (r.got === date(d)) { held.set(r, dollars.slice(0, amount)); dollars = dollars.slice(amount) }
         }
       }
       const got = cents(rows.map((r) => r.row), cutoff)
@@ -110,30 +157,49 @@ describe('returnedInGrace', () => {
     }
   })
   it('random histories: never a fee that aging each dollar of rent on its own would not charge', () => {
-    // Independent model: rent dollars in due order, payments cover the oldest, and a dollar a return uncovers is dated by it.
+    // Independent model, by dollar of rent instead of by payment: each payment covers the dollars that bounced earliest,
+    // then the oldest others; a return frees the dollars its payment covered, and a dollar keeps the date of the FIRST
+    // return that freed it. The code knows no rent, so it may protect more than this (never less).
     let seed = 11
     const rnd = (k: number) => (seed = (seed * 48271) % 2147483647) % k
     const date = (d: number) => new Date(Date.UTC(2026, 0, 1 + d)).toISOString().slice(0, 10)
     const TODAY = 40, cutoff = TODAY - 10
     let fees = 0
-    for (let t = 0; t < 5000; t++) {
+    for (let t = 0; t < 10000; t++) {
       const rent = Array.from({ length: 1 + rnd(5) }, () => Array<number>(1 + rnd(4)).fill(rnd(TODAY + 3))).flat().sort((a, b) => a - b)
       const checks = Array.from({ length: 1 + rnd(5) }, () => { const on = rnd(TODAY); return { on, amount: 1 + rnd(5), back: rnd(2) ? on + rnd(TODAY + 1 - on) : null, online: rnd(2) === 1, won: null as [number, number] | null } })
-      // Some online payments were first disputed for a while and won: out of the balance between the two days.
+      // Some online payments were first disputed for a while and won. That changes nothing, so only the code sees it.
       for (const c of checks) {
         const end = c.back ?? TODAY
         if (c.online && end - c.on > 3 && rnd(2)) { const out = c.on + 1 + rnd(end - c.on - 2); c.won = [out, out + 1 + rnd(end - out - 1)] }
       }
-      const uncovered = rent.map(() => -1)
-      let paid = 0
-      const giveBack = (c: { amount: number }, d: number) => { uncovered.fill(d, Math.max(0, paid - c.amount), Math.max(0, paid)); paid -= c.amount }
-      for (let d = 0; d <= TODAY; d++) {
-        for (const c of checks) if ((c.back === d && c.on < d) || c.won?.[0] === d) giveBack(c, d)
-        for (const c of checks) if (c.back === d && c.on === d) paid += c.amount
-        for (const c of checks) if (c.back === d && c.on === d) giveBack(c, d)
-        for (const c of checks) if ((c.back !== d && c.on === d) || c.won?.[1] === d) paid += c.amount
+      // Who pays each dollar of rent (null: nobody), and the first day a payment for it came back (-1: never).
+      type Check = (typeof checks)[number]
+      const payer = rent.map((): Check | null => null), opened = rent.map(() => -1)
+      const spare = new Map<Check, number>() // money no rent was left for: a credit, which covers what opens later
+      const settle = () => {
+        for (const [c, n] of spare) for (let k = n; k > 0; k--) {
+          const unpaid = rent.flatMap((_, i) => (payer[i] ? [] : [i]))
+          if (!unpaid.length) return
+          const bounced = unpaid.filter((i) => opened[i] >= 0).sort((a, b) => opened[a] - opened[b])
+          payer[bounced[0] ?? unpaid[0]] = c
+          spare.set(c, k - 1)
+        }
       }
-      const due = rent.filter((d, i) => i >= paid && d <= cutoff && uncovered[i] <= cutoff).length
+      const receive = (c: Check) => { spare.set(c, c.amount); settle() }
+      const giveBack = (c: Check, d: number) => {
+        spare.delete(c)
+        payer.forEach((p, i) => { if (p === c) { payer[i] = null; if (opened[i] < 0) opened[i] = d } })
+        settle()
+      }
+      for (let d = 0; d <= TODAY; d++) {
+        for (const c of checks) if (c.back === d && c.on < d) giveBack(c, d)
+        for (const c of checks) if (c.back === d && c.on === d) receive(c)
+        for (const c of checks) if (c.back === d && c.on === d) giveBack(c, d)
+        for (const c of checks) if (c.back !== d && c.on === d) receive(c)
+      }
+      const paid = checks.reduce((sum, c) => sum + (c.back === null ? c.amount : 0), 0)
+      const due = rent.filter((d, i) => !payer[i] && d <= cutoff && opened[i] <= cutoff).length
       const kept = cents(checks.map((c) => {
         if (!c.online) return c.back === null ? pay(date(c.on), c.amount) : bounced(date(c.on), date(c.back), c.amount)
         return ach(date(c.on), c.amount, ['succeeded', date(c.on)], ...(c.won ? [['disputed', date(c.won[0])], ['succeeded', date(c.won[1])]] as [string, string][] : []),
