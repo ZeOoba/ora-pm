@@ -434,7 +434,7 @@ AS $$
 $$;
 
 -- Tenant items dated by p_month_end that are not in the ledger: the same rules as planArRun and
--- planCashArRun (tests/db/close-0047.test.ts compares them on random histories). A cash-basis item is
+-- planCashArRun (tests/routes/close.test.ts compares them on random histories). A cash-basis item is
 -- listed by its OWN date even when it replays later, because its cash belongs in this month.
 CREATE OR REPLACE FUNCTION gl_close_ar_pending(p_entity_id UUID, p_month_end DATE)
 RETURNS TABLE (kind TEXT, source_id UUID, item_date DATE, cents BIGINT)
