@@ -20,9 +20,9 @@ export function PortalDocuments() {
             {docs.map(doc => (
               <div key={doc.id} className="flex items-center justify-between px-4 py-3">
                 <div>
-                  <p className="text-sm font-medium text-navy">{doc.file_name}</p>
+                  <p className="text-sm font-medium text-navy">{doc.name}</p>
                   <p className="text-xs text-status-neutral capitalize">
-                    {doc.document_type.replace(/_/g, ' ')} · Uploaded {doc.uploaded_at.slice(0, 10)}
+                    {doc.type.replace(/_/g, ' ')} · Uploaded {doc.uploaded_at.slice(0, 10)}
                   </p>
                 </div>
                 <span className="text-xs text-status-neutral bg-muted px-2 py-1 rounded">PDF</span>

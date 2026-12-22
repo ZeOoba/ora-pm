@@ -119,4 +119,21 @@ describe('formatting', () => {
   it('compactMoney', () => {
     expect([compactMoney(9410.4), compactMoney(38420), compactMoney(412880), compactMoney(5740000)]).toEqual(['$9,410', '$38.4k', '$413k', '$5.74M'])
   })
+
+  it('queues option, termination and CPI dates, but not steps billing applies itself', () => {
+    const d = (date_type: CriticalDateRow['date_type'], days_until: number): CriticalDateRow =>
+      ({ ...coi(date_type, days_until), date_type, lease_id: 'L1', description: 'Section 3' })
+    const q = buildQueue({ ar: [], rentRoll: [], today: TODAY, dates: [d('option_notice', 100), d('termination_notice', -3), d('cpi_adjustment', 20), d('rent_step', 5), d('concession_end', 5), d('lease_expiration', 5)] })
+    expect(q.map((i) => i.key).sort()).toEqual(['notice:cpi_adjustment:notice', 'notice:option_notice:notice', 'notice:termination_notice:notice'])
+    const byKey = Object.fromEntries(q.map((i) => [i.key, i]))
+    expect(byKey['notice:termination_notice:notice']).toMatchObject({ kind: 'Notice', urgent: true, to: '/leases/L1' })
+    expect(byKey['notice:termination_notice:notice'].title).toContain('passed')
+    expect(byKey['notice:option_notice:notice'].urgent).toBe(false)
+  })
+
+  it('queues unbilled months with the month in the key, so a snooze never hides the next one', () => {
+    const gap = (period: string) => ({ lease_id: 'L1', tenant_name: 'T', property_name: 'P', suite: '1', period, reason: 'not_billed' as const, amount: 10, detail: '' })
+    const q = buildQueue({ ar: [], rentRoll: [], dates: [], today: TODAY, billing: { periods_checked: [], periods_without_run: ['2026-10'], gaps: [gap('2026-11'), gap('2026-12')] } })
+    expect(q.map((i) => i.key).sort()).toEqual(['bill:L1:2026-11:not_billed', 'bill:L1:2026-12:not_billed', 'bill:run:2026-10'])
+  })
 })

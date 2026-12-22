@@ -28,7 +28,7 @@ const fin = {
   cash_flow: { period: { total_cash_in: 874 } },
 }
 function healthy(): Record<string, unknown> {
-  return { 'rent-roll': ok([]), 'ar-aging': ok({ data: arRows, totals }), 'critical-dates': ok([]), financials: ok(fin), collections: ok([]) }
+  return { 'rent-roll': ok([]), 'ar-aging': ok({ data: arRows, totals }), 'critical-dates': ok([]), financials: ok(fin), collections: ok([]), 'billing-gaps': ok({ periods_checked: ['2026-12'], periods_without_run: [], gaps: [] }) }
 }
 const render = () => renderToStaticMarkup(createElement(MemoryRouter, null, createElement(TodayPage)))
 
@@ -51,10 +51,33 @@ describe('TodayPage', () => {
     expect(html).not.toContain('AR over 30 days')
   })
 
+  it('gives no all-clear until the billing check has succeeded', () => {
+    const clear = { ...healthy(), 'ar-aging': ok({ data: [], totals: { ...totals, d31_60: 0, balance: 0 } }) }
+    results.current = clear
+    expect(render()).toContain('0 things need you.')
+    results.current = { ...clear, 'billing-gaps': failed('down') }
+    expect(render()).toContain('Billing check unavailable.')
+    results.current = { ...clear, 'billing-gaps': { ...ok(undefined), isPending: true, isLoading: true } }
+    expect(render()).toContain('Checking what needs you…')
+  })
+
   it('has queue filter tabs with counts', () => {
     results.current = healthy()
     const html = render()
-    for (const t of ['All', 'Collect', 'Renew', 'Comply']) expect(html).toContain(`>${t} <`)
+    for (const t of ['All', 'Bill', 'Collect', 'Renew', 'Notice', 'Comply']) expect(html).toContain(`>${t} <`)
     expect(html).toContain('role="tablist"')
+  })
+
+  it('queues an unbilled lease month, and says so when the billing check fails', () => {
+    const gap = { lease_id: 'L9', tenant_name: 'New Tenant', property_name: 'Raytown Flex', suite: '9', period: '2026-11', reason: 'not_billed', amount: 600, detail: 'Base Rent' }
+    results.current = { ...healthy(), 'billing-gaps': ok({ periods_checked: ['2026-11'], periods_without_run: [], gaps: [gap] }) }
+    const html = render()
+    expect(html).toContain('New Tenant: not billed for November 2026')
+    expect(html).toContain('href="/leases/L9"')
+    results.current = { ...healthy(), 'billing-gaps': failed('Failed to check for unbilled leases') }
+    const down = render()
+    expect(down).toContain('Failed to check for unbilled leases')
+    expect(down).not.toContain('Nothing left in this queue')
+    expect(down).toContain('role="tablist"') // the rest of the page still shows
   })
 })

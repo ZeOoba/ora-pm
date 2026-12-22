@@ -67,6 +67,17 @@ describe('POST /api/cron/critical-dates-alerts', () => {
     expect(body.ack_token).toBeNull()
   })
 
+  it('reports an option notice months out, with its description on one line', async () => {
+    const out = new Date(Date.now() + 170 * 86_400_000).toISOString().slice(0, 10)
+    const crit = pgTable([critRow('opt', { date_type: 'option_notice', critical_date: out, days_until: 170, urgency: 'notice', description: 'Renewal option:\n  give notice' })])
+    install(crit, pgTable([]))
+    const b = await (await post()).json() as Body
+    expect(b.new_alerts).toBe(1)
+    expect(b.email!.body).toContain('option notice | Acme')
+    expect(b.email!.body).toContain('Renewal option: give notice')
+    expect(b.email!.body).toContain('NOTICE (>60d)')
+  })
+
   it('returns a populated digest plus an ack_token, and records NOTHING before the send is confirmed (OI-321)', async () => {
     const sent = pgTable([])
     install(pgTable([critRow('lease_1')]), sent)

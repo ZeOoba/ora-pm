@@ -95,3 +95,14 @@ describe('portal pages: loading skeleton and error state', () => {
     expect(html).toContain('showing last loaded data')
   })
 })
+
+describe('PortalDocuments with a document', () => {
+  it('renders a row shaped like lease_documents (type/name), instead of crashing', () => {
+    // The columns GET /api/portal/documents selects (migration 0001).
+    const row = { id: 'd1', lease_id: 'l1', type: 'lease', name: 'Lease.pdf', uploaded_at: '2026-12-01T00:00:00Z' }
+    results.current = { ...allWith(pending), 'portal-documents': { isPending: false, isLoading: false, isError: false, error: null, data: { data: [row] }, refetch: vi.fn() } }
+    const html = render(PortalDocuments)
+    expect(html).toContain('Lease.pdf')
+    expect(html).toMatch(/lease.{1,3}Uploaded 2026-12-01/)
+  })
+})

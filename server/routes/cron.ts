@@ -1069,7 +1069,8 @@ cronRouter.post('/critical-dates-alerts', async (c) => {
   const CRIT_RECIPIENTS = critRecipients(c.env)
   if (!CRIT_RECIPIENTS) return c.json({ error: NO_CRIT_RECIPIENTS }, 503)
   const db = getDb(c.env)
-  const HORIZON_DAYS = 90
+  // The view (0041) sets each kind's own window; option and termination notices are the longest, at 180 days.
+  const HORIZON_DAYS = 180
   // Per `.in('reference_id', chunk)` call on the dedup read. The read is filtered to this
   // notification_type, CRIT_RECIPIENTS and the chunk's CURRENT critical dates (legacy untagged
   // rows have a NULL alert_date and drop out), so a chunk returns at most
@@ -1082,12 +1083,12 @@ cronRouter.post('/critical-dates-alerts', async (c) => {
   horizonDate.setDate(horizonDate.getDate() + HORIZON_DAYS)
   const horizonStr = horizonDate.toISOString().slice(0, 10)
 
-  type CritRow = { date_type: string; reference_id: string; tenant_name: string; property_name: string | null; suite: string | null; critical_date: string; days_until: number; urgency: string }
+  type CritRow = { date_type: string; reference_id: string; tenant_name: string; property_name: string | null; suite: string | null; critical_date: string; days_until: number; urgency: string; description?: string | null }
 
   // Keyset-paged (fetchAllPages) on reference_id: the view has no lower date bound, so overdue
   // history accumulates and a single select is cut at POSTGREST_MAX_ROWS with no error — every
-  // alert past the cap would silently never go out. reference_id is leases.id / insurance_certificates.id
-  // (both uuid PKs, one view row each — 0004_views_and_rls.sql), so it is a unique uuid key; the
+  // alert past the cap would silently never go out. reference_id is a uuid PK (leases, insurance_certificates,
+  // lease_critical_dates) or an id derived from a CPI rule and date (0041), one view row each, so it is a unique key; the
   // explicit order replaces the view's `ORDER BY days_until`, restored in the digest sort below.
   const { data: criticalDates, error: cdErr } = await fetchAllPages<CritRow>((after) => {
     let q = db.from('critical_dates').select('*').lte('critical_date', horizonStr)
@@ -1141,11 +1142,11 @@ cronRouter.post('/critical-dates-alerts', async (c) => {
   const urgencyOrder: Record<string, number> = { overdue: 0, urgent: 1, warning: 2, notice: 3 }
   const sorted = [...newAlerts].sort((a, b) => ((urgencyOrder[a.urgency] ?? 9) - (urgencyOrder[b.urgency] ?? 9)) || (a.days_until - b.days_until))
 
-  const urgencyLabel: Record<string, string> = { overdue: '🔴 OVERDUE', urgent: '🟠 URGENT (≤30d)', warning: '🟡 WARNING (≤60d)', notice: '⚪ NOTICE (≤90d)' }
+  const urgencyLabel: Record<string, string> = { overdue: '🔴 OVERDUE', urgent: '🟠 URGENT (≤30d)', warning: '🟡 WARNING (≤60d)', notice: '⚪ NOTICE (>60d)' }
 
   const lines = sorted.map(r => {
     const location = [r.property_name, r.suite].filter(Boolean).join(' · ')
-    return `${urgencyLabel[r.urgency] ?? r.urgency} | ${r.date_type.replace(/_/g,' ')} | ${r.tenant_name} | ${location} | ${r.critical_date} (${r.days_until}d)`
+    return `${urgencyLabel[r.urgency] ?? r.urgency} | ${r.date_type.replace(/_/g,' ')} | ${r.tenant_name} | ${location} | ${r.critical_date} (${r.days_until}d)${r.description ? ` | ${r.description.replace(/\s+/g, ' ')}` : ''}`
   })
 
   const bodyText = `ORA PM — Critical Dates Alert\n${new Date().toISOString().slice(0,10)}\n\n${lines.join('\n')}\n\nTotal: ${newAlerts.length} item(s)\nhttps://ora-pm.pages.dev/critical-dates`
