@@ -876,11 +876,14 @@ DECLARE
   v_n INTEGER := 0;
   v_changed INTEGER := 0;
   r RECORD;
+  o RECORD;
 BEGIN
   -- Money sitting in a bank-type account nobody registered cannot have been reconciled.
   FOR r IN
     SELECT g.qb_name, gl_account_balance(p_entity_id, g.id, p_month_end) AS bal FROM gl_accounts g
-     WHERE g.entity_id = p_entity_id AND g.qb_account_type = 'BANK'
+     WHERE g.entity_id = p_entity_id AND (g.qb_account_type = 'BANK'
+            OR (g.account_type = 'asset' AND g.qb_account_type IS NULL AND g.qb_name ~* '\m(checking|savings|money market|bank account)\M'
+                AND NOT EXISTS (SELECT 1 FROM gl_account_roles x WHERE x.entity_id = p_entity_id AND x.account_id = g.id)))
        AND NOT EXISTS (SELECT 1 FROM gl_ar_accounts u WHERE u.entity_id = p_entity_id AND u.account_id = g.id AND u.role = 'undeposited_funds')
        AND NOT EXISTS (SELECT 1 FROM bank_accounts b WHERE b.account_id = g.id AND b.opening_date < p_month_end)
        AND EXISTS (SELECT 1 FROM gl_journal_lines l JOIN gl_journal_entries e ON e.id = l.entry_id
@@ -901,8 +904,26 @@ BEGIN
     v_n := v_n + 1;
     v_total := v_total + abs(r.unexplained_cents);
     IF r.book_changed_since_frozen THEN v_changed := v_changed + 1; END IF;
+    -- A deposit reaches the bank within days. Older ones, and reversals of entries the bank did clear, are
+    -- errors in the books that the arithmetic alone would carry as outstanding for ever.
+    FOR o IN
+      SELECT i.item_date, i.description, i.amount_cents FROM bank_outstanding(r.bank_account_id, p_month_end) i
+       WHERE i.item_date < p_month_end - 10 AND (i.kind = 'deposit_in_transit' OR (i.kind = 'outstanding_check' AND EXISTS (
+         SELECT 1 FROM gl_journal_lines l JOIN gl_journal_entries e ON e.id = l.entry_id
+           JOIN gl_journal_lines c ON c.entry_id = e.reverses_entry_id AND c.line_no = l.line_no
+           JOIN bank_match_lines x ON x.journal_line_id = c.id AND x.live
+           JOIN bank_match_lines y ON y.match_id = x.match_id AND y.bank_transaction_id IS NOT NULL
+          WHERE l.id = i.ref_id)))
+       ORDER BY i.item_date, i.ref_id
+    LOOP
+      v_total := v_total + abs(o.amount_cents);
+      v_problems := v_problems || format('%s (%s): %s from %s (%s) never reached the bank; correct it in the books', r.name, r.last4, (o.amount_cents / 100.0)::numeric(18, 2), o.item_date, o.description);
+    END LOOP;
     IF r.reconciled THEN
       CONTINUE;
+    ELSIF r.reconciliation_id IS NULL AND r.frozen_through > p_month_end THEN
+      -- Statements that end mid-month: the month end needs its own balance, entered before the later statement is finished.
+      v_problems := v_problems || format('%s (%s) was reconciled through %s without stopping at %s; reopen that statement, finish %s with the balance on that day, then finish it again', r.name, r.last4, r.frozen_through, p_month_end, p_month_end);
     ELSIF r.reconciliation_id IS NULL THEN
       v_problems := v_problems || format('%s (%s) has no statement balance for %s', r.name, r.last4, p_month_end);
     ELSIF r.unexplained_cents <> 0 THEN
