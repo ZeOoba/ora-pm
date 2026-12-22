@@ -13,7 +13,7 @@ vi.mock('@tanstack/react-query', async (orig) => ({
 }))
 
 import { ClosePage } from '../../src/pages/close/ClosePage'
-import { fixLink, historyMonths, itemLines, lastMonth, type CloseCheck, type CloseRow } from '../../src/pages/close/close-helpers'
+import { fixLink, historyMonths, itemLines, nextReady, lastMonth, type CloseCheck, type CloseRow } from '../../src/pages/close/close-helpers'
 
 const ok = (data: unknown) => ({ isPending: false, isLoading: false, isError: false, error: null, data, refetch: vi.fn() })
 const check = (key: string, status: CloseCheck['status'], over: Partial<CloseCheck> = {}): CloseCheck => ({
@@ -62,6 +62,11 @@ describe('Month-end close page', () => {
     expect(render('/books/close?month=2026-11&company=e1')).toContain('Lock the months before November 2026 without checks')
     results.current = { 'close:package': ok({ data: { ...late, adopted_from: '2026-09-01' } }) }
     expect(render('/books/close?month=2026-11&company=e1')).not.toContain('without checks')
+  })
+  it('goes from one ready company to the next without the board', () => {
+    const at = (id: string, status: CloseRow['status']) => row({ status, entity: { id, name: id, accounting_basis: 'cash', ledger_start_date: null } })
+    const rows = [at('a', 'ready'), at('b', 'closed'), at('c', 'blocked'), at('d', 'ready')]
+    expect([nextReady(rows, 'a'), nextReady(rows, 'b'), nextReady(rows, 'd'), nextReady([rows[3]], 'd'), nextReady(rows, 'gone')].map((r) => r?.entity.id)).toEqual(['d', 'd', 'a', undefined, 'a'])
   })
   it('every check of the catalog has a page to fix it', () => {
     for (const key of ['trial_balance', 'tenant_activity', 'tenant_balances', 'bills', 'bank', 'deposits', 'affiliates', 'quickbooks', 'undeposited_funds', 'usual_accounts', 'account_signs', 'tenant_exceptions']) {

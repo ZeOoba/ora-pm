@@ -13,8 +13,9 @@ import { dataTableColumnHelper } from '../../components/data-table/columns'
 import { Badge } from '../../components/ui/Badge'
 import { Button } from '../../components/ui/Button'
 import { Card } from '../../components/ui/Card'
-import { CHECK_LABEL, CHECK_TONE, STATUS_LABEL, STATUS_TONE, closedText, dollars, fixLink, historyMonths, itemLines, monthLabel, openChecks, type CloseCheck, type ClosePackage, type TrialBalanceRow } from './close-helpers'
+import { CHECK_LABEL, CHECK_TONE, STATUS_LABEL, STATUS_TONE, closedText, dollars, fixLink, historyMonths, itemLines, monthLabel, nextReady, openChecks, type CloseCheck, type ClosePackage, type CloseRow, type TrialBalanceRow } from './close-helpers'
 
+type BoardData = { data: { companies: CloseRow[] } }
 const h = dataTableColumnHelper<TrialBalanceRow>()
 const TB_COLUMNS = [
   h.accessor('number', { header: 'Number', enableSorting: true, cell: ({ row }) => <span className="font-mono">{row.original.number ?? ''}</span> }),
@@ -68,10 +69,12 @@ function CheckItem({ check, pkg, busy, onReason, onNormal, onLockEarlier }: { ch
   )
 }
 
-export function CompanyClose({ entityId, month, onBack }: { entityId: string; month: string; onBack: () => void }) {
+export function CompanyClose({ entityId, month, onBack, onOpen }: { entityId: string; month: string; onBack: () => void; onOpen: (id: string) => void }) {
   const qc = useQueryClient()
   const path = `/close/${entityId}/${month}`
   const query = useQuery({ queryKey: ['close', 'package', entityId, month], queryFn: () => api.get<{ data: ClosePackage }>(path) })
+  const boardKey = ['close', 'board', month]
+  const next = nextReady(qc.getQueryData<BoardData>(boardKey)?.data.companies ?? [], entityId)
   const [note, setNote] = useState('')
   const [signing, setSigning] = useState(false)
   const [lockingEarlier, setLockingEarlier] = useState(false)
@@ -92,7 +95,12 @@ export function CompanyClose({ entityId, month, onBack }: { entityId: string; mo
   })
   const sign = useMutation({
     mutationFn: (hash: string) => api.post<{ data: { days_to_close: number } }>(`${path}/sign`, { state_hash: hash }),
-    onSuccess: () => { setSigning(false); toast.success(`${monthLabel(month)} is closed`); refresh() }, onError,
+    onSuccess: () => {
+      setSigning(false); toast.success(`${monthLabel(month)} is closed`)
+      // The board is not loaded again between companies; note this one so "Next" moves on.
+      qc.setQueryData<BoardData>(boardKey, (b) => b && { data: { ...b.data, companies: b.data.companies.map((r) => (r.entity.id === entityId ? { ...r, status: 'closed' as const } : r)) } })
+      refresh()
+    }, onError,
   })
   // Oldest first, so a failure leaves no gap.
   const lockEarlier = useMutation({
@@ -105,7 +113,10 @@ export function CompanyClose({ entityId, month, onBack }: { entityId: string; mo
 
   return (
     <div className="space-y-4">
-      <Button variant="ghost" onClick={onBack}>All companies</Button>
+      <div className="flex flex-wrap gap-2">
+        <Button variant="ghost" onClick={onBack}>All companies</Button>
+        {next && <Button variant={pkg?.status === 'closed' ? 'navy' : 'ghost'} onClick={() => onOpen(next.entity.id)}>Next ready: {next.entity.name}</Button>}
+      </div>
       <QueryState query={query}>
         {pkg && (
           <>

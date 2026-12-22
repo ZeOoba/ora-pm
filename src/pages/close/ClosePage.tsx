@@ -47,7 +47,7 @@ export function ClosePage() {
           ))}
         </nav>
       </div>
-      {company ? <CompanyClose key={`${company}-${month}`} entityId={company} month={month} onBack={() => go({ company: null })} />
+      {company ? <CompanyClose key={`${company}-${month}`} entityId={company} month={month} onBack={() => go({ company: null })} onOpen={(id) => go({ company: id })} />
         : view === 'recurring' ? <RecurringEntries key={month} month={month} />
           : view === 'history' ? <ClosingTimes month={month} />
             : <Companies month={month} onOpen={(id) => go({ company: id })} />}

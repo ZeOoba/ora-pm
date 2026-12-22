@@ -489,7 +489,6 @@ BEGIN
     RETURN QUERY
     WITH c AS (
       SELECT c.id, c.charge_date, gl_exact_cents(c.amount) AS amt, gl_central_date(c.voided_at) AS void_on,
-             gl_first_open_date(p_entity_id, c.charge_date) AS natural_on,
              CASE WHEN c.charge_date < v_start THEN CASE WHEN i.counted THEN v_start END
                   ELSE (SELECT g.alloc_date FROM gl_ar_cash_events g WHERE g.kind = 'charge' AND g.source_id = c.id) END AS live_on,
              EXISTS (SELECT 1 FROM gl_ar_cash_events g WHERE g.kind = 'charge_void' AND g.source_id = c.id) AS void_posted
@@ -505,8 +504,11 @@ BEGIN
         FROM payments p LEFT JOIN gl_ar_tieout_items i ON i.kind = 'payment' AND i.source_id = p.id
        WHERE p.lease_id IN (SELECT x.lease_id FROM gl_close_entity_leases(p_entity_id) x) AND p.payment_date <= p_month_end
     ), due AS (
-      SELECT 'charge'::text AS k, c.id, c.natural_on AS d, c.amt FROM c
-       WHERE c.charge_date >= v_start AND c.live_on IS NULL AND c.amt > 0 AND (c.void_on IS NULL OR c.void_on > c.natural_on)
+      -- The open date is looked up only for charges not posted yet: once for each of years of them was slow.
+      SELECT 'charge'::text AS k, n.id, n.natural_on AS d, n.amt FROM (
+        SELECT q.*, gl_first_open_date(p_entity_id, q.charge_date) AS natural_on
+          FROM (SELECT * FROM c WHERE c.charge_date >= v_start AND c.live_on IS NULL AND c.amt > 0 OFFSET 0) q) n
+       WHERE n.void_on IS NULL OR n.void_on > n.natural_on
       UNION ALL
       SELECT 'charge_void', c.id, gl_first_open_date(p_entity_id, GREATEST(c.void_on, c.live_on)), c.amt FROM c
        WHERE c.live_on IS NOT NULL AND c.void_on IS NOT NULL AND NOT c.void_posted
@@ -1348,12 +1350,15 @@ BEGIN
 END;
 $$;
 
--- Every company for a month, without the trial balances.
-CREATE OR REPLACE FUNCTION gl_close_board(p_month DATE) RETURNS JSONB
+-- These companies (NULL: every one) for a month, without the trial balances. The page asks for a few at a
+-- time: one statement over every company took longer than the API lets a statement run.
+DROP FUNCTION IF EXISTS gl_close_board(DATE);
+CREATE OR REPLACE FUNCTION gl_close_board(p_month DATE, p_entity_ids UUID[] DEFAULT NULL) RETURNS JSONB
 LANGUAGE sql STABLE
 SET search_path = public, pg_temp
 AS $$
   SELECT COALESCE(jsonb_agg(gl_close_package(e.id, p_month) - 'trial_balance'::text ORDER BY e.name, e.id), '[]'::jsonb) FROM gl_entities e
+   WHERE p_entity_ids IS NULL OR e.id = ANY (p_entity_ids)
 $$;
 
 -- Properties with tenant activity in the month that belong to no company. No company's checks can see them.
