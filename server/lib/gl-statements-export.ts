@@ -51,9 +51,10 @@ export function ledgerSheets(l: AccountLedger): Sheet[] {
 }
 
 // ── CSV ──────────────────────────────────────────────────────────────────────────────────────────
-// Text that a spreadsheet would run as a formula gets a leading apostrophe; amounts are written by us.
+// Text that a spreadsheet would run as a formula gets a leading apostrophe, also when
+// spaces (an indented account name) come first; amounts are written by us.
 const csvText = (v: string) => {
-  const s = /^[=+\-@\t\r]/.test(v) ? `'${v}` : v
+  const s = /^\s*[=+\-@\uFF1D\uFF0B\uFF0D\uFF20]|^[\t\r\n]/.test(v) ? `'${v}` : v
   return /[",\r\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s
 }
 const AMOUNT = /^-?\d+\.\d\d$/
