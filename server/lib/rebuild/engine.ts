@@ -8,8 +8,8 @@ import { ledgerToday } from '../gl'
 import {
   amountFields, amountOf, checkPaper, checkSetup, type Company, type Fact, type FactOf, type Paper, type Resolution, type Role, type Setup,
 } from './facts'
-import { Ledger, lastDay, verifyLedger, type DraftLine, type Entry, type Part } from './ledger'
-import { invoiceKey, nameKey, named, namesNobody, words } from './names'
+import { Ledger, lastDay, partCents, verifyLedger, type DraftLine, type Entry, type Part } from './ledger'
+import { invoiceKey, nameKey, named, nameWords, namesNobody, sayNobody, words } from './names'
 
 export type Unposted = { company: string; month: string; fact: string; amount_cents: number; reason: string; needs: string }
 export type Statement = { fact: string; document: string; page: number; quote: string; amount_cents: number }
@@ -28,6 +28,10 @@ export type RebuildResult = {
   rejected: { paper: string; document: string; problems: string[] }[]
   /** Copies set aside: the same file, or the same invoice, twice. */
   duplicates: { company: string; kept: string; dropped: string; why: string }[]
+  /** Read and deliberately left out of the books, with the reason. Every other fact is posted, listed above, or a printed balance. */
+  notUsed: { company: string; fact: string; amount_cents: number; reason: string }[]
+  /** Date each cited fact reached the books. */
+  postedOn: Map<string, string>
   papers: Paper[]
   facts: Map<string, Fact>
 }
@@ -53,6 +57,10 @@ export function monthRange(from: string, to: string): string[] {
     if (++m > 12) { m = 1; y++ }
   }
 }
+/** The bank taking back or correcting an earlier line, as statements word it. */
+const REVERSAL = /\b(return(ed)?|rtn|nsf|insufficient|uncollected|unpaid item|dishonou?red|revers(al|ed|e)|charge ?back|correct(ion|ed)|posted in error|bank error|void(ed)?|stop pa(y|id)\w*)\b/i
+/** Moving a company's money to a new account at another bank. */
+const ACCOUNT_MOVE = /\b(clos(e|ed|ing)\s+(withdrawal|balance|acc(oun)?t|entry|debit)|(withdrawal|acc(oun)?t|balance)\s+clos(e|ed|ing|ure)|(new|open(ed|ing)?)\s+(deposit|balance|acc(oun)?t))\b/i
 const within = (d: string, center: string, before: number, after: number) => d >= addDays(center, -before) && d <= addDays(center, after)
 
 /** Whole months in a service period (Oct 15 to Oct 14 is 12), or null when it is not whole months. */
@@ -67,16 +75,17 @@ export function rebuild(setup: Setup, input: Paper[], resolutions: Resolution[] 
   const bad = checkSetup(setup)
   if (bad.length) throw new Error(`the setup file has problems:\n${bad.join('\n')}`)
   const companies = new Map(setup.companies.map((c) => [c.id, c]))
-  const res: RebuildResult = { entries: [], unposted: [], conflicts: [], tieouts: [], rejected: [], duplicates: [], papers: [], facts: new Map() }
+  const res: RebuildResult = { entries: [], unposted: [], conflicts: [], tieouts: [], rejected: [], duplicates: [], notUsed: [], papers: [], facts: new Map(), postedOn: new Map() }
   const facts = res.facts
   const ledger = new Ledger(facts, companies)
   const end = [lastDay(setup.through), today].sort()[0]
   const start = (c: Company) => `${c.books_from}-01`
   const inBooks = (c: Company, d: string) => d >= start(c) && d <= end
   /** The date a cited line reached the books, for in-transit items. */
-  const postedOn = new Map<string, string>()
+  const postedOn = res.postedOn
   const settled = new Set<string>()
 
+  const line = (f: Fact) => JSON.stringify({ ...f, id: undefined, source: undefined })
   // ── Papers ────────────────────────────────────────────────────────────────────────────────
   const paperIds = new Set<string>()
   const byHash = new Map<string, Paper>()
@@ -87,8 +96,10 @@ export function rebuild(setup: Setup, input: Paper[], resolutions: Resolution[] 
     paperIds.add(raw.id)
     const hashKey = [raw.sha256, raw.company, raw.kind, raw.subject ?? '', raw.period_start].join('|')
     const twin = byHash.get(hashKey)
-    if (twin) { res.duplicates.push({ company: raw.company, kept: twin.id, dropped: raw.id, why: 'the same file twice' }); continue }
-    byHash.set(hashKey, raw)
+    // One scan can hold several papers. Only the same file read the same way is a copy.
+    const read = (p: Paper) => p.status + p.facts.map(line).sort().join()
+    if (twin && read(twin) === read(raw)) { res.duplicates.push({ company: raw.company, kept: twin.id, dropped: raw.id, why: 'the same file twice' }); continue }
+    if (!twin) byHash.set(hashKey, raw)
     const p: Paper = { ...raw, facts: raw.facts.map((f) => ({ ...f, id: `${raw.id}:${f.id}` })) }
     res.papers.push(p)
     for (const f of p.facts) facts.set(f.id, f)
@@ -112,10 +123,11 @@ export function rebuild(setup: Setup, input: Paper[], resolutions: Resolution[] 
     res.unposted.push({ company, month: monthOf(date), fact, amount_cents: cents, reason, needs })
   }
   /** Posts, or lists every cited fact as unposted with the reason. Never completes an entry. */
-  const post = (c: Company, date: string, kind: string, memo: string, match: string, lines: DraftLine[]): boolean => {
+  const post = (c: Company, date: string, kind: string, memo: string, match: string, lines: DraftLine[], reverses?: Entry): boolean => {
     const cited = [...new Set(lines.flatMap((l) => l.parts.map((p) => p.fact)))]
     try {
-      ledger.post(c.id, date, kind, memo.slice(0, 500), match, lines)
+      const e = ledger.post(c.id, date, kind, memo.slice(0, 500), match, lines, reverses)
+      for (const f of cited) entryOf.set(f, e)
       for (const f of cited) if (!postedOn.has(f)) postedOn.set(f, date)
       return true
     } catch (err) {
@@ -124,6 +136,10 @@ export function rebuild(setup: Setup, input: Paper[], resolutions: Resolution[] 
     }
   }
   const whole = (fact: string, field = 'amount_cents'): Part => ({ fact, field })
+  const entryOf = new Map<string, Entry>()
+  /** What a posted bank line settled, to open again if the bank sends the money back. */
+  const reopen = new Map<string, () => void>()
+  const decided = (cf: Conflict) => cf.resolved !== null
 
   // ── Accounts ──────────────────────────────────────────────────────────────────────────────
   const role = (c: Company, r: Role): string => {
@@ -152,7 +168,6 @@ export function rebuild(setup: Setup, input: Paper[], resolutions: Resolution[] 
 
   // ── Overlapping manager statements: revised statements are common, and never added together ──
   const dropped = new Set<string>()
-  const line = (f: Fact) => JSON.stringify({ ...f, id: undefined, source: undefined })
   for (const c of companies.values()) for (const m of c.managers) {
     const ps = res.papers.filter((p) => p.company === c.id && p.kind === 'manager_statement' && p.subject === m.key && p.status !== 'unreadable')
     for (let i = 0; i < ps.length; i++) for (let j = i + 1; j < ps.length; j++) {
@@ -185,11 +200,44 @@ export function rebuild(setup: Setup, input: Paper[], resolutions: Resolution[] 
   }
   res.papers = res.papers.map((p) => (dropped.has(p.id) ? { ...p, note: `${p.note ?? ''} [set aside: another statement covers the same days]`.trim(), facts: [] } : p))
 
+  /** A second paper that says what one already says. The first is used; the second waits for "both are real". */
+  const secondCopy = (c: Company, date: string, facts2: Fact[], first: Fact[]): boolean => {
+    const cf = conflict(c.id, date, 'possible_second_copy', 'Two papers seem to state the same thing. The first is used. If both are real, resolve this without keep_fact; if only the second is right, name it as keep_fact.', [first[0], facts2[0]].map((f) => cite(f.id, amountOf(f, amountFields(f)[0]))))
+    if (decided(cf) && !kept(cf)) return false
+    for (const f of facts2) skip(c.id, date, f.id, amountOf(f, amountFields(f)[0]), 'another paper already states this', 'a decision that both are real, or which one is right')
+    return true
+  }
+
   // ── Opening balances and CPA entries ──────────────────────────────────────────────────────
   for (const c of companies.values()) {
     const groups = new Map<string, (FactOf<'opening_line'> | FactOf<'cpa_line'>)[]>()
-    for (const f of all(c, 'opening_line')) groups.set('opening', [...(groups.get('opening') ?? []), f])
+    const paperOf = (id: string) => id.split(':')[0]
+    const openings = [...new Set(all(c, 'opening_line').map((f) => paperOf(f.id)))].map((p) => all(c, 'opening_line').filter((f) => paperOf(f.id) === p))
+    if (openings.length > 1) {
+      const same = openings.every((g) => g.map(line).sort().join() === openings[0].map(line).sort().join())
+      if (same) for (const g of openings.slice(1)) { for (const f of g) settled.add(f.id); res.duplicates.push({ company: c.id, kept: paperOf(openings[0][0].id), dropped: paperOf(g[0].id), why: 'two copies of the opening balances' }) }
+      else {
+        const cf = conflict(c.id, start(c), 'two_opening_balances', 'Two papers state different opening balances. Neither is used until someone says which is right (keep_fact: any line of the right one).', openings.map((g) => cite(g[0].id, g[0].amount_cents)))
+        for (const g of openings) if (!g.some((f) => f.id === kept(cf))) for (const f of g) skip(c.id, start(c), f.id, f.amount_cents, 'two papers state different opening balances', 'a decision on which one is right')
+      }
+    }
+    for (const f of all(c, 'opening_line')) if (!settled.has(f.id)) groups.set('opening', [...(groups.get('opening') ?? []), f])
     for (const f of all(c, 'cpa_line')) { const k = `${f.id.split(':')[0]}|${f.entry}`; groups.set(k, [...(groups.get(k) ?? []), f]) }
+    // The same entry on two of the CPA's papers (a draft and a final, two scans) is one entry.
+    const entries = new Map<string, FactOf<'cpa_line'>[]>()
+    for (const [k, ls] of groups) if (k !== 'opening') {
+      const mark = (ls as FactOf<'cpa_line'>[]).map((f) => `${f.date}|${f.account}|${f.side}|${f.amount_cents}`).sort().join(';')
+      const first = entries.get(mark)
+      if (!first) { entries.set(mark, ls as FactOf<'cpa_line'>[]); continue }
+      if (secondCopy(c, ls[0].date, ls, first)) groups.delete(k)
+    }
+    const dep: FactOf<'depreciation'>[] = []
+    for (const f of all(c, 'depreciation')) {
+      const overlap = (g: FactOf<'depreciation'>) => g.monthly_from && f.monthly_from ? g.monthly_from <= f.monthly_to! && f.monthly_from <= g.monthly_to! : g.date.slice(0, 4) === f.date.slice(0, 4)
+      const first = dep.find((g) => g.kind === f.kind && paperOf(g.id) !== paperOf(f.id) && overlap(g))
+      if (first && secondCopy(c, f.date, [f], [first])) continue
+      dep.push(f)
+    }
     for (const [k, ls] of groups) {
       const opening = k === 'opening'
       const date = ls[0].date
@@ -200,7 +248,7 @@ export function rebuild(setup: Setup, input: Paper[], resolutions: Resolution[] 
       post(c, date, opening ? 'opening' : 'cpa_entry', opening ? 'Opening balances' : (ls[0] as FactOf<'cpa_line'>).description, 'stated entry',
         ls.map((f) => ({ account: f.account, side: f.side, parts: [whole(f.id)] })))
     }
-    for (const f of all(c, 'depreciation')) attempt(c, f.date, f.id, f.amount_cents, () => {
+    for (const f of dep) attempt(c, f.date, f.id, f.amount_cents, () => {
       const [dr, cr] = f.kind === 'depreciation' ? [role(c, 'depreciation'), role(c, 'accumulated_depreciation')] : [role(c, 'amortization'), role(c, 'accumulated_amortization')]
       const lines = (nth?: [number, number]): DraftLine[] => [{ account: dr, side: 'debit', parts: [{ ...whole(f.id), nth }] }, { account: cr, side: 'credit', parts: [{ ...whole(f.id), nth }] }]
       if (!f.monthly_from) { if (inBooks(c, f.date)) post(c, f.date, f.kind, `CPA ${f.kind}`, 'CPA schedule', lines()); return }
@@ -211,6 +259,13 @@ export function rebuild(setup: Setup, input: Paper[], resolutions: Resolution[] 
 
   // ── Bills ─────────────────────────────────────────────────────────────────────────────────
   const bills = new Map<string, Bill[]>()
+  /** Bills that may be copies. The first is used; the rest wait for a decision. */
+  const again = (c: Company, g: FactOf<'bill'>[]): FactOf<'bill'>[] => {
+    const cf = conflict(c.id, g[0].date, 'possible_duplicate_bill', 'These bills may be copies of one. The first is used; name the other as keep_fact if both are real, or leave keep_fact out if all are.', g.map((f) => cite(f.id, f.amount_cents)))
+    const use = [g[0]]
+    for (const f of g.slice(1)) { if (kept(cf) === f.id || (decided(cf) && !kept(cf))) use.push(f); else skip(c.id, f.date, f.id, f.amount_cents, 'it looks like a copy of another bill', 'an invoice number, or a decision that both are real') }
+    return use
+  }
   for (const c of companies.values()) {
     const list: Bill[] = []
     const groups = new Map<string, FactOf<'bill'>[]>()
@@ -221,8 +276,11 @@ export function rebuild(setup: Setup, input: Paper[], resolutions: Resolution[] 
     for (const g of groups.values()) {
       let use = [g[0]]
       if (g.length > 1 && g[0].invoice_no) {
-        if (g.every((f) => f.amount_cents === g[0].amount_cents)) {
+        if (g.every((f) => f.amount_cents === g[0].amount_cents && f.date === g[0].date)) {
           for (const f of g.slice(1)) { settled.add(f.id); res.duplicates.push({ company: c.id, kept: g[0].id, dropped: f.id, why: 'two copies of one invoice' }) }
+        } else if (new Set(g.map((f) => f.date)).size === g.length) {
+          // Different dates: a vendor that prints its account number as the invoice number, or one invoice sent again.
+          use = again(c, g)
         } else {
           const cf = conflict(c.id, g[0].date, 'two_invoice_amounts', 'The same invoice number appears with different amounts. None is posted until someone says which is right.', g.map((f) => cite(f.id, f.amount_cents)))
           const keep = g.find((f) => f.id === kept(cf))
@@ -230,9 +288,7 @@ export function rebuild(setup: Setup, input: Paper[], resolutions: Resolution[] 
           for (const f of g) if (f !== keep) skip(c.id, f.date, f.id, f.amount_cents, 'the same invoice number appears with different amounts', 'a decision on which invoice is right')
         }
       } else if (g.length > 1) {
-        const cf = conflict(c.id, g[0].date, 'possible_duplicate_bill', 'Bills with the same vendor, date and amount and no invoice number. The first is used; name the other as keep_fact if both are real.', g.map((f) => cite(f.id, f.amount_cents)))
-        const keep = kept(cf)
-        for (const f of g.slice(1)) { if (keep === f.id) use.push(f); else skip(c.id, f.date, f.id, f.amount_cents, 'it looks like a copy of another bill', 'an invoice number, or a decision that both are real') }
+        use = again(c, g)
       }
       for (const f of use) attempt(c, f.date, f.id, f.amount_cents, () => {
         const account = categoryAccount(c, f.category)
@@ -284,7 +340,10 @@ export function rebuild(setup: Setup, input: Paper[], resolutions: Resolution[] 
     const lines: DraftLine[] = c.basis === 'accrual'
       ? [{ account: role(c, 'payable'), side: facts.get(flow)!.type === 'bank_transaction' ? 'credit' : 'debit', parts: [whole(flow, field)] }]
       : [...new Set(paid.map((b) => b.account))].map((a) => ({ account: a, side: 'debit' as const, parts: paid.filter((b) => b.account === a).map((b) => whole(b.f.id)) }))
-    if (post(c, date, 'bill_payment', `Paid ${paid[0].f.vendor}${paid.map((b) => (b.f.invoice_no ? ` ${b.f.invoice_no}` : '')).join(',')}`, match, [...lines, creditFlow(flow, field, from)])) for (const b of paid) b.open = 0
+    if (post(c, date, 'bill_payment', `Paid ${paid[0].f.vendor}${paid.map((b) => (b.f.invoice_no ? ` ${b.f.invoice_no}` : '')).join(',')}`, match, [...lines, creditFlow(flow, field, from)])) {
+      for (const b of paid) b.open = 0
+      reopen.set(flow, () => { for (const b of paid) b.open = b.f.amount_cents })
+    }
   }
   /** The money side of a payment. Bank lines are negative going out, which already means a credit. */
   const creditFlow = (fact: string, field: string, account: string): DraftLine =>
@@ -294,7 +353,22 @@ export function rebuild(setup: Setup, input: Paper[], resolutions: Resolution[] 
   type Due = { f: FactOf<'lease_charge'>; month: string; paid: boolean }
   const dues = new Map<string, Due[]>()
   for (const c of companies.values()) {
+    const clash = new Set<Due>()
     const due: Due[] = all(c, 'lease_charge').flatMap((f) => monthRange(monthOf(f.from), monthOf(f.to)).filter((m) => `${m}-01` >= f.from && inBooks(c, `${m}-01`)).map((month) => ({ f, month, paid: false })))
+    // Copies of a lease, and a lease next to its amendment, must not bill the same month twice.
+    const billed = new Map<string, Due>()
+    for (const d of due.slice().sort((a, b) => (a.f.id < b.f.id ? -1 : 1))) {
+      const k = `${nameKey(d.f.tenant)}|${d.f.category}|${d.month}`
+      const first = billed.get(k)
+      if (!first) { billed.set(k, d); continue }
+      if (first.f.id.split(':')[0] === d.f.id.split(':')[0]) continue
+      const drop = (x: Due) => due.splice(due.indexOf(x), 1)
+      if (line(first.f) === line(d.f)) { drop(d); if (!settled.has(d.f.id)) { settled.add(d.f.id); res.duplicates.push({ company: c.id, kept: first.f.id, dropped: d.f.id, why: 'two copies of one lease charge' }) } continue }
+      const cf = conflict(c.id, `${d.month}-01`, 'two_lease_charges', `Two papers state a ${d.f.category} charge for ${d.f.tenant} for the same months. Neither is used for those months until someone says which is right; leave keep_fact out if both are owed.`, [cite(first.f.id, first.f.monthly_cents), cite(d.f.id, d.f.monthly_cents)])
+      if (kept(cf) === d.f.id) { drop(first); billed.set(k, d) } else if (kept(cf) === first.f.id) drop(d)
+      else if (!decided(cf)) { drop(d); clash.add(first) }
+    }
+    for (const d of clash) if (due.includes(d)) { due.splice(due.indexOf(d), 1); skip(c.id, `${d.month}-01`, d.f.id, d.f.monthly_cents, 'two papers state different charges for the same months', 'a decision on which lease paper is right') }
     dues.set(c.id, due.sort((a, b) => (a.month + a.f.id < b.month + b.f.id ? -1 : 1)))
     const charges = all(c, 'manager_charge').filter((f) => inBooks(c, f.date))
     const billedByManager = new Set(charges.map((f) => monthOf(f.date)))
@@ -350,14 +424,18 @@ export function rebuild(setup: Setup, input: Paper[], resolutions: Resolution[] 
       ...part('escrow_cents', () => { if (!p.loan.escrow_account) throw new Error(`choose an escrow account for loan ${p.loan.key}`); return p.loan.escrow_account }),
       ...part('fees_cents', () => role(c, 'loan_fees')),
       creditFlow(flow, 'amount_cents', from)]) || p.done
+    if (p.done) reopen.set(flow, () => { p.done = false })
   }
+  const nameOf = (c: Company, text: string) => [c.name, ...c.aliases].some((n) => named(n, text))
+  const escrowBack = new Map([...companies.keys()].map((id) => [id, [] as { f: FactOf<'escrow_payment'>; loan: Company['loans'][number]; done: boolean }[]]))
   for (const c of companies.values()) {
     const seen = new Set<string>()
     for (const f of all(c, 'escrow_payment').filter((x) => inBooks(c, x.date))) attempt(c, f.date, f.id, f.amount_cents, () => {
       const loan = loanOf(c, f.id)
       const k = `${loan.key}|${line(f)}`
-      if (seen.has(k)) { settled.add(f.id); return }
+      if (seen.has(k)) { settled.add(f.id); res.duplicates.push({ company: c.id, kept: loan.key, dropped: f.id, why: 'the same escrow payment on two statements' }); return }
       seen.add(k)
+      if (nameOf(c, f.payee)) { escrowBack.get(c.id)!.push({ f, loan, done: false }); return } // the lender returns what is left: found on the bank statement
       if (!loan.escrow_account) throw new Error(`choose an escrow account for loan ${loan.key}`)
       const hit = findBills(c, f.date, f.amount_cents, f.payee)
       if (hit?.strong) payBills(c, f.date, f.id, 'amount_cents', hit.bills, loan.escrow_account, 'lender paid it from escrow')
@@ -448,10 +526,9 @@ export function rebuild(setup: Setup, input: Paper[], resolutions: Resolution[] 
     for (const f of all(c, 'deposit_item').filter((x) => inBooks(c, x.date))) { const k = `${f.id.split(':')[0]}|${f.batch}`; g.set(k, [...(g.get(k) ?? []), f]) }
     return [c.id, [...g.values()].map((items) => ({ items, done: false }))] as const
   }))
-  const tenantDeposits = new Map([...companies.values()].map((c) => [c.id, all(c, 'lease_deposit').map((f) => ({ f, got: false }))]))
+  const tenantDeposits = new Map([...companies.values()].map((c) => [c.id, all(c, 'lease_deposit').map((f) => ({ f, got: false, back: false }))]))
   const done = new Set<string>()
   const cash = (t: Tx): DraftLine => ({ account: t.account, side: 'debit', parts: [whole(t.fact)] })
-  const nameOf = (c: Company, text: string) => [c.name, ...c.aliases].some((n) => named(n, text))
 
   const candidates = (t: Tx): Candidate[] => {
     const c = companies.get(t.company)!
@@ -459,24 +536,36 @@ export function rebuild(setup: Setup, input: Paper[], resolutions: Resolution[] 
     const abs = Math.abs(t.cents)
     const add = (strong: boolean, key: string, fn: () => void) => { if (strong || namesNobody(t.text)) out.push({ strong, key, post: fn }) }
 
+    if (REVERSAL.test(t.text)) {
+      // The bank took back, or gave back, an earlier line of this account: undo that entry.
+      const earlier = txs.filter((o) => o.company === t.company && o.subject === t.subject && o.cents === -t.cents && o.fact !== t.fact && done.has(o.fact) && !returned.has(o.fact) && within(o.date, t.date, 45, 0))
+      const alike = (o: Tx) => nameWords(sayNobody(o.text)).some((w) => nameWords(sayNobody(t.text)).includes(w)) || (/\d{3,}/.exec(o.text)?.[0] ?? '-') === /\d{3,}/.exec(t.text)?.[0]
+      const same = earlier.some(alike) ? earlier.filter(alike) : earlier
+      // The same tenant pays the same rent every month; the bank returns a payment within days.
+      const recent = same.filter((o) => within(o.date, t.date, 15, 0))
+      const pick = recent.length === 1 ? recent : same
+      if (pick.length === 1) { add(true, 'reversal', () => reverse(c, t, pick[0])); return out }
+      if (pick.length) { add(true, 'reversal', () => skip(c.id, t.date, t.fact, t.cents, 'more than one earlier line could be the one this undoes', 'the bank notice')); return out }
+    }
+
     for (const r of records.get(c.id)!) if (!r.done && r.f.amount_cents === abs && (r.f.kind === 'distribution') === (t.cents < 0) && within(t.date, r.f.date, 7, 7)) {
       add(/distrib|draw|owner|member|contrib|capital/i.test(t.text) || named(r.f.description, t.text), 'owner', () => {
         r.done = post(c, t.date, r.f.kind, `Owner ${r.f.kind}: ${r.f.description}`, 'owner record', [{ account: role(c, r.f.kind === 'distribution' ? 'distributions' : 'contributions'), side: 'credit', parts: [whole(t.fact)] }, cash(t)])
-        if (r.done) postedOn.set(r.f.id, t.date)
+        if (r.done) { postedOn.set(r.f.id, t.date); reopen.set(t.fact, () => { r.done = false }) }
       })
       break
     }
-    for (const cl of closings.filter((x) => x.c === c)) for (const l of cl.cash) if (!l.settled && l.f.amount_cents === abs && (l.f.side === 'credit') === (t.cents < 0) && within(t.date, l.f.date, 180, 7)) {
+    for (const cl of closings.filter((x) => x.c === c)) for (const l of cl.cash) if (!l.settled && l.f.amount_cents === abs && (l.f.side === 'credit') === (t.cents < 0) && (t.cents < 0 ? within(t.date, l.f.date, 180, 7) : within(t.date, l.f.date, 7, 120))) {
       add(/title|escrow|closing|settlement|earnest/i.test(t.text), 'closing', () => {
         if (post(c, t.date, 'closing_funds', `Closing funds: ${l.f.description}`, 'closing statement', [{ account: role(c, 'closing_deposits'), side: 'credit', parts: [whole(t.fact)] }, cash(t)])) l.settled = 'bank'
       })
       return out
     }
     const twin = (byAmount.get(-t.cents) ?? []).find((o) => !done.has(o.fact) && within(o.date, t.date, 5, 5) && (o.company === t.company
-      ? o.subject !== t.subject && /transfer|xfer|trnsfr/i.test(`${t.text} ${o.text}`)
+      ? o.subject !== t.subject && (/transfer|xfer|trnsfr/i.test(`${t.text} ${o.text}`) || ACCOUNT_MOVE.test(`${t.text} | ${o.text}`) || (namesNobody(t.text) && namesNobody(o.text)))
       : nameOf(companies.get(o.company)!, t.text) || nameOf(c, o.text)))
     if (twin?.company === t.company) {
-      add(true, 'own-transfer', () => { const [a, b] = t.cents < 0 ? [t, twin] : [twin, t]; if (post(c, a.date, 'own_transfer', `Transfer from ${a.account} to ${b.account}`, 'both bank statements', [cash(b), cash(a)])) { done.add(twin.fact); postedOn.set(twin.fact, a.date) } })
+      add(!(namesNobody(t.text) && namesNobody(twin.text)) || /transfer|xfer|trnsfr/i.test(`${t.text} ${twin.text}`), 'own-transfer', () => { const [a, b] = t.cents < 0 ? [t, twin] : [twin, t]; if (post(c, a.date, 'own_transfer', `Transfer from ${a.account} to ${b.account}`, 'both bank statements', [cash(b), cash(a)])) { done.add(twin.fact); postedOn.set(twin.fact, a.date) } })
     } else if (twin) {
       add(true, 'affiliate', () => {
         const o = companies.get(twin.company)!
@@ -505,19 +594,25 @@ export function rebuild(setup: Setup, input: Paper[], resolutions: Resolution[] 
       if (mine.length || lp.length === 1) add(mine.length > 0, 'loan', () => payLoan(c, t.date, mine[0] ?? lp[0], t.fact, t.account, 'loan statement'))
       const hit = findBills(c, t.date, abs, t.text)
       if (hit) add(hit.strong, 'bill', () => payBills(c, t.date, t.fact, 'amount_cents', hit.bills, t.account, hit.strong ? 'vendor and amount' : 'amount and date only'))
-      const back = tenantDeposits.get(c.id)!.find((d) => d.f.amount_cents === abs && named(d.f.tenant, t.text))
-      if (back) add(true, 'deposit-refund', () => post(c, t.date, 'deposit_refund', `Security deposit returned to ${back.f.tenant}`, 'lease deposit', [{ account: role(c, 'deposits_held'), side: 'credit', parts: [whole(t.fact)] }, cash(t)]))
+      const back = tenantDeposits.get(c.id)!.find((d) => !d.back && d.f.amount_cents === abs && named(d.f.tenant, t.text))
+      if (back) add(true, 'deposit-refund', () => { back.back = post(c, t.date, 'deposit_refund', `Security deposit returned to ${back.f.tenant}`, 'lease deposit', [{ account: role(c, 'deposits_held'), side: 'credit', parts: [whole(t.fact)] }, cash(t)]); reopen.set(t.fact, () => { back.back = false }) })
       const fund = remittances.get(c.id)!.find((r) => !r.done && r.f.amount_cents === t.cents && within(t.date, r.f.date, 20, 20))
-      if (fund) add(named(fund.m.name, t.text), 'manager', () => { fund.done = post(c, t.date, 'manager_funding', `Funded ${fund.m.name}`, 'manager statement', [{ account: fund.m.account, side: 'credit', parts: [whole(fund.f.id)] }, cash(t)]) })
+      if (fund) add(named(fund.m.name, t.text), 'manager', () => { fund.done = post(c, t.date, 'manager_funding', `Funded ${fund.m.name}`, 'manager statement', [{ account: fund.m.account, side: 'credit', parts: [whole(fund.f.id)] }, cash(t)]); if (fund.done) reopen.set(t.fact, () => { fund.done = false }) })
+      else unseen(c, t, add)
     } else {
       const rem = remittances.get(c.id)!.find((r) => !r.done && r.f.amount_cents === abs && within(t.date, r.f.date, 35, 20) && (named(r.m.name, t.text) || namesNobody(t.text)))
-      if (rem) add(named(rem.m.name, t.text), 'manager', () => { rem.done = post(c, t.date, 'remittance', `Received from ${rem.m.name}`, 'manager statement', [cash(t), { account: rem.m.account, side: 'credit', parts: [whole(rem.f.id)] }]) })
+      if (rem) add(named(rem.m.name, t.text), 'manager', () => { rem.done = post(c, t.date, 'remittance', `Received from ${rem.m.name}`, 'manager statement', [cash(t), { account: rem.m.account, side: 'credit', parts: [whole(rem.f.id)] }]); if (rem.done) reopen.set(t.fact, () => { rem.done = false }) })
+      else unseen(c, t, add)
+      const eb = escrowBack.get(c.id)!.find((x) => !x.done && x.f.amount_cents === abs && within(t.date, x.f.date, 10, 45))
+      if (eb) add(named(eb.loan.lender, t.text) || /escrow/i.test(t.text), 'escrow-refund', () => { eb.done = post(c, t.date, 'escrow_refund', `${eb.loan.lender} returned escrow money`, 'loan statement', [cash(t), { account: eb.loan.escrow_account!, side: 'credit', parts: [whole(eb.f.id)] }]) })
       const dep = deposits.get(c.id)!.find((d) => !d.done && within(t.date, d.items[0].date, 3, 7) && d.items.reduce((s, i) => s + i.amount_cents, 0) === abs)
       if (dep) add(true, 'deposit', () => {
         const by = new Map<string, Part[]>()
         for (const i of dep.items) { const a = c.basis === 'accrual' && i.category !== 'security_deposit' ? role(c, 'receivable') : categoryAccount(c, i.category); by.set(a, [...(by.get(a) ?? []), whole(i.id)]) }
         dep.done = post(c, t.date, 'tenant_receipts', `Deposit: ${[...new Set(dep.items.map((i) => i.tenant))].join(', ')}`, 'deposit detail', [cash(t), ...[...by].map(([account, parts]) => ({ account, side: 'credit' as const, parts }))])
-        if (dep.done) for (const i of dep.items) for (const d of dues.get(c.id)!) if (!d.paid && nameKey(d.f.tenant) === nameKey(i.tenant) && d.f.category === i.category && d.f.monthly_cents === i.amount_cents && d.month <= monthOf(t.date)) { d.paid = true; break }
+        const paid: Due[] = []
+        reopen.set(t.fact, () => { dep.done = false; for (const d of paid) d.paid = false })
+        if (dep.done) for (const i of dep.items) for (const d of dues.get(c.id)!) if (!d.paid && nameKey(d.f.tenant) === nameKey(i.tenant) && d.f.category === i.category && d.f.monthly_cents === i.amount_cents && d.month <= monthOf(t.date)) { d.paid = true; paid.push(d); break }
       })
       if (!dep) tenantReceipt(c, t, add)
     }
@@ -533,17 +628,49 @@ export function rebuild(setup: Setup, input: Paper[], resolutions: Resolution[] 
     const saysDeposit = /sec(urity)?\.? dep/i.test(t.text)
     const months = [...new Set(mine.map((d) => d.month))]
     const month = months.find((m) => mine.filter((d) => d.month === m).reduce((s, d) => s + d.f.monthly_cents, 0) === t.cents)
-    if (held && (saysDeposit || !month)) return add(true, 'tenant', () => { held.got = post(c, t.date, 'deposit_received', `Security deposit from ${held.f.tenant}`, 'lease deposit', [cash(t), { account: role(c, 'deposits_held'), side: 'credit', parts: [whole(held.f.id)] }]) })
+    if (held && (saysDeposit || !month)) return add(true, 'tenant', () => { held.got = post(c, t.date, 'deposit_received', `Security deposit from ${held.f.tenant}`, 'lease deposit', [cash(t), { account: role(c, 'deposits_held'), side: 'credit', parts: [whole(held.f.id)] }]); if (held.got) reopen.set(t.fact, () => { held.got = false }) })
     if (held && month) return add(true, 'tenant', () => skip(c.id, t.date, t.fact, t.cents, 'the security deposit and one month of charges are the same amount', 'the deposit slip or check stub'))
     if (!mine.length) return
     if (month || c.basis === 'accrual') return add(true, 'tenant', () => {
       const paid = month ? mine.filter((d) => d.month === month) : []
       const credits: DraftLine[] = c.basis === 'accrual' ? [{ account: role(c, 'receivable'), side: 'credit', parts: [whole(t.fact)] }]
         : [...new Set(paid.map((d) => categoryAccount(c, d.f.category)))].map((a) => ({ account: a, side: 'credit' as const, parts: paid.filter((d) => categoryAccount(c, d.f.category) === a).map((d) => ({ ...whole(d.f.id, 'monthly_cents'), month: d.month })) }))
-      if (post(c, t.date, 'tenant_receipt', `Received from ${mine[0].f.tenant}${month ? ` for ${month}` : ''}`, month ? 'lease' : 'tenant name', [cash(t), ...credits])) for (const d of paid) d.paid = true
+      if (post(c, t.date, 'tenant_receipt', `Received from ${mine[0].f.tenant}${month ? ` for ${month}` : ''}`, month ? 'lease' : 'tenant name', [cash(t), ...credits])) { for (const d of paid) d.paid = true; reopen.set(t.fact, () => { for (const d of paid) d.paid = false }) }
     })
     const cats = [...new Set(mine.map((d) => d.f.category))]
     if (cats.length === 1) add(true, 'tenant', () => post(c, t.date, 'tenant_receipt', `Received from ${mine[0].f.tenant}`, 'tenant name; the lease has one kind of charge', [cash(t), { account: categoryAccount(c, cats[0]), side: 'credit', parts: [whole(t.fact)] }]))
+  }
+
+  /** Money to or from a manager whose own statement for those days is not here. It moves what the manager holds, whatever it was for. */
+  const unseen = (c: Company, t: Tx, add: (strong: boolean, key: string, fn: () => void) => void) => {
+    const m = c.managers.find((x) => named(x.name, t.text))
+    if (!m || covered(c, 'manager_statement', m.key, addDays(t.date, -20), t.date)
+      || remittances.get(c.id)!.some((r) => r.m === m && !r.done && (r.f.amount_cents > 0) === (t.cents > 0) && within(t.date, r.f.date, 35, 20))) return
+    add(true, 'manager', () => { post(c, t.date, t.cents < 0 ? 'manager_funding' : 'remittance', `${t.cents < 0 ? 'Sent to' : 'Received from'} ${m.name} (their statement is missing)`, 'one bank statement; the manager statement is missing', [{ account: m.account, side: 'credit', parts: [whole(t.fact)] }, cash(t)]) })
+  }
+  const returned = new Set<string>()
+  /** Mirrors the entry an earlier bank line made, or shows the pair in the bank account alone when neither side was explained. */
+  const reverse = (c: Company, t: Tx, o: Tx) => {
+    const e = entryOf.get(o.fact)
+    if (!e) {
+      if (monthOf(o.date) !== monthOf(t.date)) return skip(c.id, t.date, t.fact, t.cents, 'it undoes an earlier line that is not in the books either', 'the paper behind the earlier line')
+      const at = res.unposted.findIndex((u) => u.fact === o.fact)
+      if (post(c, t.date, 'bank_correction', `${t.text} (undoes ${o.text})`, 'both lines of the bank statement', [cash(o), cash(t)])) { if (at >= 0) res.unposted.splice(at, 1); returned.add(o.fact); returned.add(t.fact) }
+      return
+    }
+    const others = e.lines.filter((l) => l.account !== t.account)
+    if (e.lines.length !== others.length + 1) return skip(c.id, t.date, t.fact, t.cents, 'it undoes an entry between two accounts of this bank', 'the bank notice')
+    const ok = post(c, t.date, 'bank_reversal', `${t.text} (undoes ${e.memo})`, 'the bank returned an earlier line', [cash(t), ...others.map((l): DraftLine => {
+      const own = others.length === 1 || l.parts.every((p) => p.fact === o.fact)
+      const parts = own ? [whole(t.fact)] : l.parts
+      // `parts` with a negative amount already sit on the other side.
+      const positive = own ? t.cents > 0 : partCents(parts[0], facts) > 0
+      return { account: l.account, side: (l.debit_cents > 0) === positive ? 'credit' : 'debit', parts }
+    })], e)
+    if (!ok) return
+    returned.add(o.fact); returned.add(t.fact)
+    for (const f of new Set(others.flatMap((l) => l.parts.map((p) => p.fact)))) if (facts.get(f)!.type !== 'bank_transaction') { postedOn.delete(f); entryOf.delete(f) }
+    reopen.get(o.fact)?.()
   }
 
   for (const t of txs) {
@@ -577,6 +704,29 @@ export function rebuild(setup: Setup, input: Paper[], resolutions: Resolution[] 
     })))
   }
 
+  // ── A payoff on the old lender's last statement is the closing statement's payoff, not another payment ──
+  for (const c of companies.values()) for (const p of loanPays.get(c.id)!) if (!p.done && p.f.principal_cents > 0) {
+    const cl = closings.filter((x) => x.c === c).flatMap((x) => x.lines).find((f) => f.category === `loan.${p.loan.key}` && f.side === 'debit' && f.amount_cents === p.f.principal_cents && postedOn.has(f.id) && within(p.f.date, f.date, 5, 15))
+    if (!cl) continue
+    p.done = true
+    settled.add(p.f.id)
+    postedOn.set(p.f.id, postedOn.get(cl.id)!)
+    res.notUsed.push({ company: c.id, fact: p.f.id, amount_cents: p.f.total_cents, reason: 'the payoff; the closing statement already records it' })
+    const interest = closings.filter((x) => x.c === c).flatMap((x) => x.lines).filter((f) => f.date === cl.date && f.category === 'loan_interest' && f.side === 'debit')
+    if (p.f.interest_cents && !interest.some((f) => f.amount_cents === p.f.interest_cents)) conflict(c.id, p.f.date, 'payoff_differs_from_closing', 'The old lender and the closing statement state different payoff interest. The books follow the closing statement.', [cite(p.f.id, p.f.interest_cents), cite((interest[0] ?? cl).id, (interest[0] ?? cl).amount_cents)])
+  }
+
+  // ── One manager hands the owner's money to the next: on both statements, never at the bank ──
+  for (const c of companies.values()) {
+    const open = remittances.get(c.id)!.filter((r) => !r.done)
+    for (const out of open) if (out.f.amount_cents > 0) {
+      const fits = open.filter((r) => !r.done && r.m !== out.m && r.f.amount_cents === -out.f.amount_cents && within(r.f.date, out.f.date, 15, 45))
+      if (fits.length !== 1) continue
+      out.done = fits[0].done = post(c, out.f.date, 'manager_handover', `${out.m.name} passed the money it held to ${fits[0].m.name}`, 'both manager statements', [
+        { account: fits[0].m.account, side: 'credit', parts: [whole(fits[0].f.id)] }, { account: out.m.account, side: 'credit', parts: [whole(out.f.id)] }])
+    }
+  }
+
   // ── What nothing on a bank or manager statement backed up ─────────────────────────────────
   for (const c of companies.values()) {
     // Still in transit when the books end: the next bank statement will show it. The tie-out lists it as waiting.
@@ -584,8 +734,8 @@ export function rebuild(setup: Setup, input: Paper[], resolutions: Resolution[] 
     for (const p of loanPays.get(c.id)!) if (!p.done && !inTransit(p.f.date, 7)) skip(c.id, p.f.date, p.f.id, p.f.total_cents, 'the loan statement shows this payment but no bank or manager statement does', 'the bank statement for that month')
     for (const r of remittances.get(c.id)!) if (!r.done && !inTransit(r.f.date, 10)) skip(c.id, r.f.date, r.f.id, r.f.amount_cents, 'the manager reports this payment but no bank statement shows it', 'the bank statement around that date')
     for (const r of records.get(c.id)!) if (!r.done) skip(c.id, r.f.date, r.f.id, r.f.amount_cents, `the ${r.f.kind} record has no matching bank line`, 'the bank statement around that date')
+    for (const x of escrowBack.get(c.id)!) if (!x.done && !inTransit(x.f.date, 20)) skip(c.id, x.f.date, x.f.id, x.f.amount_cents, 'the lender returned escrow money and no bank statement shows it', 'the bank statement around that date')
     for (const d of deposits.get(c.id)!) if (!d.done) for (const i of d.items) skip(c.id, i.date, i.id, i.amount_cents, 'no bank deposit matches this deposit detail', 'the bank statement around that date')
-    if (c.basis === 'cash') for (const b of bills.get(c.id)!) if (b.open && b.f.date >= start(c)) settled.add(b.f.id) // unpaid: nothing to record on the cash basis
   }
 
   // ── Do the books agree with the balances the papers print? ────────────────────────────────
@@ -620,5 +770,25 @@ export function rebuild(setup: Setup, input: Paper[], resolutions: Resolution[] 
     }
   }
   verifyLedger(res.entries, setup.companies, facts)
+  accountForAll()
   return res
+
+  /** Nothing read from a paper may simply vanish: whatever is not posted or listed yet is listed here, with the reason. */
+  function accountForAll() {
+    const listed = new Set([...res.unposted.map((u) => u.fact), ...res.duplicates.map((d) => d.dropped), ...res.notUsed.map((u) => u.fact)])
+    for (const p of res.papers) for (const f of p.facts) {
+      if (postedOn.has(f.id) || listed.has(f.id) || 'when' in f || f.type === 'loan_balance') continue
+      const c = companies.get(p.company)!
+      const outside = 'date' in f && !inBooks(c, f.date) && f.type !== 'lease_deposit'
+      const reason = outside && f.date > end ? 'dated after the last month of these books'
+        : outside ? 'dated before these books start; the opening balances should hold it'
+          : f.type === 'bill' ? (c.basis === 'cash' ? 'not paid in these books; on the cash basis an unpaid bill is not recorded' : 'its cost falls outside these books')
+            : f.type === 'manager_charge' ? 'billed, not yet income: on the cash basis rent counts when it is received'
+              : f.type === 'manager_remittance' || f.type === 'loan_payment' || f.type === 'escrow_payment' ? 'still on its way when the books end; the next bank statement will show it'
+                : f.type === 'lease_charge' ? 'receipts or a manager statement say what was billed'
+                  : f.type === 'lease_deposit' ? (f.date < start(c) ? 'paid before these books start' : 'no receipt of this deposit was found')
+                    : f.type === 'bank_transaction' ? 'the same line is on an overlapping statement' : f.type === 'depreciation' ? 'it covers months outside these books' : 'nothing in these books uses it'
+      res.notUsed.push({ company: c.id, fact: f.id, amount_cents: amountOf(f, amountFields(f)[0]), reason })
+    }
+  }
 }

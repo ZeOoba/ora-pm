@@ -47,7 +47,8 @@ describe('facts carry their proof', () => {
     expect(run([p]).rejected).toHaveLength(1)
   })
   it('reads printed amounts, not parts of longer numbers', () => {
-    expect([...quotedCents('Acct 100234, 1,234.56 and $2,000 (12.00)')].sort((a, b) => a - b)).toEqual([1200, 123456, 200000, 10023400])
+    expect([...quotedCents('Acct 100234, 1,234.56 and $2,000 (12.00)')].sort((a, b) => a - b)).toEqual([1200, 123456, 200000])
+    expect([...quotedCents('03/01/2024 CHECK 1043 at 5.25% and 12% $450')]).toEqual([45000])
     expect(quotedCents('12,345.678').size).toBe(0)
   })
   it('refuses a statement line dated outside the statement, and doubts a statement with no closing balance', () => {
