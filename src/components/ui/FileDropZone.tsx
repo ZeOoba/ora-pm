@@ -39,7 +39,7 @@ export function FileDropZone({
         }`}
       >
         <p className="font-display text-navy">{hint}</p>
-        <p className="mt-1 text-xs text-status-neutral font-mono">PDF · max {Math.round(maxBytes / 1024 / 1024)} MB</p>
+        <p className="mt-1 text-xs text-status-neutral font-mono">{accept.includes('application/pdf') ? 'PDF · max' : 'Max'} {Math.round(maxBytes / 1024 / 1024)} MB</p>
         <input
           ref={inputRef}
           type="file"
