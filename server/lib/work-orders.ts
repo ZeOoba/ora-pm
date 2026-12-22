@@ -13,14 +13,15 @@ export type WoCategory = (typeof CATEGORIES)[number]
 export const PAYERS = ['undecided', 'landlord', 'tenant', 'shared'] as const
 export type Payer = (typeof PAYERS)[number]
 
-/** Mirror of wo_can_move() in 0046; tests/routes/work-orders.test.ts compares the two. */
+/** Mirror of wo_can_move() in 0046; tests/routes/work-orders.test.ts compares the two.
+ * The usual next step comes first; the page highlights it. */
 export const TRANSITIONS: Record<WoStatus, readonly WoStatus[]> = {
   new: ['triaged', 'assigned', 'cancelled'],
   triaged: ['assigned', 'cancelled'],
-  assigned: ['triaged', 'scheduled', 'in_progress', 'done', 'cancelled'],
-  scheduled: ['assigned', 'in_progress', 'done', 'cancelled'],
-  in_progress: ['scheduled', 'done', 'cancelled'],
-  done: ['in_progress', 'closed'],
+  assigned: ['scheduled', 'in_progress', 'done', 'triaged', 'cancelled'],
+  scheduled: ['in_progress', 'done', 'assigned', 'cancelled'],
+  in_progress: ['done', 'scheduled', 'cancelled'],
+  done: ['closed', 'in_progress'],
   closed: ['in_progress'],
   cancelled: ['triaged'],
 }
