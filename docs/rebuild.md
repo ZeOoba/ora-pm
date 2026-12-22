@@ -34,7 +34,7 @@ The data folder:
 
 `detect` reads `<company id>.csv`: QuickBooks Desktop's Journal report with the columns Trans #, Type, Date, Num, Name, Memo, Account, Debit, Credit.
 
-Output: `coverage.md` (start here), `ledger.json`, `trial-balances/<company>/<YYYY-MM>.csv`, `not-posted.json`, `conflicts.json`, `balance-checks.json`, `papers-refused.json`, `duplicate-papers.json`.
+Output: `coverage.md` (start here), `ledger.json`, `trial-balances/<company>/<YYYY-MM>.csv`, `gaps.json`, `not-posted.json`, `not-used.json`, `conflicts.json`, `balance-checks.json`, `papers-refused.json`, `duplicate-papers.json`. Use an empty output folder for each run.
 
 ## The facts format (`rebuild-facts/1`)
 
@@ -61,7 +61,7 @@ One JSON file per paper. The exact schema is `server/lib/rebuild/facts.ts`; unkn
 
 Rules for whoever extracts:
 
-1. Every fact names its document, hash and page, and quotes the text. **Every amount in a fact must be printed in its quote**, or the paper is refused.
+1. Every fact names its document, hash and page, and quotes the text. **Every amount in a fact must be printed in its quote**, with cents, a dollar sign or a thousands comma, or the paper is refused. A bare `1043` is a check number, not $1,043. A "readable" paper with no facts is refused too.
 2. Amounts are whole cents. Read what is printed. Never compute, round, net or fill in an amount.
 3. Read every line. A statement's opening balance, lines and closing balance must add up, and the report says when they do not. Always include the closing balance.
 4. `status`: `readable`, `partial` (say in `note` what could not be read) or `unreadable` (no facts). Do not guess at a smudged number; mark the paper partial.
@@ -82,7 +82,7 @@ Rules for whoever extracts:
 
 ## How facts become entries
 
-**A plug cannot be written.** An entry line holds no typed amount. It lists the facts it is made of and its amount is their plain sum; parts cannot be subtracted, so "whatever is left" has no way to be expressed. An amount can be used once as a debit and once as a credit. An entry whose cited amounts do not balance is refused, not completed. Accounts such as Suspense or Ask My Accountant are refused. After the run a separate pass re-derives every line from the facts (`server/lib/rebuild/ledger.ts`).
+**A plug cannot be written.** An entry line holds no typed amount. It lists the facts it is made of and its amount is their plain sum; parts cannot be subtracted, so "whatever is left" has no way to be expressed. An amount can be used once as a debit and once as a credit. An entry whose cited amounts do not balance is refused, not completed. Accounts such as Suspense or Ask My Accountant are refused, and so is a bank rule that names nobody, such as `CHECK`. After the run a separate pass re-derives every line from the facts (`server/lib/rebuild/ledger.ts`).
 
 | Situation | What is posted |
 |---|---|
@@ -92,19 +92,36 @@ Rules for whoever extracts:
 | Rent | Accrual: what the manager billed, or the lease when no manager statement covers the month. Cash: when received |
 | Loan payment | Principal, interest, escrow and fees from the loan statement, on the bank's date |
 | Escrow | The lender's payment settles the tax or insurance bill |
-| Closing | Every stated line, once each wire is found on a bank statement or in an owner record |
+| Closing | Every stated line, once each wire is found on a bank statement or in an owner record. A refund to the buyer may arrive up to 120 days later |
+| Loan payoff | The closing statement's line. The same payoff on the old lender's last statement is matched to it, not posted again |
+| Money the bank takes back | A returned or corrected line undoes the earlier entry in full, so the rent or bill is open again. If two earlier lines fit, neither is chosen |
+| Change of manager | Money one manager passes to the next, from both statements. It never reaches the bank |
+| Change of bank | A closing withdrawal and an opening deposit of the same amount are one transfer |
+| Remittance, manager's statement missing | From the manager's account to the bank, marked. What the manager collected and spent stays unknown |
 | Depreciation, reclassifications | As the CPA states them |
 | Between companies | Both sides from both statements. If the other company's statement is missing, one side is posted and marked. If it is there and does not show the transfer, neither is |
 
 A payment is matched by exact amount, a date window and the name in the bank description. An unnamed check is matched only when one vendor and account could explain it, and is marked "amount and date only". If two papers could explain a line, it is not posted.
 
-**Conflicts** keep both papers and quote both. Two amounts for one invoice, two versions of a manager statement and two splits of a loan payment are not posted until someone decides. To decide, add to `resolutions.json`:
+**Conflicts** keep both papers and quote both. Two amounts for one invoice, two versions of a manager statement, two splits of a loan payment, two sets of opening balances and two lease papers for the same months are not posted until someone decides. When a second paper seems to repeat a bill, a CPA entry or depreciation, the first is used and the second waits; resolve it with no `keep_fact` if both are real. To decide, add to `resolutions.json`:
 
 ```json
 [{ "conflict": "<id from conflicts.json>", "keep_fact": "<fact id>", "reason": "The manager reissued it on Feb 9", "decided_by": "pat" }]
 ```
 
-**Coverage.** A company-month is complete only when every expected paper is there and readable, everything on them is posted, no conflict is open and every printed balance agrees. Trial balances are running totals, so read any month after the first incomplete one with care.
+**Coverage.** A company-month is complete only when every expected paper is there and readable, everything on them is posted, no conflict is open and every printed balance agrees. 
+
+| State | Meaning |
+|---|---|
+| complete | Every paper is here and posted, and so is everything before it |
+| carried | This month's own papers are all here and posted, but an earlier gap is still in its balances |
+| incomplete | A paper of this month is missing, refused, unreadable or in doubt |
+
+**Gaps.** `gaps.json` and `coverage.md` list each missing or conflicting paper once, with the accounts it can change and, where a paper prints it, the exact amount the books still need. A later statement restates its own balance, so after one missing bank statement the cash amount is known again from the next one. Nothing in a gap is posted, and the other side of an unknown amount is never worked out as what is left: it says "not known".
+
+A gap also appears for papers nobody listed as expected but whose absence shows: opening balances when a statement starts above zero, a year of depreciation for a company with a building, a lease for a tenant who pays, a bill the lender paid, and a vendor that billed six months running and then did not.
+
+`not-used.json` accounts for every other fact, with the reason. Look there for papers dated outside the books: often a misread year.
 
 ## Detectors
 
@@ -119,33 +136,39 @@ They read names and memos, so books with empty memos will hide errors from them.
 The person or agent that scores must not be the one that builds or tunes. `scripts/rebuild/score.ts` shares no code with the engine and prints counts only; hidden values appear only with `--reveal`.
 
 ```
-npx tsx scripts/rebuild/score.ts tb       --rebuilt /private/rebuilt/trial-balances --hidden /private/closed
+npx tsx scripts/rebuild/score.ts tb       --rebuilt /private/rebuilt/trial-balances --hidden /private/closed --gaps /private/rebuilt/gaps.json
 npx tsx scripts/rebuild/score.ts findings --found /private/findings/findings.json   --hidden /private/closed
 ```
 
-`--hidden` holds `<company id>/<YYYY-MM>.csv` (Account, Debit, Credit, TOTAL) and, for findings, `errors.json`. `run.ts sample` writes an example of every file. Scoring the same hidden books again and again while changing the engine is tuning on them.
+`--hidden` holds `<company id>/<YYYY-MM>.csv` (Account, Debit, Credit, TOTAL) and, for findings, `errors.json`. `run.ts sample` writes an example of every file. Keep it apart from the engine's folders; the scorer refuses otherwise. With `--gaps`, months that do not tie are split into explained to the cent, explained by a named paper with some amounts not known, and not explained. A wrong stated amount counts as not explained. Scoring the same hidden books again and again while changing the engine is tuning on them.
 
 ## Results on invented companies
 
-`scripts/rebuild/generator.ts` invents companies, their papers, their true books and closed books with planted errors and look-alikes. The rules were written against seeds 1–44 with one set of wording; the results below use seeds and wording never tuned on (`evaluate.ts --seeds 2001-2040 --held-out`).
+`scripts/rebuild/generator.ts` invents companies, their papers, their true books and closed books with planted errors and look-alikes. The results below use seeds never looked at (`evaluate.ts --seeds 9001-9040 --held-out`).
 
 | Measure (40 portfolios) | Result |
 |---|---|
-| Every paper present: company-months tied to the cent | 5,868 of 5,868 |
-| About 5% of papers missing, unreadable, misread or duplicated: company-months tied | 1,032 of 5,868 |
-| Of those not tied, wrong with no incomplete month reported at or before them | 0 |
-| Planted errors found | 1,637 of 1,651 (99.2%) |
-| False alarms, books with errors / books without | 2 / 0 |
-| Look-alikes flagged by mistake | 0 of 2,505 |
+| Every paper present: company-months tied to the cent | 5,580 of 5,580 |
+| About 5% of papers missing, unreadable, misread or duplicated: company-months tied | 1,099 of 5,580 |
+| Not tied, stated amounts explain every cent | 31 of 4,481 |
+| Not tied, every wrong account has a named paper, some amounts not known | 4,428 of 4,481 |
+| Not tied and not explained | 22 of 4,481 |
+| Not tied only because of an earlier month | 3,193 of 4,481 |
+| Months called complete that were wrong | 0 |
+| Accounts named as affected that really were | 42% |
+| Planted errors found / false alarms | 1,622 of 1,623 / 0 |
 
-The 14 misses are all capital work booked as expense. Balances run forward, so one missing paper leaves every later month of that company untied; that is why the second row is low. The third row checks only that a warning came first, not that it named the right account.
+"Explained" here means the output names the paper and the accounts. It does not mean the amount is known: 48% of the dollars of difference have an exact amount. A missing paper is named with every account it could change, so more than half of the accounts named turn out to be right.
 
-These numbers show the engine follows its own rules on clean, invented papers. The generator and the rules have the same author, so real papers, with stranger names and layouts, will do worse. Expect the first real run to be mostly a list of missing papers and account choices.
+A reviewer also wrote papers for three companies by hand, without reading the generator (`tests/fixtures/rebuild-hand-papers.ts`). The engine first tied 29 of their 57 company-months and called 9 wrong months complete; after fixes it ties all 57. With each of the 206 papers removed in turn, 19 of 1,949 untied months were not explained. Those papers were then used to fix the engine, so they are no longer an independent test.
+
+Expect real papers, with stranger names and layouts, to do worse. Expect the first real run to be mostly a list of missing papers and account choices.
 
 ## Not handled
 
 - Partial months, percentage rent and annual CAM reconciliations are not computed; give them as their own facts.
 - Accrued interest at month end is not recorded unless a CPA entry states it.
 - A sale is posted as the closing statement states it; removing cost and depreciation needs a CPA entry.
+- A manager's payment with no invoice is a cost on the payment date; on the accrual basis the bill may belong to an earlier month.
 - A bank payment covering part of a bill, or two vendors at once, is left unposted.
 - A repayment between companies is recorded gross in due from and due to, unless both roles use one account.

@@ -59,9 +59,9 @@ export function monthRange(from: string, to: string): string[] {
     if (++m > 12) { m = 1; y++ }
   }
 }
-/** The bank taking back or correcting an earlier line, as statements word it. */
 /** Money given back for its own reason: a tenant's deposit, an owner's capital, a refund. Not the bank undoing a line. */
 const GIVEN_BACK = /\breturn(ed)? (of )?(capital|premium|equity|(sec(urity)?|tenant) dep)|\b(sec(urity)?|tenant)\b.{0,12}\bdep|\bdeposit (return|refund)|\brefund\b/i
+/** The bank taking back or correcting an earlier line, as statements word it. */
 const REVERSAL = /\b(return(ed)?|rtn|nsf|insufficient|uncollected|unpaid item|dishonou?red|revers(al|ed|e)|charge ?back|correct(ion|ed)|posted in error|bank error|void(ed)?|stop pa(y|id)\w*)\b/i
 /** Moving a company's money to a new account at another bank. */
 const ACCOUNT_MOVE = /\b(clos(e|ed|ing)\s+(withdrawal|balance|acc(oun)?t|entry|debit)|(withdrawal|acc(oun)?t|balance)\s+clos(e|ed|ing|ure)|(new|open(ed|ing)?)\s+(deposit|balance|acc(oun)?t))\b/i
