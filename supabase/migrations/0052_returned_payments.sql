@@ -28,14 +28,15 @@
 -- Rules, enforced in the database (direct service_role SQL included):
 --   P1. Only NULL → 'returned', together with returned_on, from payment_date to today; nothing else on the
 --       row may change in the same statement. Final: a returned payment cannot change or be deleted.
---       (Recorded by mistake, or paid again: record a new payment.) Nothing in the app does this by itself.
+--       (Recorded by mistake: record the same payment again, dated the return date, and void the fee. Paid again:
+--       record a new payment.) Nothing in the app does this by itself.
 --   P2. Never an ACH payment (the processor's webhook does those), nor a deposit applied to rent (no bank).
 --   P3. Not dated inside a settled opening position: on or before a live QuickBooks balance forward that
 --       counted the payment, or before the ledger start once the tenant tie-out counted it. Both figures
 --       already say what the old books knew; a second change would double it. The message gives the first day.
 --   P4. payments and payment_returns agree, checked at commit. payment_returns is insert-only.
 --   P5. A return dated in a locked month posts on the first day of the next open one (0028's rule).
---   P6. The bank's fee is an ordinary 'other' charge, at most one per return.
+--   P6. The bank's fee is an ordinary 'other' charge, at most one per return, due no earlier than today.
 --
 -- A deposit already paid back (cash companies). The deposit left the account when it was refunded; when the
 -- check that paid it comes back, the lease is short, and 0046 S3 stops the whole tenant-activity run. Now a
@@ -45,7 +46,9 @@
 --   owed_back_paid   Dr deposits / Cr that account, as the tenant's payments make it good
 --   O1. On every date the amount owed back = what the lease would be short without it. Never more, never less.
 --   O2. It covers money paid out (refunds, a transfer to a new owner) only. A deposit used for damages never
---       became cash, so on a cash company that income is not earned: void that record and bill the damages.
+--       became cash, so on a cash company that income is not earned: void that record and bill the damages,
+--       with the void dated no later than the day the return posts (deposit_void_by). Already voided on a later
+--       day: the return is dated that day or later.
 --   The decision is asked for whenever deposit money already left the lease; the run posts nothing if the
 --   deposit turns out not to be short. Without the decision the run stops as before, for ACH too. An accrual company needs none of
 --   this: the return puts the amount back in receivables. A deposit applied to rent needs none either:
@@ -336,7 +339,25 @@ BEGIN
       $n$AND (gl_payment_counts_on(p.method, p.stripe_status, p.returned_on, p_month_end) IS TRUE$n$),
     (74, 'gl_close_tenant_balance(uuid,date)', 1,
       $o$COALESCE(gl_central_date(p.status_changed_at), CASE$o$,
-      $n$COALESCE(gl_payment_ended_on(p.returned_on, p.status_changed_at), CASE$n$)
+      $n$COALESCE(gl_payment_ended_on(p.returned_on, p.status_changed_at), CASE$n$),
+    -- The receipts the close waits for: as in bank matching (40), neither line of a returned check hides the other.
+    (75, 'gl_close_receipts_waiting(uuid,uuid,date)', 1,
+      $o$       AND NOT EXISTS (SELECT 1 FROM uf r WHERE r.line_no = u.line_no AND r.net = -u.net AND (r.reverses_entry_id = u.entry_id OR r.entry_id = u.reverses_entry_id))$o$,
+      $n$       AND (EXISTS (SELECT 1 FROM gl_ar_postings g JOIN payments p ON p.id = g.source_id WHERE g.entry_id = u.entry_id AND g.kind LIKE 'payment%' AND p.method <> 'ach_stripe')
+            OR NOT EXISTS (SELECT 1 FROM uf r WHERE r.line_no = u.line_no AND r.net = -u.net AND (r.reverses_entry_id = u.entry_id OR r.entry_id = u.reverses_entry_id)))$n$),
+    -- A check that came back this month is this month's activity, whenever it was received.
+    (76, 'gl_close_unassigned(date)', 1,
+      $o$AND y.payment_date >= p_month AND y.payment_date < (p_month + interval '1 month')::date)$o$,
+      $n$AND ((y.payment_date >= p_month AND y.payment_date < (p_month + interval '1 month')::date) OR (y.returned_on >= p_month AND y.returned_on < (p_month + interval '1 month')::date)))$n$),
+    -- O2: the void must not come after the return posts, or the days between stay short for good.
+    (77, 'deposit_void(uuid,date,text,text)', 1,
+      $o$  IF v.payment_id IS NOT NULL THEN
+    PERFORM 1 FROM payments WHERE id = v.payment_id FOR UPDATE;$o$,
+      $n$  IF v.kind IN ('applied_damages', 'transferred_lease') AND p_void_date > deposit_void_by(v.entity_id, v.lease_id, v.event_date) THEN
+    RAISE EXCEPTION 'gl: a payment behind this deposit was returned and is not in the books yet. Date this void % or earlier, so the deposit is never short', deposit_void_by(v.entity_id, v.lease_id, v.event_date) USING ERRCODE = 'check_violation';
+  END IF;
+  IF v.payment_id IS NOT NULL THEN
+    PERFORM 1 FROM payments WHERE id = v.payment_id FOR UPDATE;$n$)
   ) AS x(n, sig, times, old_text, new_text) ORDER BY x.n LOOP
     v_fn := to_regprocedure('public.' || e.sig);
     -- The ledger's own test schema has no autopay; the app always does.
@@ -356,6 +377,16 @@ BEGIN
 END;
 $migration$;
 
+-- The last day a deposit used for damages or moved can be voided: the day its returned payment will post
+-- (NULL: no returned payment is waiting, cash companies only).
+CREATE OR REPLACE FUNCTION deposit_void_by(p_entity_id UUID, p_lease_id UUID, p_event_date DATE) RETURNS DATE
+LANGUAGE sql STABLE
+SET search_path = public, pg_temp
+AS $$
+  SELECT min(gl_first_open_date(p_entity_id, GREATEST(r.on_date, p_event_date)))
+    FROM deposit_unposted_reversals(p_entity_id, p_lease_id) r WHERE EXISTS (SELECT 1 FROM payments p WHERE p.id = r.source_id)
+$$;
+
 -- ── Recording a return ─────────────────────────────────────────────────────────────────────────
 -- P3: the first day a payment's return can be dated, and why it is later than the payment (NULL: it is not).
 CREATE OR REPLACE FUNCTION payment_return_earliest(p_payment_id UUID, OUT earliest DATE, OUT why TEXT)
@@ -366,6 +397,7 @@ DECLARE
   v_p payments%ROWTYPE;
   v_bf DATE;
   v_start DATE;
+  v_void DATE;
 BEGIN
   SELECT * INTO v_p FROM payments WHERE id = p_payment_id;
   earliest := v_p.payment_date;
@@ -379,6 +411,13 @@ BEGIN
     earliest := v_bf + 1;
     why := 'The balance brought over from QuickBooks already settles this tenant''s account through ' || v_bf || '. If QuickBooks had the return by then, it is already in that balance and there is nothing to record. If not, use '
       || (v_bf + 1) || ' or later, and give the bank''s own date in the reason.';
+  END IF;
+  -- O2: what this payment's deposit was used for is already void. Before that day the deposit would be short.
+  SELECT max(d.voided_on) INTO v_void FROM deposit_events d JOIN gl_entities g ON g.id = d.entity_id AND g.accounting_basis = 'cash'
+   WHERE d.lease_id = v_p.lease_id AND d.kind IN ('applied_damages', 'transferred_lease') AND d.voided_on > gl_first_open_date(d.entity_id, GREATEST(d.event_date, v_p.payment_date));
+  IF v_void > earliest AND (SELECT u.total FROM deposit_unpaid(v_p.lease_id, gl_today(), p_payment_id) u) > 0 THEN
+    earliest := v_void;
+    why := 'The deposit this payment paid was used or moved, and that record was voided on ' || v_void || '. Use ' || v_void || ' or later, and give the bank''s own date in the reason.';
   END IF;
 END;
 $$;
@@ -515,7 +554,7 @@ BEGIN
       RAISE EXCEPTION 'gl: this would leave the deposit of % at -% on %. A deposit cannot go below zero', deposit_lease_label(p_lease_id), deposit_usd(v_done + v_delta), r.moved_on USING ERRCODE = 'check_violation';
     END IF;
     IF -r.raw > GREATEST(0, r.paid_out) THEN
-      RAISE EXCEPTION 'gl: % of the deposit of % was used for damages or moved to another lease, but the payment behind it was returned, so that money never came in. Void that record first (Books, Security deposits), dated the day it was recorded, and bill damages to the tenant as a charge',
+      RAISE EXCEPTION 'gl: % of the deposit of % was used for damages or moved to another lease, but the payment behind it was returned, so that money never came in. Void that record first (Books, Security deposits), dated the day it was recorded (or the first day of the next open month, if that month is closed), and bill damages to the tenant as a charge',
         deposit_usd(-r.raw - GREATEST(0, r.paid_out)), deposit_lease_label(p_lease_id) USING ERRCODE = 'check_violation';
     END IF;
     CONTINUE WHEN v_delta = 0;
@@ -618,6 +657,7 @@ DECLARE
   v_entity UUID;
   v_fee UUID;
   v_fee_date DATE;
+  v_fee_due DATE;
   v_what TEXT;
   v_out BIGINT;
 BEGIN
@@ -643,13 +683,15 @@ BEGIN
     v_what := CASE v_p.method WHEN 'check' THEN coalesce('Returned check fee, check ' || NULLIF(btrim(to_jsonb(v_p) OPERATOR(pg_catalog.->>) 'check_number'::text), ''), 'Returned check fee') ELSE 'Returned payment fee' END;
     -- Never before the ledger start once the tenants are tied out: such a charge would be in no books.
     v_fee_date := GREATEST(p_returned_on, (SELECT g.ledger_start_date FROM gl_entities g JOIN gl_ar_tieouts t ON t.entity_id = g.id WHERE g.id = v_entity));
+    -- Due from the day it is billed: a return found weeks later must not make it overdue at once.
+    v_fee_due := GREATEST(v_fee_date, gl_today());
     IF EXISTS (SELECT 1 FROM pg_catalog.pg_attribute WHERE attrelid = 'public.charges'::regclass AND attname = 'period_start' AND NOT attisdropped) THEN
       EXECUTE 'INSERT INTO public.charges (lease_id, charge_date, due_date, period_start, period_end, type, amount, description, source, idempotency_key)
-               VALUES ($1, $2, $2, $2, $2, ''other'', $3, $4, ''manual'', $5) RETURNING id' INTO v_fee
-        USING v_p.lease_id, v_fee_date, p_fee_cents::numeric / 100, v_what, 'returned-fee:' || p_payment_id::text;
+               VALUES ($1, $2, $6, $2, $2, ''other'', $3, $4, ''manual'', $5) RETURNING id' INTO v_fee
+        USING v_p.lease_id, v_fee_date, p_fee_cents::numeric / 100, v_what, 'returned-fee:' || p_payment_id::text, v_fee_due;
     ELSE  -- the ledger's own test schema
       INSERT INTO charges (lease_id, charge_date, due_date, type, amount, description, idempotency_key)
-        VALUES (v_p.lease_id, v_fee_date, v_fee_date, 'other', p_fee_cents::numeric / 100, v_what, 'returned-fee:' || p_payment_id::text) RETURNING id INTO v_fee;
+        VALUES (v_p.lease_id, v_fee_date, v_fee_due, 'other', p_fee_cents::numeric / 100, v_what, 'returned-fee:' || p_payment_id::text) RETURNING id INTO v_fee;
     END IF;
   END IF;
 
@@ -690,7 +732,7 @@ BEGIN
     WHEN v_p.idempotency_key LIKE 'deposit-apply:%' THEN 'This is a security deposit used for rent, not money from the bank. Correct it under Security deposits.'
     WHEN v_first > gl_today() THEN v_why END;
   RETURN jsonb_build_object(
-    'payment_id', v_p.id, 'lease', deposit_lease_label(v_p.lease_id), 'payment_date', v_p.payment_date, 'amount_cents', gl_exact_cents(v_p.amount), 'method', v_p.method,
+    'payment_id', v_p.id, 'lease', deposit_lease_label(v_p.lease_id), 'payment_date', v_p.payment_date, 'amount_cents', gl_exact_cents(v_p.amount), 'method', v_p.method, 'check_number', to_jsonb(v_p) OPERATOR(pg_catalog.->>) 'check_number'::text,
     'status', v_p.stripe_status, 'returned_on', v_p.returned_on, 'entity_id', v_ent.id, 'company', v_ent.name, 'accounting_basis', v_ent.accounting_basis,
     'earliest', v_first, 'earliest_why', v_why, 'today', gl_today(), 'problem', v_problem,
     'locked_through', (SELECT max(period_start) FROM gl_periods WHERE entity_id = v_ent.id AND status = 'locked'),
@@ -717,7 +759,7 @@ BEGIN
   FOR f IN SELECT p.oid::regprocedure::text AS sig FROM pg_catalog.pg_proc p
             WHERE p.pronamespace = 'public'::regnamespace AND p.proname IN (
               'gl_payment_counts', 'gl_payment_counts_on', 'gl_payment_received', 'gl_payment_returned', 'gl_payment_ended_on',
-              'payment_return_earliest', 'payments_return_guard', 'payment_return_checked', 'deposit_owed_back_by_day', 'deposit_settle_owed_back',
+              'deposit_void_by', 'payment_return_earliest', 'payments_return_guard', 'payment_return_checked', 'deposit_owed_back_by_day', 'deposit_settle_owed_back',
               'deposit_short_without', 'deposit_owe_back', 'record_payment_return', 'payment_return_preview') LOOP
     EXECUTE 'REVOKE EXECUTE ON FUNCTION ' || f.sig || ' FROM PUBLIC, anon, authenticated';
     EXECUTE 'GRANT EXECUTE ON FUNCTION ' || f.sig || ' TO service_role';

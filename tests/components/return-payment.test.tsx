@@ -16,6 +16,7 @@ vi.mock('../../src/components/ui/dialog', async (orig) => {
   return { ...(await orig<typeof DialogKit>()), Dialog: pass, DialogContent: pass, DialogHeader: pass, DialogTitle: pass, DialogDescription: pass, DialogFooter: pass }
 })
 
+import { PickMatch } from '../../src/pages/banking/PickMatch'
 import { ReturnedLine } from '../../src/pages/banking/ReturnedLine'
 import { ReturnPayment } from '../../src/pages/payments/ReturnPayment'
 import { booksNote, type ReturnPreview } from '../../src/pages/payments/return-helpers'
@@ -58,11 +59,26 @@ describe('ReturnPayment', () => {
     expect(ach).toContain('The tenant owes it back')
     expect(ach).not.toContain('ret-date')
   })
+  it('names the check, and says what to do when the wrong one was picked', () => {
+    const html = show({ check_number: '1042' })
+    expect(html).toContain('Harbor Tile, suite 2: check 1042 for $1,500.00')
+    expect(html).toContain('record the same payment again, dated the day of the return')
+  })
   it('explains a closed month', () => {
     expect(booksNote({ entity_id: 'e', locked_through: '2026-11-01' }, '2026-11-30')).toContain('next open month')
     expect(booksNote({ entity_id: 'e', locked_through: '2026-11-01' }, '2026-12-01')).toContain('on this day')
     expect(booksNote({ entity_id: null, locked_through: null }, '2026-12-01')).toBe('')
   })
+})
+
+it('a deposit can take a return and the same payment recorded again: they cancel out', () => {
+  const line = { id: 'l1', posted_date: '2026-12-03', amount_cents: 5500, description: 'DEPOSIT', check_number: null }
+  const item = (id: string, amount_cents: number, source: 'undeposited' | 'ledger' = 'undeposited') => ({ id, source, date: '2026-12-01', amount_cents, description: id, party: null, method: 'check', check_number: null, can_split: false })
+  const html = wrap(createElement(PickMatch, { bankAccountId: 'b1', line, otherLines: [], accounts: [], start: [], onDone: () => {}, onCancel: () => {},
+    items: [item('returned in error', -7000), item('recorded again', 7000), item('todays check', 5500), item('a bill payment', -900, 'ledger')] } as never))
+  for (const t of ['returned in error', 'recorded again', 'todays check']) expect(html).toContain(t)
+  expect(html).not.toContain('a bill payment')
+  expect(html.indexOf('todays check')).toBeLessThan(html.indexOf('returned in error')) // the usual ones first
 })
 
 it('a bank line lists the payments it could be, or says where to look', () => {

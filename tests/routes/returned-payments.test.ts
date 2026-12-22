@@ -151,6 +151,50 @@ describe('a returned check, accrual', () => {
   })
 })
 
+describe('found in review', () => {
+  const day = (n: number) => new Date(Date.now() - n * 86_400_000).toISOString().slice(0, 10)
+  it('a fee for a return found weeks later draws no late fee from a tenant who has paid the rent again', async () => {
+    await company(1, 'accrual')
+    await charge(L(1, 1), day(45), 'rent', 1000)
+    const p = await pay(L(1, 1), day(44), 1000)
+    await pay(L(1, 1), day(38), 1000, { check_number: '1043' })
+    expect((await giveBack(p, day(40), { fee: '35.00' })).status).toBe(201)
+    expect(await owes(L(1, 1))).toBe(35)
+    const job = await (await sb.request('/api/cron/delinquency-check', { method: 'POST', admin: null, headers: { Authorization: 'Bearer local-cron-secret' } })).json() as Record<string, unknown>
+    expect(job).toMatchObject({ payments_feed_absent: false, delinquent_count: 0, late_fees_posted: 0 })
+  })
+
+  it('the wrong check was picked: recorded again, the tenant owes nothing and the pair clears with the next deposit', async () => {
+    await company(1, 'accrual')
+    await charge(L(1, 1), '2026-11-01', 'rent', 200)
+    const wrong = await pay(L(1, 1), '2026-11-03', 200)
+    const acct = (await call('/api/banking/accounts', { body: { entity_id: E(1), account_id: A(1, BANK), name: 'Operating', last4: '4321', opening_date: '2026-10-31', opening_balance: '10,000.00' } })).data.id as string
+    const file = { text: 'Date,Description,Amount\n11/04/2026,REMOTE DEPOSIT,200.00\n11/21/2026,REMOTE DEPOSIT,55.00\n11/22/2026,SERVICE FEE,-1.00', file_name: 'nov.csv' }
+    const plan = await call(`/api/banking/accounts/${acct}/import`, { body: file })
+    expect(plan.data.errors).toEqual([])
+    expect((await call(`/api/banking/accounts/${acct}/import`, { body: { ...file, apply: true, expected_plan_hash: plan.data.plan_hash } })).status).toBe(201)
+    type List = { lines: { id: string; amount_cents: number }[]; open_items: { id: string; amount_cents: number }[] }
+    const work = async () => (await call(`/api/banking/accounts/${acct}/suggestions`)).data as List
+    const matchAll = async (cents: number) => {
+      const w = await work()
+      return call(`/api/banking/accounts/${acct}/matches`, { body: { transaction_ids: [w.lines.find((l) => l.amount_cents === cents)!.id], item_ids: w.open_items.map((i) => i.id) } })
+    }
+    await run(1)
+    expect(await matchAll(20000)).toMatchObject({ status: 201 })
+    await giveBack(wrong, '2026-11-10')
+    await pay(L(1, 1), '2026-11-10', 200)
+    await pay(L(1, 2), '2026-11-20', 55, { check_number: '9' })
+    await run(1)
+    expect(await owes(L(1, 1))).toBe(0)
+    expect((await statement(L(1, 1), '2026-11-01', '2026-11-30')).closingCents).toBe(0)
+    expect((await work()).open_items.map((i) => i.amount_cents).sort((a, b) => a - b)).toEqual([-20000, 5500, 20000])
+    expect(await matchAll(5500)).toMatchObject({ status: 201 })
+    expect((await work()).open_items).toEqual([])
+    expect([await bal(1, UF), await bal(1, BANK)]).toEqual([0, 1000000 + 25500])
+    expect(await sql(`SELECT ok FROM gl_close_check_undeposited_funds('${E(1)}', '2026-11-30')`)).toEqual([{ ok: true }])
+  })
+})
+
 describe('the balance brought over from QuickBooks', () => {
   it('counts a check until its return, in the preview and in the database', async () => {
     await sb.pg.exec(`

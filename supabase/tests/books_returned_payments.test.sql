@@ -347,6 +347,63 @@ SELECT pg_temp.ret('c', 4, '2026-10-02') ->> 'returned_on'; SELECT pg_temp.run('
 SELECT pg_temp.eq('receivables = what tenants owe', pg_temp.dr('c', 2), pg_temp.owes('c', 1) + pg_temp.owes('c', 2) + pg_temp.owes('c', 3) + pg_temp.owes('c', 4));
 SELECT pg_temp.eq('that is 4,040', pg_temp.dr('c', 2), 404000);
 
+-- ═══ Found in review ════════════════════════════════════════════════════════════════════════════
+-- The fee is new money owed from today, whatever day the bank returned the check: a due date weeks back would
+-- make it overdue, and draw a late fee, before anybody had billed it.
+SELECT pg_temp.pay('a', 17, 80, '2026-11-02', 100); SELECT pg_temp.ret('a', 80, '2026-11-05', 3500) ->> 'returned_on';
+SELECT pg_temp.eq('the fee is charged on the bank''s date', (SELECT count(*) FROM charges WHERE idempotency_key = 'returned-fee:' || pg_temp.id('a', '2', 80) AND charge_date = '2026-11-05'), 1);
+SELECT pg_temp.eq('and due no earlier than today', (SELECT count(*) FROM charges WHERE idempotency_key = 'returned-fee:' || pg_temp.id('a', '2', 80) AND due_date >= gl_today()), 1);
+-- The close names both bank lines of a returned check until they are matched, on both bases, as bank matching does.
+SELECT pg_temp.pay('b', 17, 80, '2026-11-02', 100); SELECT pg_temp.ret('b', 80, '2026-11-05') ->> 'returned_on';
+CREATE TEMP TABLE waiting_before AS SELECT e, jsonb_array_length(gl_close_receipts_waiting(pg_temp.id(e, 'e', 1), pg_temp.id(e, 'c', 3), '2026-11-30')) AS n FROM unnest(ARRAY['a', 'b']) e;
+SELECT pg_temp.run('a'), pg_temp.run('b');
+SELECT pg_temp.eq('the close still waits for the check and its return, company ' || e, jsonb_array_length(gl_close_receipts_waiting(pg_temp.id(e, 'e', 1), pg_temp.id(e, 'c', 3), '2026-11-30')) - n, 2) FROM waiting_before;
+-- A property no company owns: a check that came back this month is activity of this month too.
+RESET ROLE;
+INSERT INTO properties (id, name) VALUES (pg_temp.id('d', 'd', 1), 'Ret Orphan Park');
+INSERT INTO units (id, property_id, suite) VALUES (pg_temp.id('d', 'a', 1), pg_temp.id('d', 'd', 1), '40');
+INSERT INTO leases (id, unit_id, tenant_id) VALUES (pg_temp.id('d', 'b', 1), pg_temp.id('d', 'a', 1), pg_temp.id('a', 'f', 1));
+SET ROLE service_role;
+SELECT pg_temp.pay('d', 1, 1, '2026-10-28', 100);
+SELECT pg_temp.eq('nothing happened there in November', (SELECT count(*) FROM jsonb_array_elements(gl_close_unassigned('2026-11-01')) x WHERE x.value ->> 'id' = pg_temp.id('d', 'd', 1)::text), 0);
+SELECT pg_temp.ret('d', 1, '2026-11-04') ->> 'returned_on';
+SELECT pg_temp.eq('the return did', (SELECT count(*) FROM jsonb_array_elements(gl_close_unassigned('2026-11-01')) x WHERE x.value ->> 'id' = pg_temp.id('d', 'd', 1)::text), 1);
+SELECT pg_temp.eq('and October still counts the check', (SELECT count(*) FROM jsonb_array_elements(gl_close_unassigned('2026-10-01')) x WHERE x.value ->> 'id' = pg_temp.id('d', 'd', 1)::text), 1);
+SELECT pg_temp.eq('nor in December', (SELECT count(*) FROM jsonb_array_elements(gl_close_unassigned('2026-12-01')) x WHERE x.value ->> 'id' = pg_temp.id('d', 'd', 1)::text), 0);
+-- O2, the date of the void. Voided later than the return posts, the deposit would be short in between for ever: the
+-- void cannot be made twice, so no run of this company could post again.
+SELECT pg_temp.chg('b', 18, 81, '2026-10-01', 'security_deposit', 1000), pg_temp.pay('b', 18, 81, '2026-10-02', 1000); SELECT pg_temp.run('b');
+SELECT deposit_record(pg_temp.id('b', '3', 81), pg_temp.id('b', 'b', 18), 'applied_damages', '2026-10-12', 30000, pg_temp.id('b', 'c', 9), NULL, NULL, NULL, NULL, 't') IS NOT NULL AS ok;
+BEGIN;
+SELECT pg_temp.ret('b', 81, '2026-10-20') ->> 'deposit_owed_back';
+SELECT pg_temp.must_fail('O2 a void after the return', $q$SELECT deposit_void(pg_temp.id('b','3',81), '2026-10-21', 'x', 't')$q$, '%Date this void 2026-10-20 or earlier%');
+SELECT deposit_void(pg_temp.id('b', '3', 81), '2026-10-20', 'the check bounced', 't') IS NOT NULL AS ok; SELECT pg_temp.run('b');
+SELECT pg_temp.ties('cash, damages voided on the day of the return', 'b');
+ROLLBACK;
+BEGIN;  -- both in a closed month: the return posts on the first open day, so the void must be that day
+SELECT gl_lock_period(pg_temp.id('b', 'e', 1), '2026-09-01', 't'), gl_lock_period(pg_temp.id('b', 'e', 1), '2026-10-01', 't');
+SELECT pg_temp.ret('b', 81, '2026-10-20') ->> 'deposit_owed_back';
+SELECT pg_temp.must_fail('O2 a void after the first open day', $q$SELECT deposit_void(pg_temp.id('b','3',81), '2026-11-05', 'x', 't')$q$, '%Date this void 2026-11-01 or earlier%');
+SELECT deposit_void(pg_temp.id('b', '3', 81), '2026-11-01', 'the check bounced', 't') IS NOT NULL AS ok; SELECT pg_temp.run('b');
+SELECT pg_temp.ties('cash, damages in a closed month', 'b');
+ROLLBACK;
+BEGIN;  -- voided first, on a later day, then the return: it cannot be dated before the void
+SELECT deposit_void(pg_temp.id('b', '3', 81), '2026-11-20', 'the check bounced', 't') IS NOT NULL AS ok;
+SELECT pg_temp.must_fail('O2 a return before a void already made', $q$SELECT pg_temp.ret('b', 81, '2026-10-20')$q$, '%voided on 2026-11-20%Use 2026-11-20 or later%');
+SELECT pg_temp.eq('the page starts there', (payment_return_preview(pg_temp.id('b', '2', 81)) ->> 'earliest' = '2026-11-20')::int, 1);
+SELECT pg_temp.ret('b', 81, '2026-11-20') ->> 'returned_on'; SELECT pg_temp.run('b');
+SELECT pg_temp.ties('cash, damages voided first', 'b');
+ROLLBACK;
+-- The wrong payment was picked: the same payment recorded again on the return date puts every day right.
+SELECT pg_temp.chg('b', 19, 82, '2026-11-01', 'security_deposit', 400), pg_temp.pay('b', 19, 82, '2026-11-02', 400); SELECT pg_temp.run('b');
+SELECT deposit_record(pg_temp.id('b', '3', 82), pg_temp.id('b', 'b', 19), 'refunded', '2026-11-08', 40000, pg_temp.id('b', 'c', 1), NULL, NULL, NULL, NULL, 't') IS NOT NULL AS ok;
+SELECT pg_temp.ret('b', 82, '2026-11-15', NULL, 10) ->> 'returned_on'; SELECT pg_temp.run('b');
+SELECT pg_temp.eq('owed back by mistake', pg_temp.due('b', 19), 40000);
+SELECT pg_temp.pay('b', 19, 83, '2026-11-15', 400); SELECT pg_temp.run('b');
+SELECT pg_temp.eq('nothing owed back on the day itself', pg_temp.due('b', 19, '2026-11-15'), 0);
+SELECT pg_temp.eq('nor by the app', pg_temp.owes('b', 19), 0);
+SELECT pg_temp.ties('cash, recorded again', 'b');
+
 -- ═══ Random: both bases against a plain replay kept by the test ═════════════════════════════════
 DO $$
 DECLARE e TEXT; i INT; k INT; l INT; amt INT; d DATE; pid UUID; r JSONB; n INT := 0; v_from DATE; want BIGINT; got BIGINT; m DATE; v_preview JSONB;
@@ -412,12 +469,14 @@ BEGIN
        'gl_ar_tieout_source', 'gl_check_ar_cash_event', 'gl_check_ar_posting', 'gl_close_ar_pending', 'gl_close_check_tenant_exceptions', 'gl_close_tenant_balance', 'gl_payment_counted_on',
        'gl_post_ar_batch', 'gl_post_ar_cash_batch', 'payment_return_checked', 'payment_return_earliest', 'payment_return_preview', 'record_payment_return', 'bank_open_items', 'reserve_autopay_payment',
        -- count what the ledger's own events say (payment, payment_return), not the status
-       'gl_ar_cash_alloc', 'gl_ar_cash_expected', 'deposit_short_without',
+       'gl_ar_cash_alloc', 'gl_ar_cash_expected', 'deposit_short_without', 'deposit_void_by',
        -- ACH only, or only lock, name or find the row
        'apply_balance_forwards', 'reserve_payment_intent', 'balance_forward_guard', 'bank_lines', 'bank_never_deposited', 'deposit_check_event', 'deposit_record', 'deposit_void',
        'gl_confirm_ar_tieout', 'gl_close_signoff_build', 'gl_close_tenant_setup', 'gl_lease_ar_held',
        -- names a property no company owns that has any payment; one that came back is still activity there
-       'gl_close_unassigned');
+       'gl_close_unassigned',
+       -- 0052: the two bank lines of a returned check both wait to be matched
+       'gl_close_receipts_waiting');
   IF v_new IS NOT NULL THEN RAISE EXCEPTION 'wrong: these read payments and have not been checked for returned ones: %', v_new; END IF;
   SELECT string_agg(p.proname, ', ') INTO v_raw FROM pg_proc p WHERE p.pronamespace = 'public'::regnamespace AND p.prosrc ~ 'method <> ''ach_stripe'' THEN (RETURN )?true';
   IF v_raw IS NOT NULL THEN RAISE EXCEPTION 'wrong: still says every manual payment counts: %', v_raw; END IF;
