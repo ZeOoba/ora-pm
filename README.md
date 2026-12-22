@@ -154,7 +154,7 @@ A request that fails a credential check is refused. `/api/health`, not drawn, is
 | `/api/expenses`, `/api/budgets` | `expenses.ts`, `budgets.ts` | Operating expenses and budgets |
 | `/api/renewals`, `/api/insurance` | `renewals.ts`, `insurance.ts` | Renewal pipeline, certificate tracking |
 | `/api/collections` | `collections.ts` | Payment promises and disputes |
-| `/api/reports` | `reports.ts` | `ar-aging`, `cash-activity`, `financials`, `income-statement-12mo`, `rent-roll`, `critical-dates`, `actuals` |
+| `/api/reports` | `reports.ts` | `ar-aging`, `cash-activity`, `financials`, `income-statement-12mo`, `rent-roll`, `critical-dates`, `billing-gaps` (charges the leases call for that were never posted; read-only), `actuals` |
 | `/api/statements` | `statements.ts` | Per-lease statement, batch, Outlook draft packet |
 | `/api/gl` | `gl.ts` | LLCs, chart of accounts (incl. QuickBooks IIF import), opening balances, AR posting (account roles, tie-out, preview and post), journal and reversal, trial balance, period lock |
 | `/api/balance-forwards` | `balance-forwards.ts` | Per-LLC balance forward from the QuickBooks A/R Aging Summary (preview, then apply with plan hash), list, void |
@@ -466,7 +466,7 @@ The API CORS allowlist in `server/index.ts` names both hosts and `ora-pm.pages.d
 |---|---|---|
 | `POST /api/cron/monthly-billing` | Idempotent charge generation plus Stripe ACH autopay, at most 8 debits per call. Returns `posted`, `skipped`, `chargeErrors`, `autopayErrors`, `remaining`; callers repeat until `remaining` is 0, for at most 8 calls, and fail if it stops falling | [`monthly-billing-backup.yml`](.github/workflows/monthly-billing-backup.yml), 17:40 UTC on the 1st |
 | `POST /api/cron/delinquency-check` | Returns a delinquency digest. Posts one late fee per lease per month after a 30-day grace, only when `LATE_FEES_ENABLED` is `true` and a counted payment is dated in the last 45 days | [`delinquency-backup.yml`](.github/workflows/delinquency-backup.yml), daily 16:10 UTC |
-| `POST /api/cron/critical-dates-alerts` | 90-day-horizon digest plus an `ack_token`; read-only. The caller POSTs the token to `/critical-dates-alerts/ack` only after a confirmed send, which records the dedup rows in `sent_notifications`, so a failed send repeats instead of being lost | none by design: the backup job has no send path, so it must neither call nor ack |
+| `POST /api/cron/critical-dates-alerts` | 180-day-horizon digest plus an `ack_token`; read-only. Option and termination notices appear from 180 days ahead, other dates from 90. The caller POSTs the token to `/critical-dates-alerts/ack` only after a confirmed send, which records the dedup rows in `sent_notifications`, so a failed send repeats instead of being lost | none by design: the backup job has no send path, so it must neither call nor ack |
 
 The Worker sends no email; digest endpoints return an `email` field for the caller to deliver. The primary triggers are scheduled tasks on the ORA laptop, outside this repo: monthly billing on days 1–3 of the month (`scripts/trigger-billing.ps1`, which exits 0 only if every reply was readable, no charge or debit failed and `remaining` reached 0; it does not mean every lease was billed, so read the lease exceptions and held autopay it prints), and the alerts plus delinquency check weekly on Mondays (`ping-crons.ps1`, which also delivers the digests). The backups POST to the same endpoints and are safe to double-fire.
 
