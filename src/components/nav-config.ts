@@ -23,6 +23,13 @@ import {
   ShieldCheck,
   Users,
   Wallet,
+  CalendarCheck2,
+  ChartNoAxesColumn,
+  Contact,
+  FileCheck2,
+  GitCompare,
+  Vault,
+  Wrench,
   type LucideIcon,
 } from 'lucide-react'
 
@@ -32,7 +39,7 @@ export type Crumb = { label: string; to?: string }
 
 /**
  * Information architecture from the Claude Design "ORA PM" prototype: Today, then Portfolio ·
- * Leasing · Money · Books. Pages the prototype doesn't name are nested under the closest group so
+ * Leasing · Maintenance · Money · Books. Pages the prototype doesn't name are nested under the closest group so
  * every route stays one click away. Only routes that exist in src/router.tsx (enforced by
  * tests/components/nav-config.test.ts).
  */
@@ -58,6 +65,13 @@ export const NAV_GROUPS: NavGroup[] = [
     ],
   },
   {
+    heading: 'Maintenance',
+    items: [
+      { to: '/work-orders', label: 'Work orders', icon: Wrench },
+      { to: '/vendors', label: 'Vendors', icon: Contact },
+    ],
+  },
+  {
     heading: 'Money',
     items: [
       { to: '/ar', label: 'Collections', icon: HandCoins },
@@ -74,6 +88,14 @@ export const NAV_GROUPS: NavGroup[] = [
       { to: '/expenses', label: 'Expenses', icon: ReceiptText },
       { to: '/budgets', label: 'Budgets', icon: Wallet },
       { to: '/reports', label: 'Reports', icon: BookOpen },
+      { to: '/books/bills', label: 'Bills', icon: ReceiptText },
+      { to: '/books/banking', label: 'Bank matching', icon: Landmark },
+      { to: '/books/financials', label: 'Financials', icon: ChartNoAxesColumn },
+      { to: '/books/deposits', label: 'Security deposits', icon: Vault },
+      { to: '/books/owner-funds', label: 'Transfers & distributions', icon: ArrowRightLeft },
+      { to: '/books/tax-forms', label: '1099 data', icon: FileCheck2 },
+      { to: '/books/compare', label: 'QuickBooks compare', icon: GitCompare },
+      { to: '/books/close', label: 'Month-end close', icon: CalendarCheck2 },
       { to: '/books/chart-of-accounts', label: 'Chart of accounts', icon: ListTree },
       { to: '/books/opening-balances', label: 'Opening balances', icon: Scale },
       { to: '/books/ar-posting', label: 'AR posting', icon: BookCheck },

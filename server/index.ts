@@ -26,6 +26,16 @@ import { statementsRouter } from './routes/statements'
 import { glRouter } from './routes/gl'
 import { balanceForwardsRouter } from './routes/balance-forwards'
 import { collectionsRouter } from './routes/collections'
+import { apRouter } from './routes/ap'
+import { bankingRouter } from './routes/banking'
+import { glReportsRouter } from './routes/gl-reports'
+import { depositsRouter } from './routes/deposits'
+import { ownerFundsRouter } from './routes/owner-funds'
+import { taxFormsRouter } from './routes/tax-forms'
+import { compareRouter } from './routes/compare'
+import { closeRouter } from './routes/close'
+import { workOrdersRouter } from './routes/work-orders'
+import { vendorsRouter } from './routes/vendors'
 import { errorHandlerMiddleware } from './middleware/error-handler'
 import { checkRateLimit } from './lib/rate-limit'
 
@@ -159,6 +169,16 @@ export function createApp() {
   app.route('/api/gl', glRouter)
   app.route('/api/balance-forwards', balanceForwardsRouter)
   app.route('/api/collections', collectionsRouter)
+  app.route('/api/ap', apRouter)
+  app.route('/api/banking', bankingRouter)
+  app.route('/api/gl-reports', glReportsRouter)
+  app.route('/api/deposits', depositsRouter)
+  app.route('/api/owner-funds', ownerFundsRouter)
+  app.route('/api/tax-forms', taxFormsRouter)
+  app.route('/api/compare', compareRouter)
+  app.route('/api/close', closeRouter)
+  app.route('/api/work-orders', workOrdersRouter)
+  app.route('/api/vendors', vendorsRouter)
   app.route('/api/stripe', stripeRouter)
   app.route('/api/admin', portalAuthRouter)
   app.route('/api/portal', portalRouter)

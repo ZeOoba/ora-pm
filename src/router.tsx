@@ -45,6 +45,16 @@ const BudgetsList = lazy(() => import('./pages/budgets/BudgetsList').then((m) =>
 const InsuranceList = lazy(() => import('./pages/insurance/InsuranceList').then((m) => ({ default: m.InsuranceList })))
 const StatementsBatch = lazy(() => import('./pages/statements/StatementsBatch').then((m) => ({ default: m.StatementsBatch })))
 const StatementPage = lazy(() => import('./pages/statements/StatementPage').then((m) => ({ default: m.StatementPage })))
+const BillsPage = lazy(() => import('./pages/bills/BillsPage').then((m) => ({ default: m.BillsPage })))
+const BankingPage = lazy(() => import('./pages/banking/BankingPage').then((m) => ({ default: m.BankingPage })))
+const FinancialsPage = lazy(() => import('./pages/financials/FinancialsPage').then((m) => ({ default: m.FinancialsPage })))
+const DepositsPage = lazy(() => import('./pages/deposits/DepositsPage').then((m) => ({ default: m.DepositsPage })))
+const OwnerFundsPage = lazy(() => import('./pages/owner-funds/OwnerFundsPage').then((m) => ({ default: m.OwnerFundsPage })))
+const TaxFormsPage = lazy(() => import('./pages/tax-forms/TaxFormsPage').then((m) => ({ default: m.TaxFormsPage })))
+const ComparePage = lazy(() => import('./pages/compare/ComparePage').then((m) => ({ default: m.ComparePage })))
+const ClosePage = lazy(() => import('./pages/close/ClosePage').then((m) => ({ default: m.ClosePage })))
+const WorkOrdersPage = lazy(() => import('./pages/work-orders/WorkOrdersPage').then((m) => ({ default: m.WorkOrdersPage })))
+const VendorsPage = lazy(() => import('./pages/vendors/VendorsPage').then((m) => ({ default: m.VendorsPage })))
 const StyleGuide = lazy(() => import('./pages/StyleGuide').then((m) => ({ default: m.StyleGuide })))
 
 // Layout is route glue local to this file; `router` (a non-component export) is the real export,
@@ -89,6 +99,16 @@ export const router = createBrowserRouter([
   { path: '/books/opening-balances', errorElement: <RouteError />, element: <Layout><OpeningBalances /></Layout> },
   { path: '/books/ar-posting', errorElement: <RouteError />, element: <Layout><ArPosting /></Layout> },
   { path: '/books/balance-forward', errorElement: <RouteError />, element: <Layout><BalanceForward /></Layout> },
+  { path: '/books/bills', errorElement: <RouteError />, element: <Layout><BillsPage /></Layout> },
+  { path: '/books/banking', errorElement: <RouteError />, element: <Layout><BankingPage /></Layout> },
+  { path: '/books/financials', errorElement: <RouteError />, element: <Layout><FinancialsPage /></Layout> },
+  { path: '/books/deposits', errorElement: <RouteError />, element: <Layout><DepositsPage /></Layout> },
+  { path: '/books/owner-funds', errorElement: <RouteError />, element: <Layout><OwnerFundsPage /></Layout> },
+  { path: '/books/tax-forms', errorElement: <RouteError />, element: <Layout><TaxFormsPage /></Layout> },
+  { path: '/books/compare', errorElement: <RouteError />, element: <Layout><ComparePage /></Layout> },
+  { path: '/books/close', errorElement: <RouteError />, element: <Layout><ClosePage /></Layout> },
+  { path: '/work-orders', errorElement: <RouteError />, element: <Layout><WorkOrdersPage /></Layout> },
+  { path: '/vendors', errorElement: <RouteError />, element: <Layout><VendorsPage /></Layout> },
   { path: '/payments',  errorElement: <RouteError />, element: <Layout><PaymentsList /></Layout> },
   { path: '/cam',       errorElement: <RouteError />, element: <Layout><CAMList /></Layout> },
   { path: '/expenses',  errorElement: <RouteError />, element: <Layout><ExpensesList /></Layout> },
