@@ -47,7 +47,7 @@ export function readTrialBalance(text: string): Balances {
   for (const r of rows.slice(h + 1)) {
     const label = r[a] ?? ''
     if (!label || /^total$/i.test(label)) continue
-    const name = label.split(':').map((x) => x.replace(/^\S+ · /, '').trim()).join(':').toLowerCase()
+    const name = accountName(label)
     const v = cents(r[d]) - cents(r[c])
     if (out.has(name)) throw new Error('an account appears twice')
     if (v) out.set(name, v)
@@ -56,6 +56,9 @@ export function readTrialBalance(text: string): Balances {
   if (total !== 0) throw new Error('it does not balance')
   return out
 }
+
+/** An account as this file compares it: no number, no capitals, whichever side wrote it. */
+const accountName = (label: string) => label.split(':').map((x) => x.replace(/^\S+ · /, '').trim()).join(':').toLowerCase()
 
 export type TbScore = {
   months: number; tied: number; missing: number
@@ -140,13 +143,13 @@ export function scoreExplained(rebuilt: Map<string, Balances>, hidden: Map<strin
     const total = (m: Map<string, number>) => [...m.values()].reduce((x, n) => x + Math.abs(n), 0)
     if (off.size && last?.company === company && !k.endsWith('-01') && total(last.off) > 0 && last.off.size === off.size && [...off].every(([n, v]) => last!.off.get(n) === v)) s.carried++
     last = { company, off }
-    const slack = new Map((g?.rounding ?? []).map((x) => [x.account.toLowerCase(), Math.min(x.cents, MOST_ROUNDING)]))
+    const slack = new Map((g?.rounding ?? []).map((x) => [accountName(x.account), Math.min(x.cents, MOST_ROUNDING)]))
     const dollar = off.size > 0 && [...off].every(([n, v]) => Math.abs(v) <= (slack.get(n) ?? 0))
     if (off.size && (g?.grade === 'cent' || (g?.grade === 'dollar' && !dollar))) s.claimedWrongly++
     if (dollar) { s.toTheDollar++; continue }
     if (!off.size) { s.tied++; if (g?.corrections.length || g?.unplaced.length) s.doubted++; continue }
     for (const [n, v] of off) if (Math.abs(v) <= (slack.get(n) ?? 0)) off.delete(n) // rounding, not a gap
-    const named = new Map((g?.corrections ?? []).filter((c) => c.gaps.length).map((c) => [c.account.toLowerCase(), c.amount_cents]))
+    const named = new Map((g?.corrections ?? []).filter((c) => c.gaps.length).map((c) => [accountName(c.account), c.amount_cents]))
     s.accountsStated += named.size
     s.accountsStatedWrong += [...named.keys()].filter((n) => off.has(n)).length
     for (const [n, cents] of off) { s.centsOff += Math.abs(cents); if (named.get(n) === cents) s.centsStated += Math.abs(cents) }

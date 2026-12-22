@@ -196,6 +196,12 @@ export function quotedCents(quote: string): Set<number> {
   return out
 }
 
+/** Is one of these amounts printed with its cents? A rate such as 8.00% or $1.25 a foot does not show that amounts are exact. */
+const showsCents = (quote: string, amounts: number[]) => {
+  const plain = quote.replace(/,(?=\d{3})/g, '')
+  return amounts.some((n) => new RegExp(`(?<![\\d.])${Math.floor(Math.abs(n) / 100)}\\.${String(Math.abs(n) % 100).padStart(2, '0')}(?!\\d|\\s?%)`).test(plain))
+}
+
 const MONTH_WORD = /^(jan|feb|mar|apr|may|jun|jul|aug|sep|sept|oct|nov|dec)[a-z]*\.?,?$/i
 const NOT_AMOUNT = /^(check|chk|ck|no\.?|num(ber)?|#|unit|suite|ste\.?|invoice|inv\.?|acc(oun)?t\.?|ref|line|page|year|fy|through|ending|ended|building|bldg)[#:.]?$/i
 /**
@@ -223,10 +229,12 @@ export const roundingOf = (p: Pick<Paper, 'amounts' | 'rounding_cents'>) => (p.a
 /**
  * What rounding alone can add up to over these printed amounts. Different amounts do not all lean one way, so many of
  * them allow less than each could be off: 100 different amounts allow $15, not $50. The same amount printed again,
- * such as a rent, is off by the same cents every time, so repeats add up in full.
+ * such as a rent, is off by the same cents every time, so repeats add up in full. A report that cuts cents off is
+ * always short, by half a dollar on average: that half adds up in full too, and only the rest varies.
  */
 export function roundingAllowance(printed: readonly number[], each: number): number {
   if (!each) return 0
+  if (each > 50) return Math.min(printed.length * each, printed.length * (each - 50) + roundingAllowance(printed, 50))
   const times = new Map<number, number>()
   for (const n of printed) times.set(Math.abs(n), (times.get(Math.abs(n)) ?? 0) + 1)
   return Math.floor(Math.min(printed.length, 3 * Math.sqrt([...times.values()].reduce((s, n) => s + n * n, 0))) * each)
@@ -312,7 +320,7 @@ export function checkPaper(p: Paper, setup: Setup): string[] {
   if (p.amounts === 'whole_dollars' && p.kind === 'bank_statement') out.push('a bank statement prints cents; cash is never taken from a rounded amount')
   // Whole dollars that are not marked would pass as exact. Leases, bills and records often state one round amount; reports do not.
   if ((p.amounts ?? 'cents') === 'cents' && ['bank_statement', 'manager_statement', 'loan_statement', 'cpa_schedule', 'tax_return', 'opening_balance'].includes(p.kind)
-    && p.facts.length >= 3 && p.facts.some((f) => amountFields(f).some((k) => amountOf(f, k) !== 0)) && !p.facts.some((f) => /\d\.\d{2}(?!\d)/.test(f.source.quote))) out.push('no amount on it shows cents; say amounts: "whole_dollars" if it is rounded, or "spreadsheet" if its amounts are exact')
+    && p.facts.length >= 3 && p.facts.some((f) => amountFields(f).some((k) => amountOf(f, k) !== 0)) && !p.facts.some((f) => showsCents(f.source.quote, amountFields(f).map((k) => amountOf(f, k))))) out.push('no amount on it shows cents; say amounts: "whole_dollars" if it is rounded, or "spreadsheet" if its amounts are exact')
   if (p.status === 'readable' && !p.facts.length) out.push('nothing was read from it; mark it unreadable or partial and say why')
   if (p.status === 'unreadable' && p.facts.length) out.push('an unreadable paper cannot carry facts; mark it partial')
   const seen = new Set<string>()

@@ -3,7 +3,7 @@
 // read is not cited anywhere. A balance is proved only when some paper states it, or states the period's total, and
 // nothing is known to be missing from it. Everything else says "not checked", on the page itself.
 import { amountOf, isControl, placeOf, roundingAllowance, roundingOf, type Company, type Setup } from './facts'
-import { covers, propertiesOf } from './controls'
+import { isWhole } from './controls'
 import { monthOf, type RebuildResult } from './engine'
 import type { MonthGaps } from './gaps'
 import { lastDay } from './ledger'
@@ -21,6 +21,9 @@ export type Proof = {
 export const missingStatements = (x: { statements: { subject: string; month: string }[] }) => (x.statements.length ? x.statements.map((s) => `bank statement ${s.subject} for ${s.month}`).join(' or ') : "the statement of the company's bank account, which is not set up")
 
 const usd = (cents: number) => `$${(Math.abs(cents) / 100).toLocaleString('en-US', { minimumFractionDigits: 2 })}`
+
+/** An amount added to a rounded balance does not make it exact, so it is given as "about". */
+export const roundedAmount = <T extends { amount_cents: number | null; about_cents?: number }>(x: T, rounding: number): T => (x.amount_cents !== null && rounding ? { ...x, amount_cents: null, about_cents: x.amount_cents } : x)
 
 /** One row for every account with a balance, or whose missing balance is known to be missing. */
 export function proofs(setup: Setup, r: RebuildResult, months: MonthGaps[]): Map<string, Proof[]> {
@@ -61,19 +64,22 @@ export function proofs(setup: Setup, r: RebuildResult, months: MonthGaps[]): Map
         }
         const still = r.tieouts.find((t) => t.company === c.id && t.accounts.length === 1 && t.accounts[0] === a.name && t.date <= e && monthOf(t.date) === g.month && t.unchanged_since)
         const same = still ? `; the same difference as on ${still.unchanged_since}, so what moved since agrees` : ''
-        const missing = gap.get(a.name)
+        const known = gap.get(a.name)
+        const missing = known && roundedAmount(known, own)
         if (missing) return no(missing.about_cents !== undefined ? `about ${usd(missing.about_cents)} ${missing.about_cents > 0 ? 'debit' : 'credit'} is missing (${missing.gaps.join(', ')})${same}` : missing.amount_cents === null ? `something is missing and the amount is not known (${missing.gaps.join(', ')})` : `${usd(missing.amount_cents)} ${missing.amount_cents > 0 ? 'debit' : 'credit'} is missing (${missing.gaps.join(', ')})${same}`)
         const p = proved.get(a.name)
         if (p) return yes(p.fact, p.rounding_cents)
         const here = stated.filter((t) => t.accounts.includes(a.name) && t.date === e)
         const alone = here.find((t) => t.accounts.length === 1)
         if (alone) return alone.unexplained_cents ? no(`${source(alone.fact)} states ${usd(alone.paper_cents)}`) : yes(alone.fact, alone.rounding_cents)
+        // A manager's report states what went through the manager. It is the whole account only when nothing else is missing.
+        const open = g.corrections.length > 0 || g.unplaced.length > 0
+        // A document that sends everything through the manager settles what the bank could hide, and nothing more.
+        const elsewhere = open && (!c.managers.every((m) => m.handles_all) || g.unplaced.some((u) => !u.waiting) || g.corrections.some((k) => ['income', 'expense'].includes(type.get(k.account)!)))
         const total = totals.find((t) => t.account === a.name && t.to === e && t.from === (year > `${c.books_from}-01` ? year : `${c.books_from}-01`))
-        if (total && Math.abs(total.cents - row.net_cents) <= roundingAllowance([...total.printed, ...(x?.printed ?? [])], Math.max(total.each, x?.each ?? 0))) {
-          const holes = total.manager && !c.managers.every((m) => m.handles_all) ? c.bank_accounts.filter((b) => !covers({ ...c, properties: [] }, r.papers.filter((p) => p.company === c.id && p.kind === 'bank_statement' && p.subject === b.key && p.status === 'readable'), total.from, e)) : []
-          if (holes.length) return no(`it agrees with ${source(total.fact)} for what went through the manager; anything paid straight through ${holes.map((b) => b.key).join(', ')} would not show until those bank statements are here`)
-          return yes(total.fact, roundingAllowance(total.printed, total.each) + Math.abs(total.cents - row.net_cents), ', total for the year so far')
-        }
+        const agrees = total && Math.abs(total.cents - row.net_cents) <= roundingAllowance([...total.printed, ...(x?.printed ?? [])], Math.max(total.each, x?.each ?? 0))
+        if (total && agrees && !(elsewhere && total.managed)) return yes(total.fact, Math.max(own, roundingAllowance(total.printed, total.each) + Math.abs(total.cents - row.net_cents)), ', total for the year so far')
+        if (total && agrees) return no(`it agrees with ${source(total.fact)} for what went through the manager; anything paid or received elsewhere would not show until the missing papers are here`)
         const plan = c.loans.filter((l) => l.principal_account === a.name).flatMap((l) => r.papers.filter((p) => p.company === c.id && p.kind === 'amortization_schedule' && p.subject === l.key).flatMap((p) => p.facts.flatMap((f) => (f.type === 'scheduled_payment' && f.balance_cents !== undefined && f.date <= e ? [f] : [])))).sort((p, q) => (p.date < q.date ? 1 : -1))[0]
         const group = here.find((t) => !t.unexplained_cents)
         if (group) return no(`${source(group.fact)} states only its sum with ${group.accounts.filter((n) => n !== a.name).join(', ')}, and the sum agrees`)
@@ -90,21 +96,26 @@ export function proofs(setup: Setup, r: RebuildResult, months: MonthGaps[]): Map
 }
 
 /** What control papers state for an account from January 1 (or the start of the books), debit positive. */
-function yearTotals(c: Company, r: RebuildResult): { account: string; from: string; to: string; cents: number; printed: number[]; each: number; fact: string; /** From a manager's report, which knows only what went through that manager. */ manager: boolean }[] {
-  const out: ReturnType<typeof yearTotals> = []
+function yearTotals(c: Company, r: RebuildResult): { account: string; from: string; to: string; cents: number; printed: number[]; each: number; fact: string; managed: boolean }[] {
+  const out: (ReturnType<typeof yearTotals>[number] & { properties: (string | undefined)[] })[] = []
   for (const p of r.papers) if (p.company === c.id && isControl(p) && p.status === 'readable') {
     const each = roundingOf(p)
-    const add = (account: string | undefined, from: string, to: string, cents: number, fact: string, manager: boolean) => {
+    const add = (account: string | undefined, from: string, to: string, cents: number, fact: string, property: string | undefined, printsTotal = false) => {
       if (!account || !['income', 'expense'].includes(c.accounts.find((a) => a.name === account)?.type ?? '') || lastDay(monthOf(to)) !== to || !(from.endsWith('-01-01') || from === `${c.books_from}-01`)) return
       const x = out.find((t) => t.account === account && t.from === from && t.to === to && t.fact.startsWith(`${p.id}:`))
-      if (x) { x.cents += cents; if (each) x.printed.push(cents) } else out.push({ account, from, to, cents, printed: each ? [cents] : [], each, fact, manager })
+      if (!x) { out.push({ account, from, to, cents, printed: each ? [cents] : [], each, fact, properties: [property], managed: p.kind === 'manager_statement' }); return }
+      if (printsTotal && x.cents === cents && x.properties.length === 1 && x.properties[0] === property) return // the same total, printed twice
+      x.cents += cents
+      x.properties.push(property)
+      if (each) x.printed.push(cents)
     }
-    const whole = propertiesOf(p, c) === null
+    /** The property an amount is for, when it is not for the whole company. A total for some properties proves nothing about the rest. */
+    const of = (f: { property?: string }) => (p.properties && !isWhole(c, p.properties) ? p.properties[0] : f.property)
     for (const f of p.facts) {
-      if (f.type === 'control_total') add(f.account, f.period.from, f.period.to, f.side === 'debit' ? f.amount_cents : -f.amount_cents, f.id, false)
-      else if (whole && f.type === (c.basis === 'accrual' ? 'manager_charge' : 'manager_receipt') && f.period) add(c.categories[f.category], f.period.from, f.period.to, -amountOf(f, 'amount_cents'), f.id, true)
-      else if (whole && f.type === 'manager_payment' && f.period) add(c.categories[f.category], f.period.from, f.period.to, f.amount_cents, f.id, true)
+      if (f.type === 'control_total') add(f.account, f.period.from, f.period.to, f.side === 'debit' ? f.amount_cents : -f.amount_cents, f.id, of(f), true)
+      else if (f.type === (c.basis === 'accrual' ? 'manager_charge' : 'manager_receipt') && f.period) add(c.categories[f.category], f.period.from, f.period.to, -amountOf(f, 'amount_cents'), f.id, of(f))
+      else if (f.type === 'manager_payment' && f.period) add(c.categories[f.category], f.period.from, f.period.to, f.amount_cents, f.id, of(f))
     }
   }
-  return out
+  return out.filter((x) => { const named = x.properties.flatMap((k) => (k ? [k] : [])); return !named.length || isWhole(c, named) })
 }
