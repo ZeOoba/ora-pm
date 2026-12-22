@@ -55,7 +55,7 @@ async function loadEntity(db: Db, id: string) {
 async function loadMonth(db: Db, entityId: string, month: string, chart: ChartAccount[]) {
   const [cents, imports, expl] = await Promise.all([
     db.rpc('qb_compare_month', { p_entity_id: entityId, p_month: month }),
-    db.from('qb_trial_balances').select('id, file_name, imported_by, imported_at').eq('entity_id', entityId).eq('month', month).order('import_no', { ascending: false }).limit(1),
+    db.from('qb_trial_balances').select('id, file_name, imported_by, imported_at').eq('entity_id', entityId).eq('month', month).order('imported_at', { ascending: false }).order('import_no', { ascending: false }).limit(1),
     fetchAllPages<Explanation & { created_by: string; created_at: string }>((after) => {
       let q = db.from('qb_difference_explanations').select('id, account_id, amount_cents, document_name, document_page, reason, created_by, created_at')
         .eq('entity_id', entityId).eq('month', month).is('withdrawn_at', null)
@@ -176,7 +176,12 @@ compareRouter.post('/:entityId/trial-balance', async (c) => {
   if (!entity.data) return c.json({ error: 'Company not found' }, 404)
   const chart = await loadChart(db, id)
   if (chart.error) return dbError(c, chart.error, 'Failed to load accounts')
+  // The same file for two months means one of them is the wrong date, which a file without its title rows cannot show.
+  const hash = await sha256Hex(b.csv)
+  const reused = await db.from('qb_trial_balances').select('month').eq('entity_id', id).eq('file_sha256', hash).neq('month', b.month).limit(1)
+  if (reused.error) return dbError(c, reused.error, 'Failed to check earlier imports')
   const plan = planComparisonImport(b.csv, chart.data, b.month, entity.data.accounting_basis as 'accrual' | 'cash')
+  if (reused.data?.length) plan.errors.push(`this same file was already imported for ${String(reused.data[0].month).slice(0, 7)}; export the trial balance as of ${monthEnd(b.month)}`)
   const lines = plan.lines.map((l) => ({ account_id: l.account_id, debit_cents: l.debit_cents, credit_cents: l.credit_cents }))
   const data = { ...plan, month: b.month, plan_hash: await sha256Hex(JSON.stringify([id, b.month, lines.map((l) => [l.account_id, l.debit_cents, l.credit_cents])])), applied: false, trial_balance_id: null as string | null }
   if (plan.errors.length) return c.json({ error: 'The trial balance cannot be used', data }, 422)
@@ -184,7 +189,7 @@ compareRouter.post('/:entityId/trial-balance', async (c) => {
   if (b.expected_plan_hash !== data.plan_hash) return c.json({ error: 'The file or the chart changed since the preview; preview again', data }, 409)
   const by = c.get('adminEmail')
   if (!by) return c.json({ error: 'Importing needs an identified admin' }, 403)
-  const res = await db.rpc('qb_import_trial_balance', { p_entity_id: id, p_month: b.month, p_file_name: b.file_name, p_file_sha256: await sha256Hex(b.csv), p_imported_by: by, p_lines: lines })
+  const res = await db.rpc('qb_import_trial_balance', { p_entity_id: id, p_month: b.month, p_file_name: b.file_name, p_file_sha256: hash, p_imported_by: by, p_lines: lines })
   if (res.error) return writeError(c, res.error, 'Failed to import the trial balance')
   return c.json({ data: { ...data, applied: true, trial_balance_id: res.data as string } }, 201)
 })

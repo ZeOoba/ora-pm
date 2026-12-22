@@ -60,6 +60,8 @@ export function monthRange(from: string, to: string): string[] {
   }
 }
 /** The bank taking back or correcting an earlier line, as statements word it. */
+/** Money given back for its own reason: a tenant's deposit, an owner's capital, a refund. Not the bank undoing a line. */
+const GIVEN_BACK = /\breturn(ed)? (of )?(capital|premium|equity|(sec(urity)?|tenant) dep)|\b(sec(urity)?|tenant)\b.{0,12}\bdep|\bdeposit (return|refund)|\brefund\b/i
 const REVERSAL = /\b(return(ed)?|rtn|nsf|insufficient|uncollected|unpaid item|dishonou?red|revers(al|ed|e)|charge ?back|correct(ion|ed)|posted in error|bank error|void(ed)?|stop pa(y|id)\w*)\b/i
 /** Moving a company's money to a new account at another bank. */
 const ACCOUNT_MOVE = /\b(clos(e|ed|ing)\s+(withdrawal|balance|acc(oun)?t|entry|debit)|(withdrawal|acc(oun)?t|balance)\s+clos(e|ed|ing|ure)|(new|open(ed|ing)?)\s+(deposit|balance|acc(oun)?t))\b/i
@@ -552,7 +554,7 @@ export function rebuild(setup: Setup, input: Paper[], resolutions: Resolution[] 
     const abs = Math.abs(t.cents)
     const add = (strong: boolean, key: string, fn: () => void) => { if (strong || namesNobody(t.text)) out.push({ strong, key, post: fn }) }
 
-    if (REVERSAL.test(t.text)) {
+    if (REVERSAL.test(t.text) && !GIVEN_BACK.test(t.text)) {
       // The bank took back, or gave back, an earlier line of this account: undo that entry.
       const earlier = txs.filter((o) => o.company === t.company && o.subject === t.subject && o.cents === -t.cents && o.fact !== t.fact && done.has(o.fact) && !returned.has(o.fact) && within(o.date, t.date, 45, 0))
       const alike = (o: Tx) => nameWords(sayNobody(o.text)).some((w) => nameWords(sayNobody(t.text)).includes(w)) || (/\d{3,}/.exec(o.text)?.[0] ?? '-') === /\d{3,}/.exec(t.text)?.[0]

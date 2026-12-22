@@ -110,7 +110,7 @@ export function detect(books: Books, evidence?: Evidence): Finding[] {
       if (kind(e, l) !== 'operating' || l.debit_cents <= 0) continue
       const t = text(e, l)
       if (/distribution (panel|box|cent(er|re)|board|line|system|list|main)|(power|water|electrical|air|mail) distribution|drawing|draw (request|period|schedule)|construction draw|reimburs|refund/.test(t)) continue
-      const says = /\bdistributions?\b|\b(owner|member|partner|investor)s?'?s?\b.{0,20}\b(draw|payout|profits?|payment)\b|\bdraws? (to|for) |return (of|on) capital|profit share/.test(t)
+      const says = /\bdistributions?\b|\b(owner|member|partner|investor)s?'?s?\b.{0,20}\b(draw|payout|profits?|payment)\b|\bdraws? (to|for) |return (of|on) capital|profit share|\b(member|partner|owner|investor)s?'?s? dist\b|\b(transfer|payment|sent) to .{2,40}\bpersonal\b/.test(t)
       const owner = !!e.name && owners.has(nameKey(e.name)) && l.debit_cents >= 100_000 && !/invoice|\binv\b|\bfee\b/.test(t)
       if (!says && !owner) continue
       add({ detector: 'distribution_as_expense', company: c.id, month: monthOf(e.date), entries: [e.id], subject: l.account, amount_cents: l.debit_cents, confidence: says ? 0.95 : 0.6,
@@ -125,8 +125,8 @@ export function detect(books: Books, evidence?: Evidence): Finding[] {
     for (const e of es) for (const l of e.lines) {
       if (kind(e, l) !== 'income' || l.credit_cents <= 0) continue
       const t = text(e, l)
-      if (/forfeit|appl(y|ied)|retain|non-?\s?refundable|interest on|direct deposit|bank deposit|deposit slip|\bkept\b|not (returned|refunded)|damages/.test(t)) continue
-      const says = /(security|damage|sec\.?|refundable|move-?in|pet|key)\s+dep(osit|\b)/.test(t)
+      if (/forfeit|appl(y|ied)|retain|non-?\s?refundable|interest on|(direct|bank|mobile|remote|online|counter|atm|ach) deposit|utility deposit|deposit slip|\bkept\b|not (returned|refunded)|damages/.test(t)) continue
+      const says = /(security|damage|sec\.?|refundable|move-?in|pet|key)\s+dep(osit|\b)|\bsd\b.{0,12}\b(ste|suite|unit|tenant)\b/.test(t)
       const maybe = /\bdeposit\b/.test(t) && /tenant|lease|suite|\bste\b|unit/.test(t)
       const lease = leases.find((f) => f.amount_cents === l.credit_cents && named(f.tenant, t) && daysApart(f.date, e.date) <= 60)
       const usual = es.filter((x) => x !== e && x.name && e.name && nameKey(x.name) === nameKey(e.name) && x.lines.some((y) => y.account === l.account && y.credit_cents === l.credit_cents)).length
@@ -147,7 +147,7 @@ export function detect(books: Books, evidence?: Evidence): Finding[] {
       if (kind(e, l) !== 'operating' || l.debit_cents <= 0) continue
       const t = text(e, l)
       if (/\bfees?\b|\bcharges?\b|analysis|appraisal|inspection|penalt|late interest|interest on (late|delinquent|tax)|\btax(es)?\b|\btitle\b|loan(ed|er)\b|principal (engineer|architect|broker|contact)|statement copy/.test(t)) continue
-      const says = /\b(mortgage|mtg|debt service|loan (payment|pmt|interest|principal)|principal|note payment|interest (on|expense|payment|portion|pmt)|(monthly|term) loan)\b/.test(t)
+      const says = /\b(mortgage|mtg|debt service|loan (payment|pmt|interest|principal)|principal|p ?& ?i|note payment|interest (on|expense|payment|portion|pmt)|(monthly|term) loan)\b/.test(t)
       const lender = !!e.name && lenders.has(nameKey(e.name))
       if (!says && !lender) continue
       const near = statements.filter((s) => daysApart(s.f.date, e.date) <= 12 && s.loan)
@@ -170,9 +170,9 @@ export function detect(books: Books, evidence?: Evidence): Finding[] {
 
   // ── 4. Capital work expensed ────────────────────────────────────────────────────────────────
   function capitalWork(c: BookCompany, es: BookEntry[]) {
-    const object = /\b(roof(ing)?|hvac|rtu|rooftop|furnace|condenser|parking|pav(ing|ement)|asphalt|concrete|electrical|switchgear|panel|plumbing|water heater|boiler|dock|overhead doors?|sprinkler|fire (alarm|system)|windows?|storefront|sewer|lighting|fenc(e|ing)|office|suite|restrooms?|build-?out|leveler|insulation|skylights?)\b/
-    const work = /\b(new|replac(e|ed|ing|ement)|install(ed|ing|ation)?|build-?out|repav(e|ed|ing)|resurfac\w*|renovat\w*|remodel\w*|retrofit\w*|upgrad\w*|construct(ed|ion)?|tear-?off|re-?roof\w*|overlay|conver(t|sion)\w*)\b/
-    const upkeep = /\b(inspect\w*|patch\w*|clean\w*|maint\w*|service (call|contract|agreement|visit)|tune|filters?|snow|lamps?|bulbs?|belts?|lease commission|plan|annual|monthly|quarterly|preventive|warranty|permit renewal|new (lease|tenant|year))\b/
+    const object = /\b(roof(ing)?|re-?roof(ed|ing)?|hvac|rtus?|truck court|demising|tenant improvements?|ti work|rooftop|furnace|condenser|parking|pav(ing|ement)|asphalt|concrete|electrical|switchgear|panel|plumbing|water heater|boiler|dock|overhead doors?|sprinkler|fire (alarm|system)|windows?|storefront|sewer|lighting|fenc(e|ing)|office|suite|restrooms?|build-?out|leveler|insulation|skylights?)\b/
+    const work = /\b(new|replac(e|ed|ing|ement)|install(ed|ing|ation)?|build-?out|repav(e|ed|ing)|resurfac\w*|renovat\w*|remodel\w*|retrofit\w*|upgrad\w*|construct(ed|ion)?|tear-?off|re-?roof\w*|overlay|conver(t|sion)\w*|swap(ped)? out|mill and pave|furnish(ed)? and (set|install(ed)?)|ti work|tenant improvements?)\b/
+    const upkeep = /\b(inspect\w*|patch\w*|clean\w*|maint\w*|service (call|contract|agreement|visit)|tune|filters?|snow|lamps?|bulbs?|belts?|leas(e|ing) commission|commission|study|sealcoat\w*|restrip\w*|plan|annual|monthly|quarterly|preventive|warranty|permit renewal|new (lease|tenant|year))\b/
     const small: { e: BookEntry; l: BookLine; what: string }[] = []
     for (const e of es) for (const l of e.lines) {
       if (kind(e, l) !== 'operating' || l.debit_cents <= 0) continue
@@ -183,7 +183,8 @@ export function detect(books: Books, evidence?: Evidence): Finding[] {
       report([{ e, l }], 0.85, `${usd(l.debit_cents)} in ${l.account} reads as new or replaced work, at or above this company's ${usd(c.capitalize_over_cents)} limit.`)
     }
     const groups = new Map<string, typeof small>()
-    for (const s of small) if (s.e.name) { const k = `${nameKey(s.e.name)}|${s.what}`; groups.set(k, [...(groups.get(k) ?? []), s]) }
+    for (const s of small) if (s.e.name) { const k = `${nameKey(s.e.name)}|${/\b\d+ of (\d+)\b/.exec(text(s.e, s.l))?.[0].replace(/^\d+ /, '') ?? s.what}`; groups.set(k, [...(groups.get(k) ?? []), s]) }
+    // "2 of 3" says which bills belong together better than the words around it do.
     // One vendor can do several jobs: a pause of more than 60 days, or a new "1 of 3", starts another.
     const jobs = [...groups.values()].flatMap((g) => g.reduce<(typeof small)[]>((js, s) => {
       const job = js[js.length - 1]

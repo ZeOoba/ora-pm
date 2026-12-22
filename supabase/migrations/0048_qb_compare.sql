@@ -33,7 +33,7 @@ CREATE TABLE IF NOT EXISTS qb_trial_balances (
   import_txid BIGINT,
   CONSTRAINT qb_trial_balances_entity_id_key UNIQUE (entity_id, id)
 );
-CREATE INDEX IF NOT EXISTS qb_trial_balances_month_idx ON qb_trial_balances (entity_id, month, import_no DESC);
+CREATE INDEX IF NOT EXISTS qb_trial_balances_month_idx ON qb_trial_balances (entity_id, month, imported_at DESC, import_no DESC);
 
 CREATE TABLE IF NOT EXISTS qb_trial_balance_lines (
   trial_balance_id UUID NOT NULL,
@@ -79,7 +79,7 @@ BEGIN
     IF (NEW.month + INTERVAL '1 month')::date > gl_today() THEN
       RAISE EXCEPTION 'gl: % has not ended yet; compare it after month end', to_char(NEW.month, 'FMMonth YYYY') USING ERRCODE = 'check_violation';
     END IF;
-    NEW.imported_at := now();
+    NEW.imported_at := clock_timestamp(); -- decides which import is the latest; import_no can be typed in by direct SQL
     NEW.import_txid := pg_current_xact_id()::text::bigint;
   ELSE
     SELECT import_txid INTO v_txid FROM qb_trial_balances WHERE id = NEW.trial_balance_id;
@@ -223,7 +223,7 @@ AS $$
       UNION ALL
       SELECT l.account_id, 0, l.net_cents, 0
         FROM qb_trial_balance_lines l
-       WHERE l.trial_balance_id = (SELECT t.id FROM qb_trial_balances t WHERE t.entity_id = p_entity_id AND t.month = p_month ORDER BY t.import_no DESC LIMIT 1)
+       WHERE l.trial_balance_id = (SELECT t.id FROM qb_trial_balances t WHERE t.entity_id = p_entity_id AND t.month = p_month ORDER BY t.imported_at DESC, t.import_no DESC LIMIT 1)
       UNION ALL
       SELECT x.account_id, 0, 0, x.amount_cents
         FROM qb_difference_explanations x

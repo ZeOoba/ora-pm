@@ -388,6 +388,15 @@ describe('money the bank takes back', () => {
     const twice = [...r.entries, { ...r.entries.find((e) => e.reverses)!, id: 'again' }]
     expect(() => verifyLedger(twice, r.setup.companies, r.facts)).toThrow(/mirror one earlier entry/)
   })
+  it('does not mistake a deposit or capital given back for the bank undoing the last payment', () => {
+    const l = lease()
+    l.facts.push({ ...l.facts[0], id: 'dep', type: 'lease_deposit', tenant: 'Quill Print', date: '2023-06-01', amount_cents: 1100, source: { ...l.facts[0].source, quote: 'Deposit $11.00' } } as Fact)
+    for (const f of ['category', 'from', 'to', 'monthly_cents']) delete (l.facts[2] as unknown as Record<string, unknown>)[f]
+    const r = run([l, bank([['2024-01-05', 1100, 'ACH QUILL PRINT'], ['2024-01-30', -1100, 'CHECK 81 QUILL PRINT DEPOSIT RETURN']])])
+    expect(r.tb()).toEqual({ Deposits: 1100, Rent: -1000, CAM: -100 })
+    const owner = (kind: string, date: string) => paper('owner_record', JAN, [{ type: 'owner_record', kind, date, amount_cents: 5000, description: 'P Winter' }])
+    expect(run([owner('contribution', '2024-01-03'), owner('distribution', '2024-01-20'), bank([['2024-01-03', 5000, 'WIRE P WINTER CAPITAL'], ['2024-01-20', -5000, 'WIRE P WINTER RETURN OF CAPITAL']])]).tb()).toEqual({ Contrib: -5000, Distrib: 5000 })
+  })
   it('does not guess between two earlier lines', () => {
     const r = run([bank([['2024-01-04', 500, 'DEPOSIT'], ['2024-01-05', 500, 'DEPOSIT'], ['2024-01-09', -500, 'DEPOSITED ITEM RETURNED']])])
     expect(r.unposted.map((u) => u.reason)).toContain('more than one earlier line could be the one this undoes')

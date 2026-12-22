@@ -4,7 +4,7 @@ import { describe, expect, it } from 'vitest'
 import { evaluate } from '../../scripts/rebuild/evaluate'
 
 describe('invented portfolios, wording and seeds never tuned on', () => {
-  const e = evaluate([3001, 3002, 3003], true)
+  const e = evaluate([5001, 5002, 5003], true)
   it('ties every company-month to the cent when every paper is present', () => {
     expect(e.months).toBeGreaterThan(200)
     expect(e.tied).toBe(e.months)
@@ -12,6 +12,13 @@ describe('invented portfolios, wording and seeds never tuned on', () => {
   it('is never wrong without saying so when papers are missing, unreadable or in conflict', () => {
     expect(e.damagedTied).toBeLessThan(e.damagedMonths) // the damage is real
     expect(e.silentlyWrong).toEqual([])
+  })
+  it('names the paper and the accounts behind nearly every month that does not tie', () => {
+    const x = e.explained
+    expect(x.tied + x.toTheCent + x.named + x.unexplained).toBe(x.months)
+    expect((x.toTheCent + x.named) / (x.months - x.tied)).toBeGreaterThan(0.9)
+    // Naming every account would explain anything, so a fair share of what is named must really be affected.
+    expect(x.accountsStatedWrong / x.accountsStated).toBeGreaterThan(0.3)
   })
   it('finds nearly every planted error with few false alarms', () => {
     expect(e.findings.planted).toBeGreaterThan(60)

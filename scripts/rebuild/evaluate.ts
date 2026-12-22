@@ -9,17 +9,15 @@ import { generateWorld, type World } from './generator'
 import { option } from './private-paths'
 import { printExplained, printFindings, scoreExplained, scoreFindings, scoreTrialBalances, type Balances, type ExplainedScore, type FindingScore, type StatedGaps } from './score'
 
-export function rebuiltBalances(setup: Setup, papers: Paper[]): { balances: Map<string, Balances>; incompleteFrom: Map<string, string>; stated: StatedGaps[] } {
+export function rebuiltBalances(setup: Setup, papers: Paper[]): { balances: Map<string, Balances>; stated: (StatedGaps & { state: string })[] } {
   const r = rebuild(setup, papers)
   const balances = new Map<string, Balances>()
-  const incompleteFrom = new Map<string, string>()
   for (const c of setup.companies) {
     const lines = ledgerLines(r.entries, c.id)
     for (const m of monthRange(c.books_from, setup.through)) balances.set(`${c.id}/${m}`, new Map(trialBalanceAt(lines, c, m).map((x) => [x.account, x.net_cents])))
   }
   const months = coverage(setup, r)
-  for (const m of months) if (m.state !== 'complete' && !(incompleteFrom.get(m.company)! <= m.month)) incompleteFrom.set(m.company, m.month)
-  return { balances, incompleteFrom, stated: months }
+  return { balances, stated: months }
 }
 
 export function parseWorld(w: World): { setup: Setup; papers: Paper[] } {
@@ -72,8 +70,9 @@ export function evaluate(seeds: number[], heldOut: boolean): Evaluation {
     const x = scoreExplained(lower(broken.balances), lower(hidden), broken.stated)
     for (const k of ['months', 'tied', 'toTheCent', 'named', 'unexplained', 'carried', 'accountsStated', 'accountsStatedWrong', 'centsOff', 'centsStated', 'doubted'] as const) out.explained[k] += x[k]
     out.explained.open.push(...x.open.map((o) => ({ ...o, company: `${seed}/${o.company}` })))
-    // Wrong is acceptable only when the coverage report says something is missing by then.
-    for (const d of part.differences) if (!(broken.incompleteFrom.get(d.company)! <= d.month)) out.silentlyWrong.push(`seed ${seed} ${d.company} ${d.month} ${d.account}`)
+    // Wrong is acceptable only when that very month is not called complete.
+    const sure = new Set(broken.stated.filter((m) => m.state === 'complete').map((m) => `${m.company}/${m.month}`))
+    for (const d of part.differences) if (sure.has(`${d.company}/${d.month}`)) out.silentlyWrong.push(`seed ${seed} ${d.company} ${d.month} ${d.account}`)
     // Ids are unique only inside one world.
     const tag = <T extends { company: string; entries: string[] }>(x: T): T => ({ ...x, company: `${seed}/${x.company}`, entries: x.entries.map((e) => `${seed}/${e}`) })
     const evidence = { papers, companies: setup.companies }

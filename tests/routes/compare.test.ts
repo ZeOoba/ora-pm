@@ -79,6 +79,16 @@ describe('compare with QuickBooks', () => {
     expect(await bad('2099-01-01', csv({ Checking: 5, Rent: -5 }, 'January 31, 2099'))).toEqual([422, expect.stringContaining('has not ended yet')])
   })
 
+  it('refuses one file for two months, which a file without its title rows would otherwise allow', async () => {
+    await setup()
+    await post('2025-01-05', 1, 6, 500)
+    const bare = csv({ Checking: 500, Rent: -500 }).split('\n').slice(4).join('\n')
+    expect((await importTb('2025-01-01', bare)).status).toBe(201)
+    expect((await importTb('2025-01-01', bare)).status).toBe(201) // the same month again is fine
+    const r = await importTb('2025-02-01', bare)
+    expect([r.status, r.body.data.errors[0]]).toEqual([422, 'this same file was already imported for 2025-01; export the trial balance as of 2025-02-28'])
+  })
+
   it('needs a preview hash, a document, a reason and an account of this company', async () => {
     await setup()
     const text = csv({ Checking: 500, Rent: -500 })
