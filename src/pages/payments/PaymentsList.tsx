@@ -11,6 +11,7 @@ import { useSaveMutation } from '../../lib/mutations'
 import { PageHeader } from '../../components/PageHeader'
 import { Field } from '../../components/form/Field'
 import { TextInput, NumberInput, DateInput, Select, Textarea } from '../../components/form/inputs'
+import { centralToday } from '../books/ar-posting-helpers'
 import { formatCurrency, formatDate } from '../../lib/format'
 import { Badge } from '../../components/ui/Badge'
 import { ReturnPayment } from './ReturnPayment'
@@ -86,8 +87,6 @@ interface FormState {
   notes: string
 }
 
-const today = new Date().toISOString().slice(0, 10)
-
 // OI-082: one dedupe token per form session, sent as idempotency_key. A
 // double-click, a React Query retry, or a resubmit after a network timeout
 // resends the SAME value, so migration 0015's payments_idempotency_key_uniq
@@ -97,14 +96,15 @@ const today = new Date().toISOString().slice(0, 10)
 // one with identical lease/date/amount — gets its own token.
 const newIdempotencyKey = () => `manual:${crypto.randomUUID()}`
 
-const EMPTY: FormState = {
+/** Made when the form is opened or cleared, not when the page loads: a page can stay open overnight. */
+const empty = (): FormState => ({
   lease_id: '',
-  payment_date: today,
+  payment_date: centralToday(),
   amount: '',
   method: 'check',
   check_number: '',
   notes: '',
-}
+})
 
 interface FormErrors {
   lease_id?: string
@@ -129,7 +129,7 @@ function validate(f: FormState): FormErrors {
 export function PaymentsList() {
   const qc = useQueryClient()
   const [showForm, setShowForm] = useState(false)
-  const [form, setForm] = useState<FormState>(EMPTY)
+  const [form, setForm] = useState<FormState>(empty)
   const [errors, setErrors] = useState<FormErrors>({})
   const [idempotencyKey, setIdempotencyKey] = useState<string>(newIdempotencyKey)
   // OI-082 follow-up: a 409 `deduped: true` means this payment is ALREADY
@@ -181,7 +181,7 @@ export function PaymentsList() {
     invalidate: [['payments'], ['ar-aging']],
     onSuccess: () => {
       setInfoMessage(null)
-      setForm(EMPTY)
+      setForm(empty())
       setIdempotencyKey(newIdempotencyKey())
       setShowForm(false)
     },
@@ -196,7 +196,7 @@ export function PaymentsList() {
       qc.invalidateQueries({ queryKey: ['payments'] })
       qc.invalidateQueries({ queryKey: ['ar-aging'] })
       mutation.reset()
-      setForm(EMPTY)
+      setForm(empty())
       setIdempotencyKey(newIdempotencyKey())
       setShowForm(false)
       setInfoMessage('This payment was already recorded — see it in the list below.')
@@ -230,7 +230,7 @@ export function PaymentsList() {
 
   function handleCancel() {
     setShowForm(false)
-    setForm(EMPTY)
+    setForm(empty())
     setIdempotencyKey(newIdempotencyKey())
     setErrors({})
     setInfoMessage(null)

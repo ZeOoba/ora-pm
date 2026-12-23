@@ -5,6 +5,7 @@ import { api } from '../../lib/api'
 import { runExclusive } from '../../lib/run-exclusive'
 import { ConfirmDialog } from '../../components/ConfirmDialog'
 import { useSaveMutation } from '../../lib/mutations'
+import { centralToday } from '../books/ar-posting-helpers'
 import { formatCurrency, formatDate } from '../../lib/format'
 import { PageHeader } from '../../components/PageHeader'
 import { Button } from '../../components/ui/Button'
@@ -34,8 +35,6 @@ const CATEGORY_LABELS: Record<ExpenseCategory, string> = {
   other: 'Other',
 }
 
-const TODAY = new Date().toISOString().slice(0, 10)
-
 interface ExpenseForm {
   property_id: string
   expense_date: string
@@ -54,16 +53,17 @@ interface ExpenseErrors {
   amount?: string
 }
 
-const EMPTY_FORM: ExpenseForm = {
+/** Made when the form is opened or cleared, not when the page loads: a page can stay open overnight. */
+const emptyForm = (): ExpenseForm => ({
   property_id: '',
-  expense_date: TODAY,
+  expense_date: centralToday(),
   category: '',
   vendor: '',
   amount: '',
   recoverable: false,
   invoice_ref: '',
   description: '',
-}
+})
 
 // ── Validation ─────────────────────────────────────────────────────────────
 
@@ -139,7 +139,7 @@ function buildColumns(onDelete: (id: string) => void | Promise<void>) {
 export function ExpensesList() {
   const qc = useQueryClient()
   const [showForm, setShowForm] = useState(false)
-  const [form, setForm] = useState<ExpenseForm>(EMPTY_FORM)
+  const [form, setForm] = useState<ExpenseForm>(emptyForm)
   const [errors, setErrors] = useState<ExpenseErrors>({})
   const [deleteId, setDeleteId] = useState<string | null>(null)
   const [deleting, setDeleting] = useState(false)
@@ -169,7 +169,7 @@ export function ExpensesList() {
     path: '/expenses',
     invalidate: [['expenses']],
     onSuccess: () => {
-      setForm(EMPTY_FORM)
+      setForm(emptyForm())
       setShowForm(false)
       setErrors({})
     },
@@ -226,7 +226,7 @@ export function ExpensesList() {
 
   function handleCancel() {
     setShowForm(false)
-    setForm(EMPTY_FORM)
+    setForm(emptyForm())
     setErrors({})
   }
 
