@@ -354,6 +354,22 @@ describe('a deposit charge', () => {
     await post(co)
     expect((await look([id])).data.problems).toEqual([{ message: expect.stringContaining('already refunded'), page: '/books/deposits' }])
   })
+  it('cash: comes off once that refund was voided, because nothing is owed back any more', async () => {
+    const co = await company('cash')
+    const [owed, refund] = [uuid(), uuid()]
+    await sb.pg.exec(`INSERT INTO gl_accounts (id, entity_id, qb_name, account_type) VALUES ('${owed}', '${co.entity}', 'Due from tenants', 'asset')`)
+    const id = await charge(co.lease, month(1), 500, { type: 'security_deposit' })
+    const check = await pay(co.lease, month(1), 500)
+    await post(co)
+    expect((await sb.client.rpc('deposit_record', { p_id: refund, p_lease_id: co.lease, p_kind: 'refunded', p_event_date: day(1), p_cents: 50000, p_account_id: co.acct.Checking, p_to_lease_id: null, p_reference: null, p_memo: null, p_separate_reason: null, p_by: 't' })).error).toBeNull()
+    expect((await call(`/api/payments/${check}/return`, { body: { returned_on: today, reason: 'Insufficient funds', owe_back_account_id: owed } })).status).toBe(201)
+    await post(co)
+    expect((await sb.client.rpc('deposit_void', { p_id: refund, p_void_date: today, p_reason: 'Refund check was stopped', p_by: 't' })).error).toBeNull()
+    expect(await take([id])).toMatchObject({ status: 200, data: { balance_cents: 0 } })
+    await post(co)
+    expect(await sql(`SELECT gl_account_balance('${co.entity}', '${owed}', '${today}')::int AS owed`)).toEqual([{ owed: 0 }])
+    expect([await bal(co, 'Deposits'), await bal(co, 'Prepaid'), await bal(co, 'Rent')]).toEqual([0, 0, 0])
+  })
 })
 
 describe('late fees', () => {

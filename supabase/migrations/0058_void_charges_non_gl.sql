@@ -208,7 +208,8 @@ BEGIN
   -- 0053: the payment behind a refunded deposit came back, so on a cash basis none of this charge is paid and the check above passes,
   -- but this charge is what asks the tenant for that money.
   IF v_drop = 0 AND EXISTS (SELECT 1 FROM jsonb_array_elements(v_charges) x WHERE x->>'type' = 'security_deposit' AND x->'problem' = 'null')
-     AND EXISTS (SELECT 1 FROM deposit_owed_back o WHERE o.lease_id = v_lease) THEN
+     AND EXISTS (SELECT 1 FROM deposit_owed_back o WHERE o.lease_id = v_lease) -- that decision stays on record after the refund itself is voided
+     AND EXISTS (SELECT 1 FROM deposit_events d WHERE d.lease_id = v_lease AND d.voided_on IS NULL AND d.kind IN ('refunded', 'applied_rent', 'applied_damages', 'transferred_lease', 'transferred_owner')) THEN
     v_problems := v_problems || jsonb_build_object('message', 'This tenant''s deposit was refunded and the payment behind it came back, so the tenant owes that deposit back. This charge is what asks for it, so it cannot come off.', 'page', '/books/deposits');
   END IF;
 
