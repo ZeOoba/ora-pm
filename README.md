@@ -149,7 +149,7 @@ A request that fails a credential check is refused. `/api/health`, not drawn, is
 |---|---|---|
 | `/api/properties`, `/api/units`, `/api/tenants` | `properties.ts`, `units.ts`, `tenants.ts` | Records; tenants also has `/:id/correspondence` and `/:id/portal-preview` |
 | `/api/leases` | `leases.ts` | Records, `/:id/amendments`, `/:id/notices` |
-| `/api/charges`, `/api/payments` | `charges.ts`, `payments.ts` | Ledger posting. `DELETE /api/charges/:id` hard-deletes a manual charge; auto-generated charges, voided charges and CAM true-ups tied to a billed reconciliation are refused |
+| `/api/charges`, `/api/payments` | `charges.ts`, `payments.ts` | Ledger posting. `POST /api/charges/void/preview` and `/void` take charges off a tenant's account (0058): final, dated now, all or nothing, kept in the list. `DELETE /api/charges/:id` hard-deletes a manual charge; auto-generated charges, voided charges and CAM true-ups tied to a billed reconciliation are refused |
 | `/api/cam` | `cam.ts` | `/pool`, `/recoverable-expenses`, `/calculate`, `/:id/prior-estimates`, `/:id/approve` |
 | `/api/expenses`, `/api/budgets` | `expenses.ts`, `budgets.ts` | Operating expenses and budgets |
 | `/api/renewals`, `/api/insurance` | `renewals.ts`, `insurance.ts` | Renewal pipeline, certificate tracking |

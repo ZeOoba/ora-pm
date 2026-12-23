@@ -143,6 +143,16 @@ export const ChargeInsertSchema = z.object({
   idempotency_key: z.string().min(1).optional(),
 })
 
+// Voiding charges (0058). late_fee_ids: the fees the preview offered that the person ticked.
+export const ChargeVoidPreviewSchema = z.object({
+  charge_ids: z.array(z.string().uuid()).min(1).max(200),
+  late_fee_ids: z.array(z.string().uuid()).max(200).default([]),
+}).strict()
+export const ChargeVoidSchema = ChargeVoidPreviewSchema.extend({
+  token: z.string().regex(/^[0-9a-f]{32}$/),
+  reason: z.string().trim().min(1).max(500),
+}).strict()
+
 // Payment — manual (check/wire/other) entry from PaymentsList.tsx only. ACH
 // rows are written by the Stripe webhook (stripe.ts) and autopay cron
 // (cron.ts) straight to the DB, never through this schema. A client-supplied

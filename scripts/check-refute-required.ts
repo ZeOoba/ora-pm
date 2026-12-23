@@ -189,7 +189,7 @@ export const FINANCIAL_SOURCE_PATHS: ReadonlySet<string> = new Set([
 // sweep read).
 // gl_* (B8): the native general ledger's accounts, periods and journal.
 // balance_forwards (0030): the opening-balance adjustment inside ar_ledger.balance.
-export const FINANCIAL_TABLES: readonly string[] = ['charges', 'payments', 'ar_ledger', 'balance_forwards', 'gl_accounts', 'gl_periods', 'gl_journal_entries', 'gl_journal_lines', 'bills', 'bank_transactions', 'deposit_events', 'owner_transfers', 'work_order_charges', 'lease_rent_schedule', 'lease_recurring_charges']
+export const FINANCIAL_TABLES: readonly string[] = ['charges', 'payments', 'ar_ledger', 'balance_forwards', 'gl_accounts', 'gl_periods', 'gl_journal_entries', 'gl_journal_lines', 'bills', 'bank_transactions', 'deposit_events', 'owner_transfers', 'work_order_charges', 'charge_voids', 'lease_rent_schedule', 'lease_recurring_charges']
 
 const MIGRATION_RE = /^supabase\/migrations\/[^/]+\.sql$/
 
