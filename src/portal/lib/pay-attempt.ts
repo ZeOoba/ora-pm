@@ -54,14 +54,15 @@ function startAdvice(err: unknown): string {
  * nobody and the Pay button stayed on "Processing…" for good.
  *
  * `earlierTryUnsure`: an earlier try of the same payment may have gone through. Then that is what the tenant must
- * read, never "no charge was made": they may otherwise pay again some other way.
+ * read: they may otherwise pay again some other way. This page forgets when it is left or reloaded, so every message
+ * speaks of this try only and points to the payment history.
  */
 export async function prepareToPay(
   tenant: { id: string; stripe_customer_id: string | null },
   deps: { api: Pick<typeof portalApi, 'ensureStripeCustomer'>; stripe: Promise<Stripe | null> },
   earlierTryUnsure = false,
 ): Promise<Stripe> {
-  const fail = (what: string, advice: string) => new Error(earlierTryUnsure ? PAYMENT_MAY_BE_PROCESSING_MSG : `${what} No charge was made. ${advice}`)
+  const fail = (what: string, advice: string) => new Error(earlierTryUnsure ? PAYMENT_MAY_BE_PROCESSING_MSG : `${what} This try made no charge. ${advice} If you tried before, check your payment history first.`)
   if (!tenant.stripe_customer_id) {
     try {
       await deps.api.ensureStripeCustomer(tenant.id)
