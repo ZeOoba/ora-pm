@@ -9,10 +9,10 @@ export type CompanyDetail = { entity_id: string; state: string | null; company_t
 export type Property = { id: string; name: string; address: string; city: string; state: string; zip: string | null; total_sf: Num; property_type: string; entity_llc: string | null; gl_entity_id: string | null }
 export type PropertyFact = { property_id: string; year_built: number | null; parcel: string | null; manager: string | null; bought_on: string | null; sold_on: string | null; holding: string | null }
 export type Unit = { id: string; property_id: string; suite: string; sf: Num; status: string }
-export type Tenant = { id: string; name: string; legal_name: string | null; dba: string | null; contact_name: string | null; contact_email: string | null; contact_phone: string | null; billing_address: string | null; guarantor_name: string | null; notes: string | null }
+export type Tenant = { id: string; name: string; legal_name: string | null; dba: string | null; contact_name: string | null; contact_email: string | null; contact_phone: string | null; billing_address: string | null; guarantor_name: string | null; notes: string | null; auth_user_id: string | null }
 export type Lease = {
   id: string; tenant_id: string; unit_id: string; status: string; start_date: string; end_date: string; rent_type: string; base_rent_monthly: Num; cam_estimate_monthly: Num
-  security_deposit: Num; proportionate_share_pct: Num; notes: string | null
+  security_deposit: Num; proportionate_share_pct: Num; notes: string | null; autopay_enabled: boolean | null
 }
 export type RentRow = { id: string; lease_id: string; effective_start: string; effective_end: string; base_rent_monthly: Num; rent_psf_annual: Num; source: string; abstract_id: string | null; note: string | null; superseded_at: string | null }
 export type RecurringRow = { id: string; lease_id: string; type: string; charge_code: string | null; description: string; amount_monthly: Num; effective_start: string; effective_end: string; source: string; abstract_id: string | null; clause_ref: string | null; superseded_at: string | null }
@@ -53,8 +53,8 @@ export async function readState(db: SupabaseClient): Promise<{ state: AppState }
     all<Property>('properties', 'id, name, address, city, state, zip, total_sf, property_type, entity_llc, gl_entity_id'),
     all<PropertyFact>('property_facts', 'property_id, year_built, parcel, manager, bought_on, sold_on, holding', 'property_id'),
     all<Unit>('units', 'id, property_id, suite, sf, status'),
-    all<Tenant>('tenants', 'id, name, legal_name, dba, contact_name, contact_email, contact_phone, billing_address, guarantor_name, notes'),
-    all<Lease>('leases', 'id, tenant_id, unit_id, status, start_date, end_date, rent_type, base_rent_monthly, cam_estimate_monthly, security_deposit, proportionate_share_pct, notes'),
+    all<Tenant>('tenants', 'id, name, legal_name, dba, contact_name, contact_email, contact_phone, billing_address, guarantor_name, notes, auth_user_id'),
+    all<Lease>('leases', 'id, tenant_id, unit_id, status, start_date, end_date, rent_type, base_rent_monthly, cam_estimate_monthly, security_deposit, proportionate_share_pct, notes, autopay_enabled'),
     all<RentRow>('lease_rent_schedule', 'id, lease_id, effective_start, effective_end, base_rent_monthly, rent_psf_annual, source, abstract_id, note, superseded_at'),
     all<RecurringRow>('lease_recurring_charges', 'id, lease_id, type, charge_code, description, amount_monthly, effective_start, effective_end, source, abstract_id, clause_ref, superseded_at'),
     all<ConcessionRow>('lease_concessions', 'id, lease_id, charge_type, period_start, period_end, kind, value, reason, clause_ref, superseded_at'),

@@ -85,11 +85,14 @@ const MAX_CELL = 2000
 const EDGE_L = '(?<![\\p{L}\\p{N}-])'
 const EDGE_R = '(?![\\p{L}\\p{N}]|-[\\p{L}\\p{N}])'
 const DASH = '[-\\u2010-\\u2015\\u2212]'
-const SSN = new RegExp(`${EDGE_L}\\d{3}(?:${DASH}|\\s|\\.)\\d{2}(?:${DASH}|\\s|\\.)\\d{4}${EDGE_R}`, 'u')
-const EIN = new RegExp(`${EDGE_L}\\d{2}(?:${DASH}|\\s)\\d{7}${EDGE_R}`, 'u')
+/** One separator, with or without spaces around it. */
+const GAP = `(?:\\s*(?:${DASH}|[._/])\\s*|\\s+)`
+const SSN = new RegExp(`${EDGE_L}\\d{3}${GAP}\\d{2}${GAP}\\d{4}${EDGE_R}`, 'u')
+const EIN = new RegExp(`${EDGE_L}\\d{2}(?:\\s*${DASH}\\s*|\\s+)\\d{7}${EDGE_R}`, 'u')
+const SPACED = /(?<!\d|\d[ .-])\d(?:[ .-]\d){8,}(?![ .-]?\d)/
 const NINE = new RegExp(`${EDGE_L}\\d{9}${EDGE_R}`, 'u')
 const LONG = new RegExp(`${EDGE_L}\\d(?:[ -]?\\d){11,}${EDGE_R}`, 'u')
-const ACCOUNT = /\b(?:acct|account|a\/c|routing|aba|iban)\b[^\d\n]{0,25}\d(?:[ -]?\d){5,}/i
+const ACCOUNT = /\b(?:acct|account|a\/c|routing|aba|iban|checking|savings|loan (?:no|num|number|id)|loan(?= ?#))\b[^\d\n]{0,25}\d(?:[ -]?\d){5,}/i
 const TAX_WORD = /\b(?:ssn|social security|ein|tin|fein|taxpayer|tax ?id)\b[^\d\n]{0,25}\d(?:[ -]?\d){6,}/i
 
 /**
@@ -102,11 +105,12 @@ export function forbiddenNumber(text: string, column: string, known: string[] = 
   if (PAPER_NAMES.has(column)) return SSN.test(s) ? 'a Social Security number' : null
   if (ACCOUNT.test(s)) return 'a full account number'
   if (column === 'parcel') return null
-  for (const k of known) if (k) s = s.split(k).join(' ')
+  // Only a number as long as a taxpayer id needs the exception. A shorter one ("5") would cut every other number apart.
+  for (const k of known) if (k.replace(/\D/g, '').length >= 9) s = s.split(k).join(' ')
   // Dates, dollar amounts and phone numbers side by side are not one long number.
   s = s.replace(/\b\d{4}-\d{2}-\d{2}\b/g, ' | ').replace(/\$\s?\d[\d,]*(?:\.\d+)?/g, ' | ').replace(/(?<![\d-])(?:\+?1[ .-]?)?\(?\d{3}\)?[ .-]\d{3}[ .-]\d{4}(?![\d-])/g, ' | ')
   if (SSN.test(s)) return 'a Social Security number'
-  if (EIN.test(s) || NINE.test(s)) return 'a taxpayer id'
+  if (EIN.test(s) || NINE.test(s) || SPACED.test(s)) return 'a taxpayer id'
   if (LONG.test(s)) return 'a full account or card number'
   return null
 }
@@ -153,6 +157,13 @@ export function readCell(raw: string, type: CellType): { value: Value } | { prob
   }
 }
 
+/** A name of several words with its words in neighbouring cells ("Blue" | "Heron"). Whole words only, so two ordinary cells rarely meet to make one. */
+function splitTerm(line: string[], terms: string[]): boolean {
+  const words = (s: string) => ` ${s.normalize('NFKD').replace(/\p{M}/gu, '').toLowerCase().replace(/[^\p{L}\p{N}]+/gu, ' ').trim()} `
+  const row = words(line.filter((c) => c.trim()).join(' '))
+  return terms.some((t) => words(t).trim().includes(' ') && row.includes(words(t)))
+}
+
 const kindOf = (name: string): FileKind | null => {
   const base = name.replace(/\\/g, '/').split('/').pop()!.toLowerCase().replace(/\.csv$/, '')
   return (FILE_KINDS as readonly string[]).includes(base) ? base as FileKind : null
@@ -165,6 +176,7 @@ export function readFiles(files: InputFile[], terms: string[]): ParsedFiles {
   let total = 0
   for (const f of [...files].sort((a, b) => a.name.localeCompare(b.name))) {
     if (containsConfidentialTerm(f.name, terms)) { out.blocking.push('The name of one of the files appears to name a confidential matter. Rename it.'); continue }
+    if (forbiddenNumber(f.name, 'name')) { out.blocking.push('The name of one of the files looks like it holds a Social Security, taxpayer or account number. Rename it.'); continue }
     const kind = kindOf(f.name)
     if (!kind) {
       out.files.push({ name: f.name, kind: null, rows: 0 })
@@ -172,6 +184,7 @@ export function readFiles(files: InputFile[], terms: string[]): ParsedFiles {
       continue
     }
     const table = parseCsv(f.text)
+    if ((table[0] ?? []).some((c) => containsConfidentialTerm(c, terms))) { out.blocking.push(`${f.name} has a column that appears to name a confidential matter. Take it out of the file.`); continue }
     if (!table.slice(1).some((r) => r.some((c) => c.trim()))) { out.files.push({ name: f.name, kind, rows: 0 }); continue }
     const header = (table[0] ?? []).map((h) => h.trim().toLowerCase())
     const missing = REQUIRED[kind].filter((c) => !header.includes(c))
@@ -197,7 +210,7 @@ export function readFiles(files: InputFile[], terms: string[]): ParsedFiles {
         continue
       }
       // Every cell goes through the guard, unknown columns too.
-      if (line.some((c) => c.trim() && containsConfidentialTerm(c, terms))) {
+      if (line.some((c) => c.trim() && containsConfidentialTerm(c, terms)) || splitTerm(line, terms)) {
         out.blocking.push(`${f.name} row ${row} appears to name a confidential matter. Take it out of the file. Nothing loads until then.`)
         continue
       }

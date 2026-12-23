@@ -253,6 +253,12 @@ describe('month to month', () => {
     expect(r.choices).toMatchObject([{ column: 'term', picked: 1 }])
     expect(lease(await preview(f, { [find(p, 'lease', tenantName(100)).key]: { picks: { term: 0 } } }), 100).bill).toMatchObject({ after: due(100) })
   })
+  it('a holdover loaded as ended can be extended on its own page', async () => {
+    await load(only(100))
+    const id = await leaseId(100)
+    const r = await sb.request(`/api/leases/${id}/extension/preview`, { body: { expected_end_date: LEASES[100].end, new_end_date: monthEnd(12), rent_steps: [{ effective_start: monthStart(-2), base_rent_monthly: 2000 }] } })
+    expect([r.status, await r.json()]).toMatchObject([200, { data: { next_month: { total: 2000 + LEASES[100].cam } } }])
+  })
   it('no end date and nothing saying month to month is asked', async () => {
     const f = mtm(5, { status: 'active' })
     const p = await preview(f)

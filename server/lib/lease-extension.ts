@@ -202,7 +202,12 @@ export function planLeaseExtension(s: ExtensionState, inp: ExtensionInput, today
 
   // The same engine that posts charges, over the month before the change through the new end.
   const totals = new Map<string, number>()
-  for (let m = monthIndex(before); m <= monthIndex(inp.new_end_date); m++) {
+  // A lease loaded after its term ended carries one rent row, for its last day only, so that no past month can bill
+  // (company-data/lease-rent.ts neverBills). That month is not the extension's to bill either.
+  const lastOld = monthIndex(before)
+  const [one] = activeRent
+  const lastDayOnly = activeRent.length === 1 && one.effective_start === lease.end_date && one.effective_end === lease.end_date && lastOld < monthIndex(from)
+  for (let m = lastDayOnly ? lastOld + 1 : lastOld; m <= monthIndex(inp.new_end_date); m++) {
     const out = computeScheduledLines({ schedule: after, leaseStartDate: lease.start_date, leaseEndDate: inp.new_end_date,
       legacyCamMonthly: plan.cam_today, periodYear: Math.floor(m / 12), periodMonth: (m % 12) + 1 })
     if ('exception' in out) return no(`The rent schedule would not bill for ${periodOf(m)}: ${out.exception.detail}.`)

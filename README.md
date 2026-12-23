@@ -248,6 +248,8 @@ The default **Full abstract** mode extracts the whole lease with a page and quot
 
 - Existing records are matched first. Each row shows as new, same, different (old value beside new), or not matched, and only a person can settle a close match or two papers that disagree. The app's value stays unless someone accepts the file's.
 - Each lease shows what its next bill goes from and to, worked out by the billing engine from the result. Changes start on the first of next month; no earlier month is billed.
+- A month-to-month lease keeps billing until someone enters an end date, and is never listed as expiring (`server/lib/open-end.ts`). It is taken as one only when the papers or a person say so; a tenant who merely stayed past the end is not billed until terms are set.
+- Where papers disagree and someone has weighed it (`why_used` in `conflicts.csv`), the figure loads. If only the owner can say, it loads marked unconfirmed and stays marked on the record until confirmed.
 - `apply_company_load()` (`0056`) writes everything or nothing, to a fixed list of tables and columns. It cannot write a charge, a payment, a ledger entry or a lease's status, and it deletes nothing. The same files a second time change nothing.
 - Loans, the owner's insurance and property tax sit on each property's page. They are records with reminders and post nothing.
 - To try real files privately first: `npx tsx scripts/company-data/load.ts --files <folder> --db <new folder>` runs the same code on a database in a folder. It refuses any address, and any folder inside this repository.

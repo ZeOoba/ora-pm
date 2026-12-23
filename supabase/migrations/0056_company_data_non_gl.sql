@@ -229,7 +229,6 @@ CREATE OR REPLACE FUNCTION apply_company_load(p JSONB) RETURNS JSONB
 LANGUAGE plpgsql
 SET search_path = public, pg_temp
 SET statement_timeout = '120s'
-SET lock_timeout = '15s'
 AS $$
 DECLARE
   v_op JSONB;
@@ -245,6 +244,7 @@ DECLARE
   v_changed INTEGER := 0;
   v_leases UUID[] := '{}';
   v_clash RECORD;
+  v_until TIMESTAMPTZ := clock_timestamp() + INTERVAL '15 seconds';
 BEGIN
   IF p IS NULL OR jsonb_typeof(p->'ops') IS DISTINCT FROM 'array' OR jsonb_typeof(p->'items') IS DISTINCT FROM 'array' OR jsonb_typeof(p->'files') IS DISTINCT FROM 'array'
      OR coalesce(p->>'state', '') = '' OR coalesce(btrim(p->>'loaded_by'), '') = '' THEN
@@ -255,8 +255,22 @@ BEGIN
   END IF;
 
   -- Other writers wait until this load is done or refused. Readers do not.
-  LOCK TABLE gl_entities, properties, units, tenants, leases, lease_rent_schedule, lease_recurring_charges, lease_concessions, lease_provisions, lease_amendments, lease_critical_dates, renewals, balance_forwards,
-    vendors, company_details, property_facts, property_loans, property_insurance_policies, property_tax_bills, property_record_links IN SHARE ROW EXCLUSIVE MODE;
+  -- All of these locks at once or none: a load that waited for one while holding another could deadlock with a billing run
+  -- (0034 locks a unit, then its leases), and Postgres may end the billing run. EXCLUSIVE also waits for row locks taken by
+  -- SELECT ... FOR UPDATE. A balance forward (0030, 0032) locks its lease first, so it waits here too; service_role has no
+  -- right to lock that table itself.
+  LOOP
+    BEGIN
+      LOCK TABLE gl_entities, properties, units, tenants, leases, lease_rent_schedule, lease_recurring_charges, lease_concessions, lease_provisions, lease_amendments, lease_critical_dates, renewals,
+        vendors, company_details, property_facts, property_loans, property_insurance_policies, property_tax_bills, property_record_links IN EXCLUSIVE MODE NOWAIT;
+      EXIT;
+    EXCEPTION WHEN lock_not_available THEN
+      IF clock_timestamp() > v_until THEN
+        RAISE EXCEPTION 'company data: the app is busy with something else, such as a billing run. Nothing was loaded. Try again in a minute.' USING ERRCODE = 'unique_violation';
+      END IF;
+    END;
+    PERFORM pg_sleep(0.1);
+  END LOOP;
   IF company_load_state() <> p->>'state' THEN
     RAISE EXCEPTION 'company data: something in the app changed while this was being prepared. Nothing was loaded. Check the preview again.' USING ERRCODE = 'unique_violation';
   END IF;
@@ -407,6 +421,8 @@ WITH due AS (
       WHERE x.id <> i.id AND property_record_names(x.property_id, x.id, NULL, NULL) IS NOT DISTINCT FROM property_record_names(i.property_id, i.id, NULL, NULL)
         AND (i.property_id IS NOT NULL OR i.covers_several OR x.entity_id = i.entity_id)
         AND lower(btrim(coalesce(x.kind, ''))) = lower(btrim(coalesce(i.kind, ''))) AND x.ends_on > i.ends_on
+        -- A later one, not one that runs beside it.
+        AND (x.starts_on IS NULL OR x.starts_on >= i.ends_on - 31)
     )
 
   UNION ALL
