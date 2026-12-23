@@ -22,9 +22,9 @@ renewalsRouter.get('/', async (c) => {
     .order(lq.sort, { ascending: lq.ascending })
     .order('id')
   if (lq.range) q = q.range(...lq.range)
-  const { data, error, count } = await q
+  const { data, error, count, status: httpStatus } = await q
   if (error) {
-    return listErrorResponse(c, error, 'Failed to load renewals', () =>
+    return listErrorResponse(c, error, httpStatus, 'Failed to load renewals', () =>
       db.from('renewals').select('id', { count: 'exact', head: true }))
   }
   return c.json({ data, total: count ?? 0 })

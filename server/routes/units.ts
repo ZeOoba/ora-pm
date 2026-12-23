@@ -22,9 +22,9 @@ unitsRouter.get('/', async (c) => {
   const ordered = (propertyId ? base.eq('property_id', propertyId) : base)
     .order(lq.sort, { ascending: lq.ascending })
     .order('id')
-  const { data, error, count } = await (lq.range ? ordered.range(...lq.range) : ordered)
+  const { data, error, count, status: httpStatus } = await (lq.range ? ordered.range(...lq.range) : ordered)
   if (error) {
-    return listErrorResponse(c, error, 'Failed to load units', () => {
+    return listErrorResponse(c, error, httpStatus, 'Failed to load units', () => {
       const head = db.from('units').select('id', { count: 'exact', head: true })
       return propertyId ? head.eq('property_id', propertyId) : head
     })

@@ -71,9 +71,9 @@ expensesRouter.get('/', async (c) => {
   // once. If they still differ, return the second read's summed-row count as `total` so `total`
   // and `total_amount` always describe the same set of rows (no extra head-count query needed).
   for (let attempt = 0; ; attempt++) {
-    const { data, error, count } = await readPage()
+    const { data, error, count, status: httpStatus } = await readPage()
     if (error) {
-      return listErrorResponse(c, error, 'Failed to load expenses', () =>
+      return listErrorResponse(c, error, httpStatus, 'Failed to load expenses', () =>
         applyExpenseFilter(db.from('expenses').select('id', { count: 'exact', head: true }), propertyId),
       )
     }

@@ -21,12 +21,12 @@ chargesRouter.get('/', async (c) => {
     defaultDir: 'desc',
   })
   const base = db.from('charges').select('*, leases(tenant_id, tenants(name))', { count: 'exact' })
-  const { data, error, count } = await (leaseId ? base.eq('lease_id', leaseId) : base)
+  const { data, error, count, status: httpStatus } = await (leaseId ? base.eq('lease_id', leaseId) : base)
     .order(lq.sort, { ascending: lq.ascending })
     .order('id')
     .range(...lq.range!)
   if (error) {
-    return listErrorResponse(c, error, 'Failed to load charges', () => {
+    return listErrorResponse(c, error, httpStatus, 'Failed to load charges', () => {
       const head = db.from('charges').select('id', { count: 'exact', head: true })
       return leaseId ? head.eq('lease_id', leaseId) : head
     })

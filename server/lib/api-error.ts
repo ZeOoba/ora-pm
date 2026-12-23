@@ -9,7 +9,8 @@ import type { Context } from 'hono'
 // One exception: a refusal the database raises with a message written for the user, prefixed
 // 'bf: ' (the balance-forward rules, migration 0030 — e.g. a payment dated before a lease's
 // QuickBooks cut-off). It is shown as written (prefix dropped): 409 when the data moved under the
-// request (40001) or a duplicate exists (23505), else 422.
+// request or a duplicate exists (23505), else 422. 40001 is what 0030/0032 raised for moved data until 0043.
+// Never raise 40001 from SQL: PostgREST retries it without end.
 export function userRuleMessage(error: { message?: string } | null | undefined): string | null {
   const m = error?.message ?? ''
   return m.startsWith('bf: ') ? m.slice(4) : null
