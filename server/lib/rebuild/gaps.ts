@@ -143,7 +143,7 @@ export function gaps(setup: Setup, r: RebuildResult, months: CoverageMonth[]): {
         case 'loan_statement': return [loan?.principal_account, loan?.escrow_account, c.roles.loan_interest, ...touched(kind, subject), ...(loan?.escrow_account ? [...owed, ...c.accounts.filter((a) => a.type === 'expense' && /\btax|\binsur/i.test(a.name)).map((a) => a.name)] : [])]
         case 'tax_bill': return bill(/\btax/i)
         case 'insurance_bill': return bill(/insur/i)
-        case 'invoice': return [...(costs.length ? costs : c.accounts.filter((x) => x.type === 'expense').map((x) => x.name)), ...(c.basis === 'accrual' ? [c.roles.payable] : [])]
+        case 'invoice': return [...Object.values(c.categories).filter((a) => type.get(a) === 'expense'), ...(costs.length ? costs : c.accounts.filter((x) => x.type === 'expense').map((x) => x.name)), ...(c.basis === 'accrual' ? [c.roles.payable] : [])]
         case 'lease': return [...touched(kind, null), ...(c.basis === 'accrual' ? [c.roles.receivable] : []), c.categories.rent, c.roles.deposits_held]
         case 'cpa_schedule': return [c.roles.depreciation, c.roles.accumulated_depreciation, c.roles.amortization, c.roles.accumulated_amortization, ...touched(kind, null)]
         case 'amortization_schedule': return [loan?.principal_account, c.roles.loan_interest]
@@ -429,6 +429,8 @@ export function gaps(setup: Setup, r: RebuildResult, months: CoverageMonth[]): {
         const f = p.facts.find((x) => (x.type === 'opening_line' && k === '') || ((x.type === 'cpa_line' || (x.type === 'closing_line' && !x.shared_with)) && `${x.type}|${x.entry}` === k))! as Extract<Fact, { type: 'opening_line' | 'cpa_line' | 'closing_line' }>
         const g = groups.get(`${f.source.document}|${r.unposted.find((u) => u.fact === f.id)?.reason}`)?.gap
         if (!g || (f.type === 'closing_line' && !/ do not balance/.test(g.paper))) continue
+        // A line skipped on an opening sheet is an account it does not show. There may be more than one.
+        if (f.type === 'opening_line') { const on = new Set(p.facts.flatMap((x) => (x.type === 'opening_line' ? [x.account] : []))); g.effects.push(...unknown(c.accounts.filter((a) => !['income', 'expense'].includes(a.type) && !on.has(a.name) && a.name !== c.roles.retained_earnings && a.name !== c.roles.manager_clearing).map((a) => a.name), f.date)) }
         g.unplaced.push({ amount_cents: -net, from: f.date < start ? start : f.date, to: null })
         g.paper += `; the lines read are ${usd(net)} short on the ${net < 0 ? 'debit' : 'credit'} side, so a line was skipped or misread`
       }
@@ -523,7 +525,9 @@ export function gaps(setup: Setup, r: RebuildResult, months: CoverageMonth[]): {
           if (got - billed > most) { if (most) rises++; most = got - billed }
           if (got - before > billed + (t.billed.get(monthOf(addDays(`${m}-28`, 5))) ?? 0)) over = true
         }
-        if (over && rises >= 2 && first) add({ month: first, status: 'missing', paper: `a charge on the lease for ${t.name}: it paid ${usd(got)} by the end of these books and the papers read billed ${usd(billed)}; a line of the lease may not have been read`, document: null, effects: unknown([c.roles.receivable, ...Object.values(c.categories).filter((a) => type.get(a) === 'income')], `${first}-01`, null, lastDay(setup.through)), unplaced: [] })
+        // The line may be missing for as long as the lease has run; the first extra money can come a month late.
+        const began = [...t.billed.keys(), first ?? '9999-12'].sort().find((m) => m >= c.books_from) ?? first!
+        if (over && rises >= 2 && first) add({ month: began, status: 'missing', paper: `a charge on the lease for ${t.name}: it paid ${usd(got)} by the end of these books and the papers read billed ${usd(billed)}; a line of the lease may not have been read`, document: null, effects: unknown([c.roles.receivable, ...Object.values(c.categories).filter((a) => type.get(a) === 'income')], `${began}-01`, null, lastDay(setup.through)), unplaced: [] })
       }
       // A vendor that billed in each of the last six months and not in this one. If the bill exists, its payment shows it within weeks.
       const vendors = new Map<string, { name: string; category: string; months: Set<string> }>()

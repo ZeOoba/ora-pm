@@ -189,6 +189,18 @@ describe('papers that say one thing twice, or share a name', () => {
 })
 
 describe('a wrong balance nothing named', () => {
+  it('two lines skipped on one opening sheet: the accounts it does not show are named', () => {
+    const o = (account: string, side: string, amount_cents: number) => ({ type: 'opening_line', date: '2022-12-31', account, side, amount_cents })
+    const x = run([doc('o', 'opening_balance', '2022-12-31', '2022-12-31', [o('Checking', 'debit', 50005), o('Capital', 'credit', 950005)])], NO_MANAGER, '2023-01')
+    const named = x.at('2023-01').corrections.map((k) => k.account)
+    expect(named).toEqual(expect.arrayContaining(['Escrow', 'Mortgage', 'Deposits']))
+    expect(named).not.toContain('Rent')
+    expect(x.at('2023-01').unplaced.map((u) => u.amount_cents)).toEqual([900000])
+  })
+  it('the cost on an unreadable invoice, in a category no other bill has', () => {
+    const x = run([owner('2023-01-03', 900011), bank('2023-01', 0, [IN]), invoice('A1', 'Orchid Roofing', '2023-01-05', 5005, 'repairs'), { ...invoice('A2', 'Fennel Waterworks', '2023-01-06', 5005, 'water'), status: 'unreadable', facts: [], note: 'the scan is black' }], { ...NO_MANAGER, basis: 'accrual' }, '2023-01')
+    expect(x.at('2023-01').corrections.map((k) => k.account)).toContain('Water')
+  })
   it('rent of a missing month, when a later month of the same year report was misread', () => {
     const m = (k: string, open: number, close: number) => pl(k, [['rent', 100011]], {}, [held(k, open, 'opening'), held(k, close)])
     const year = longReport('y', '2023-01-01', '2023-04-30', [['rent', 400044]])
