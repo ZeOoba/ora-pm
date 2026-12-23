@@ -1171,6 +1171,21 @@ describe('POST /api/cron/monthly-billing', () => {
     expect(body.skipped).toBeGreaterThanOrEqual(ZERO_DEBIT_COUNT)
   })
 
+  // A declined debit leaves its lease owing, first in id order, so eight of them took every slot of every later call.
+  // On Cloudflare's Free plan fewer debits fit one call, so about six were enough.
+  it('tries leases whose debit was declined after the ones not tried yet', async () => {
+    const declined = Array.from({ length: 9 }, (_, i) => autopayLease(`a_declined_${i}`))
+    const good = Array.from({ length: 3 }, (_, i) => autopayLease(`b_good_${i}`))
+    state.leases = [...declined, ...good]
+    mockStripe.paymentIntents.create.mockImplementation(async (p: { metadata: { lease_id: string } }) => {
+      if (p.metadata.lease_id.startsWith('a_')) throw new Stripe.errors.StripeCardError({ type: 'card_error', message: 'declined' } as never)
+      return { id: `pi_${p.metadata.lease_id}`, status: 'processing' }
+    })
+    expect((await (await postBilling()).json() as { remaining: number }).remaining).toBe(4)
+    await postBilling()
+    expect(state.payments.filter((p) => p.stripe_status === 'processing').map((p) => p.lease_id).sort()).toEqual(['b_good_0', 'b_good_1', 'b_good_2'])
+  })
+
   it('never debits blind: a failed bulk prior-autopay pre-check skips the ENTIRE autopay phase, returns HTTP 500, and reports the full batch as remaining', async () => {
     state.leases = [AUTOPAY_LEASE, { ...AUTOPAY_LEASE, id: 'lease_2', tenants: { id: 't2', stripe_customer_id: 'cus_2' } }]
     state.priorAutopayCheckError = { message: 'timeout' }

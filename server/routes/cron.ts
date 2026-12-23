@@ -769,7 +769,9 @@ cronRouter.post('/monthly-billing', async (c) => {
       // A row stamped for ANOTHER autopay_period (last month's catch-up debit, dated this month)
       // pays that period, not this one — counting it here would skip this period's rent.
       const paidByLease = new Map<string, number>()
+      const declinedBefore = new Set<string>()
       for (const p of periodPaymentsRes.data as { lease_id: string; amount: number; method: string; stripe_status?: string; autopay_period?: string | null }[]) {
+        if (p.method === 'ach_stripe' && p.stripe_status === 'failed') declinedBefore.add(p.lease_id)
         if (p.autopay_period != null && p.autopay_period !== periodStartStr) continue
         const counts = paymentCounts({ method: p.method, stripe_status: p.stripe_status ?? null }) // a returned check paid nothing (0053)
         const inFlight = p.method === 'ach_stripe' && (p.stripe_status === 'pending' || p.stripe_status === 'processing')
@@ -797,6 +799,8 @@ cronRouter.post('/monthly-billing', async (c) => {
         }
       }
 
+      // A lease whose debit failed this month goes last, or a few of them would take every slot of every later call.
+      needsDebit.sort((a, b) => Number(declinedBefore.has(a.id)) - Number(declinedBefore.has(b.id)))
       const toProcess = needsDebit.slice(0, AUTOPAY_BATCH_LIMIT)
       remaining += needsDebit.length - toProcess.length
 
