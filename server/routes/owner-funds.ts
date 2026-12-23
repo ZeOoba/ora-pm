@@ -1,4 +1,4 @@
-// Owner funds API (0046, admin-only): ownership, transfers between companies, contributions, distributions,
+// Owner funds API (0047, admin-only): ownership, transfers between companies, contributions, distributions,
 // the affiliate report and the member capital report. FINANCIAL-DECISION CODE (refute-gated). Each write is one
 // database function that records and posts every side in one transaction. Nothing here moves money.
 import { Hono, type Context } from 'hono'

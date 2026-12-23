@@ -92,7 +92,7 @@ expensesRouter.post('/', async (c) => {
   const parsed = ExpenseInsertSchema.safeParse(raw)
   if (!parsed.success) return c.json({ error: parsed.error.flatten().fieldErrors }, 422)
   const { data, error } = await db.from('expenses').insert(parsed.data).select().single()
-  // glRuleMessage: a rule about bills (0044), written for the user; anything else stays generic.
+  // glRuleMessage: a rule about bills (0045), written for the user; anything else stays generic.
   if (error) return c.json({ error: glRuleMessage(error) ?? 'Failed to create expense' }, 400)
   return c.json({ data }, 201)
 })

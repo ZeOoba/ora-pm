@@ -40,7 +40,7 @@ expect "endpoint not deployed yet (404) fails and says so" nonzero "has no maint
 stub '<!doctype html><title>BODY_MARKER</title>' 200
 expect "the app page instead of the endpoint (200 HTML) fails and says so" nonzero "does not have this endpoint yet"
 stub '{"error":"Failed to create scheduled maintenance"}' 500
-expect "migration not applied (500) fails and names it" nonzero "apply migration 0047"
+expect "migration not applied (500) fails and names it" nonzero "apply migration 0048"
 
 stub '{"error":"BODY_MARKER"}' 401
 expect "wrong secret (401) fails and names it" nonzero "ORA_PM_CRON_SECRET differs"

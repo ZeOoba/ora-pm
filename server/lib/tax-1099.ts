@@ -14,7 +14,7 @@
 //   * Rent paid to a real estate agent or property manager is not reported by the payer (same instructions, box 1):
 //     code those lines "Not reported".
 //   * A form is also due, whatever the amount, when backup withholding was taken; the app does not record withholding.
-//   * One company paying another's bill (0051). The payer for reporting is whoever makes the payment, if it performs
+//   * One company paying another's bill (0052). The payer for reporting is whoever makes the payment, if it performs
 //     "management or oversight functions in connection with the payment" or has "a significant economic interest in the
 //     payment"; only writing checks at another's direction is not oversight, and then the company whose bill it was
 //     reports. When both qualify, the one closest to the vendor reports unless they agree otherwise in writing.

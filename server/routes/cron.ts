@@ -762,7 +762,7 @@ cronRouter.post('/monthly-billing', async (c) => {
       const paidByLease = new Map<string, number>()
       for (const p of periodPaymentsRes.data as { lease_id: string; amount: number; method: string; stripe_status?: string; autopay_period?: string | null }[]) {
         if (p.autopay_period != null && p.autopay_period !== periodStartStr) continue
-        const counts = paymentCounts({ method: p.method, stripe_status: p.stripe_status ?? null }) // a returned check paid nothing (0052)
+        const counts = paymentCounts({ method: p.method, stripe_status: p.stripe_status ?? null }) // a returned check paid nothing (0053)
         const inFlight = p.method === 'ach_stripe' && (p.stripe_status === 'pending' || p.stripe_status === 'processing')
         if (counts || inFlight) paidByLease.set(p.lease_id, (paidByLease.get(p.lease_id) ?? 0) + Number(p.amount))
       }
@@ -1239,7 +1239,7 @@ cronRouter.post('/delinquency-check', async (c) => {
   // zero fees. The delinquency list is still computed and returned (flagged) so the digest shows
   // what WOULD have fired.
   //   - "Qualifying" = the SAME predicate ar_ledger's payment_totals sums (migration 0010, copied
-  //     verbatim by 0011): check/wire/other unless the bank returned it (0052); ach_stripe only when
+  //     verbatim by 0011): check/wire/other unless the bank returned it (0053); ach_stripe only when
   //     stripe_status='succeeded'.
   //     Autopay (monthly-billing above) inserts ach_stripe rows as `processing` on the 1st and the
   //     portal (stripe.ts) inserts intents as pending; if those later fail/return they never reduce
@@ -1380,7 +1380,7 @@ cronRouter.post('/delinquency-check', async (c) => {
     }
   }
 
-  // A check, wire or other payment the bank returned (0052) makes its rent overdue again from the original
+  // A check, wire or other payment the bank returned (0053) makes its rent overdue again from the original
   // due date. The tenant gets the grace window again, once, from the return date: what the return put back is
   // "recent" until then (return-grace.ts). The same for an online payment that had cleared and was then returned
   // or disputed. First which leases may have one, usually none; then all their payments, because one received
@@ -1512,7 +1512,7 @@ cronRouter.post('/delinquency-check', async (c) => {
 })
 
 // POST /api/cron/maintenance-schedules: creates the work orders that recurring maintenance has made
-// due (0047). Each due date creates one work order, ever, so a repeated or late call is safe.
+// due (0048). Each due date creates one work order, ever, so a repeated or late call is safe.
 cronRouter.post('/maintenance-schedules', async (c) => {
   const { data, error } = await getDb(c.env).rpc('wo_run_schedules', { p_as_of: ledgerToday(), p_expected: null, p_actor: 'daily run' })
   if (error) return dbError(c, error, 'Failed to create scheduled maintenance')

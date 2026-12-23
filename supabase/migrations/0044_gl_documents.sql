@@ -1,4 +1,4 @@
--- 0043: document postings — the shared foundation for bills, bank items, deposits, transfers,
+-- 0044: document postings — the shared foundation for bills, bank items, deposits, transfers,
 -- distributions and every later subledger, plus vendors, account roles and account-month totals.
 --
 -- 0028/0029 link tenant charges and payments to the journal with their own tables. Every other
@@ -163,7 +163,7 @@ BEGIN
     SELECT role FROM gl_account_roles WHERE entity_id = NEW.entity_id AND account_id = NEW.account_id
     UNION ALL SELECT role FROM gl_ar_accounts WHERE entity_id = NEW.entity_id AND account_id = NEW.account_id) x
    WHERE x.role <> NEW.role AND (x.role = ANY (v_kept) OR NEW.role = ANY (v_kept))
-     -- 0046 S1: deposits held and the tenant-side deposit role are the same account.
+     -- 0047 S1: deposits held and the tenant-side deposit role are the same account.
      AND NOT (x.role IN ('deposits_held', 'security_deposit') AND NEW.role IN ('deposits_held', 'security_deposit'))
    ORDER BY 1 LIMIT 1;
   IF v_other IS NOT NULL THEN

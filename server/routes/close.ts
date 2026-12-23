@@ -1,5 +1,5 @@
 // Month-end close API (admin-only). FINANCIAL-DECISION CODE (refute-gated). Every rule lives in
-// migration 0048; these routes validate input, say who is acting, and allow signing only to
+// migration 0049; these routes validate input, say who is acting, and allow signing only to
 // GL_PERIOD_LOCK_EMAILS, because signing locks the month for good.
 import { Hono, type Context } from 'hono'
 import type { z } from 'zod'

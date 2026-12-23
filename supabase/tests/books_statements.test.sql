@@ -1,5 +1,5 @@
 -- Financial statements (server/routes/gl-reports.ts) read
--- gl_account_totals (0050). This checks it against 0043's gl_account_months, on real Postgres, as service_role.
+-- gl_account_totals (0051). This checks it against 0044's gl_account_months, on real Postgres, as service_role.
 \set ON_ERROR_STOP on
 SET client_min_messages = notice;
 INSERT INTO gl_entities (id, name, accounting_basis, ledger_start_date) VALUES ('5a000000-0000-0000-0000-000000000001', 'Statement Test LLC', 'accrual', '2026-02-01');
@@ -52,7 +52,7 @@ BEGIN
   END IF;
   RAISE NOTICE 'ok: books_statements one row per account and month';
 
-  -- 0050: one call returns the same totals as a separate read of each part, a day either side of a cut.
+  -- 0051: one call returns the same totals as a separate read of each part, a day either side of a cut.
   SELECT string_agg(x.a || ':' || x.s || ':' || x.dr || ':' || x.cr, ',' ORDER BY x.a, x.s) INTO whole
     FROM (SELECT t.v ->> 0 AS a, t.v ->> 1 AS s, t.v ->> 2 AS dr, t.v ->> 3 AS cr FROM jsonb_array_elements(gl_account_totals(ARRAY[e], ARRAY['2000-01-01', '2026-02-15', '2026-03-01']::date[], '2026-03-31')) AS t(v)) x;
   SELECT string_agg(y.account_id || ':' || y.s || ':' || y.dr || ':' || y.cr, ',' ORDER BY y.account_id::text, y.s) INTO split FROM (

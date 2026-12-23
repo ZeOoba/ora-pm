@@ -5,7 +5,7 @@
 # scripts/delinquency-backup.sh.
 #
 # Safe to run any number of times a day: each due date of a schedule creates one work order, ever
-# (0047), so a second run creates 0. A missed day is caught up by the next run. It contacts no tenant
+# (0048), so a second run creates 0. A missed day is caught up by the next run. It contacts no tenant
 # and no vendor: the endpoint only writes work orders, which staff see in the app.
 #
 # The response body is never printed (this repo is public, so is the log). Only the counter is.
@@ -34,12 +34,12 @@ case "$code" in
     # Fixed texts chosen by the status code and by silent matches on the body, never the body itself.
     # Here-strings, not pipes, feed `grep -q` so pipefail cannot turn an early-exit match into a miss.
     if [ "$code" = 404 ]; then
-      echo "::error::HTTP 404 = the production app has no maintenance-schedules endpoint. Deploy the version that adds it (main), after applying migration 0047."
+      echo "::error::HTTP 404 = the production app has no maintenance-schedules endpoint. Deploy the version that adds it (main), after applying migration 0048."
     elif [ "$code" = 401 ]; then
       echo "::error::HTTP 401 = the repo secret ORA_PM_CRON_SECRET differs from the CRON_SECRET of the production app (README, Rotating CRON_SECRET)."
     elif grep -qF 'Failed to create scheduled maintenance' <<< "$body"; then
       # The route's own message for any database error it does not explain, a missing function included.
-      echo "::error::The app ran but the database refused. If this is the first run, apply migration 0047 (supabase/migrations/0047_work_orders.sql). Otherwise read the Pages Functions log and check that the Supabase project is not paused."
+      echo "::error::The app ran but the database refused. If this is the first run, apply migration 0048 (supabase/migrations/0048_work_orders.sql). Otherwise read the Pages Functions log and check that the Supabase project is not paused."
     fi
     cf=$(grep -oE 'error code: 1[0-9]{3}([^0-9.]|$)' <<< "$body" | head -n1 | grep -oE '1[0-9]{3}' || true)
     if [ -n "$cf" ]; then

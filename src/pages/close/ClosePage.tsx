@@ -1,5 +1,5 @@
 // Books › Month-end close. One screen for every company: what is done, what is blocking and when each
-// month closed. The database runs the checks and refuses a sign-off that is not ready (migration 0048);
+// month closed. The database runs the checks and refuses a sign-off that is not ready (migration 0049);
 // this page shows them and links each open one to the page that fixes it.
 import { useState } from 'react'
 import { useMutation, useQuery } from '@tanstack/react-query'

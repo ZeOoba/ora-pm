@@ -712,7 +712,7 @@ describe('POST /api/cron/delinquency-check', () => {
       await expectLive(insertSpy)
     })
 
-    it.each(['check', 'wire', 'other'])('does NOT treat a %s the bank returned as a live feed (0052)', async (method) => {
+    it.each(['check', 'wire', 'other'])('does NOT treat a %s the bank returned as a live feed (0053)', async (method) => {
       const insertSpy = vi.fn().mockResolvedValue({ error: null })
       installDb([{ payment_date: daysAgo(10), method, stripe_status: 'returned' }], insertSpy)
       await expectAbsent(insertSpy, 1)

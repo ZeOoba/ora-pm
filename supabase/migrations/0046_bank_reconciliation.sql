@@ -1,4 +1,4 @@
--- 0045: bank accounts, statement lines, matching and reconciliation.
+-- 0046: bank accounts, statement lines, matching and reconciliation.
 --
 -- Money rules, enforced in the database (direct service_role SQL included):
 --   K1. A bank account is one asset account of one company, used by no other bank account and by no
@@ -25,7 +25,7 @@
 --   K8. Every writer first takes the company's gl_entities row FOR SHARE, and every table close_check_bank
 --       reads carries a foreign key to it, so nothing here changes while a month-end close is being signed.
 --
--- ORDERING: requires 0023, 0025, 0027-0029, 0032, 0043. Independent of 0044. Re-runnable.
+-- ORDERING: requires 0023, 0025, 0027-0029, 0032, 0044. Independent of 0045. Re-runnable.
 
 -- ── Tables ─────────────────────────────────────────────────────────────────────────────────────
 CREATE TABLE IF NOT EXISTS bank_accounts (
@@ -394,7 +394,7 @@ LANGUAGE sql STABLE
 SET search_path = public, pg_temp
 AS $$ SELECT account_id FROM gl_ar_accounts WHERE entity_id = p_entity_id AND role = 'undeposited_funds' $$;
 
--- A security deposit applied to rent (0046) passes through Undeposited Funds without touching a bank: a
+-- A security deposit applied to rent (0047) passes through Undeposited Funds without touching a bank: a
 -- payments row keyed 'deposit-apply:<deposit event>' puts it in, and the deposit's own entry takes it out.
 -- Neither side is ever part of a bank deposit.
 CREATE OR REPLACE FUNCTION bank_never_deposited(p_entry_id UUID) RETURNS BOOLEAN

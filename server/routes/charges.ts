@@ -56,7 +56,7 @@ chargesRouter.post('/', async (c) => {
         + 'Post an adjustment as type "other" instead.',
     }, 422)
   }
-  // Work-order chargebacks are posted only from the work order (0047); a hand-made key would block one.
+  // Work-order chargebacks are posted only from the work order (0048); a hand-made key would block one.
   if (parsed.data.idempotency_key?.startsWith('work_order:')) {
     return c.json({ error: 'Repair charges are added from the work order itself.' }, 422)
   }
@@ -103,7 +103,7 @@ chargesRouter.delete('/:id', async (c) => {
   if (camGuard.kind === 'refuse') return c.json({ error: camGuard.reason }, camGuard.status)
   const { error } = await db.from('charges').delete().eq('id', c.req.param('id'))
   if (error) {
-    // The ledger's and the work order's own refusals (0028, 0047) say what to do instead.
+    // The ledger's and the work order's own refusals (0028, 0048) say what to do instead.
     const rule = glRuleMessage(error)
     return rule ? c.json({ error: rule }, 409) : dbError(c, error, 'Failed to delete charge')
   }

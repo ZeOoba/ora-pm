@@ -1,4 +1,4 @@
--- 0049: QuickBooks comparison. Runs after the gl_* suites (scripts/verify-gl-sql.sh), as service_role.
+-- 0050: QuickBooks comparison. Runs after the gl_* suites (scripts/verify-gl-sql.sh), as service_role.
 \set ON_ERROR_STOP on
 SET client_min_messages = notice;
 INSERT INTO gl_entities (id, name, accounting_basis, ledger_start_date) VALUES

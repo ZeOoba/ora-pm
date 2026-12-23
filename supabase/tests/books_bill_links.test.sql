@@ -1,4 +1,4 @@
--- 0051: bills paid by another company; work order costs on bills. Runs after the gl_* suites, as service_role.
+-- 0052: bills paid by another company; work order costs on bills. Runs after the gl_* suites, as service_role.
 \set ON_ERROR_STOP on
 SET client_min_messages = notice;
 CREATE OR REPLACE FUNCTION pg_temp.must_fail(p_label TEXT, p_sql TEXT, p_like TEXT) RETURNS void LANGUAGE plpgsql AS $$
@@ -195,7 +195,7 @@ BEGIN
   RAISE NOTICE 'books_bill_links: all checks passed';
 END $$;
 
--- ── The same repair recovered twice: review of 0051 ──
+-- ── The same repair recovered twice: review of 0052 ──
 CREATE OR REPLACE FUNCTION pg_temp.done_wo(p_title TEXT) RETURNS UUID LANGUAGE plpgsql AS $$
 DECLARE w UUID; s TEXT;
 BEGIN

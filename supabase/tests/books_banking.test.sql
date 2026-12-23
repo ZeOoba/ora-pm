@@ -1,4 +1,4 @@
--- 0045: bank accounts, statement lines, matching, reconciliation. As service_role (scripts/verify-gl-sql.sh).
+-- 0046: bank accounts, statement lines, matching, reconciliation. As service_role (scripts/verify-gl-sql.sh).
 \set ON_ERROR_STOP on
 SET client_min_messages = notice;
 CREATE OR REPLACE FUNCTION pg_temp.must_fail(p_label TEXT, p_sql TEXT, p_like TEXT) RETURNS void LANGUAGE plpgsql AS $$

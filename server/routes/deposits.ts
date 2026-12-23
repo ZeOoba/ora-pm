@@ -1,4 +1,4 @@
-// Security deposits API (0046, admin-only). FINANCIAL-DECISION CODE (refute-gated). Every write is one
+// Security deposits API (0047, admin-only). FINANCIAL-DECISION CODE (refute-gated). Every write is one
 // database function, which records and posts in one transaction and enforces every rule; these routes
 // validate the request and report. Nothing here moves money: a record says what a person did at the bank.
 import { Hono, type Context } from 'hono'

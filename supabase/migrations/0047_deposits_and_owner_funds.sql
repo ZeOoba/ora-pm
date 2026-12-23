@@ -1,7 +1,7 @@
--- 0046: security deposits (deposit_events) and owner funds (owner_transfers).
+-- 0047: security deposits (deposit_events) and owner funds (owner_transfers).
 --
 -- Everything here RECORDS what a person did at the bank. Nothing moves money. Every journal effect goes
--- through 0043 (gl_post_document / gl_void_document), in the transaction that writes the record.
+-- through 0044 (gl_post_document / gl_void_document), in the transaction that writes the record.
 --
 -- ══ SECURITY DEPOSITS: how this ledger and tenant billing (0028/0029/0032) coexist ═════════════
 -- A deposit can enter the books by two doors, and each dollar uses exactly one:
@@ -11,7 +11,7 @@
 --       the old books, taken directly) and for everything that happens to a deposit afterwards.
 -- The per-lease register (deposit_movements) is the UNION of both, and door (1) is only READ, from the
 -- tenant-activity journal lines on the deposits account. It is never copied into deposit_events, so a
--- billed deposit cannot be counted twice. One account serves both doors: deposits_held (0043) and the
+-- billed deposit cannot be counted twice. One account serves both doors: deposits_held (0044) and the
 -- tenant-side security_deposit role (0028) must be the same account (S1).
 --   Accrual LLC. Billing posts Dr AR / Cr deposits, so the account (and the register) holds the deposit
 --     when it is BILLED. The part not yet paid is 'billed, not collected' (deposit_unpaid: payments pay
@@ -64,7 +64,7 @@
 --         loan       payer Dr due from / Cr bank     receiver Dr bank / Cr due to
 --         repayment  payer Dr due to / Cr bank       receiver Dr bank / Cr due from
 --         equity     payer Dr distributions / Cr bank   receiver Dr bank / Cr contributions (per member)
---   W2  Distributions and contributions post one line per member to equity roles only (0043 D6 checks the
+--   W2  Distributions and contributions post one line per member to equity roles only (0044 D6 checks the
 --       account type). An expense account can never be reached.
 --   W3  Amounts split by the percentages in effect on the date, to the cent, by largest remainder (then
 --       larger share, then id). A different split needs a written reason. Both sides of an equity
@@ -80,7 +80,7 @@
 -- has its own key to gl_entities, and every update that can change their answer locks that company row, so
 -- nothing moves while someone signs a month (the close itself holds charges and payments). Lists behind an
 -- opening balance stay once a month is locked.
--- ORDERING: requires 0023, 0027-0030, 0032, 0043. Independent of 0044 and 0045. Re-runnable.
+-- ORDERING: requires 0023, 0027-0030, 0032, 0044. Independent of 0045 and 0046. Re-runnable.
 
 -- ── Table ──────────────────────────────────────────────────────────────────────────────────────
 CREATE TABLE IF NOT EXISTS deposit_events (
@@ -988,7 +988,7 @@ BEGIN
     SELECT coalesce(sum(a.cents), 0) INTO v_dep_app
       FROM (SELECT DISTINCT s.lease_id FROM gl_ar_tieout_source(p_entity_id, v_tie.as_of) s) l, LATERAL gl_ar_cash_alloc(l.lease_id, 0) a
      WHERE a.role = 'security_deposit';
-    -- 0046: plus the opening deposit list (deposits that were never billed in the app).
+    -- 0047: plus the opening deposit list (deposits that were never billed in the app).
     v_dep_app := v_dep_app + (SELECT coalesce(sum(d.cents), 0) FROM deposit_events d WHERE d.entity_id = p_entity_id AND d.kind = 'opening' AND d.voided_on IS NULL);
     v_dep := deposit_account(p_entity_id);
     IF v_dep IS NULL AND v_dep_app <> 0 THEN
@@ -1886,7 +1886,7 @@ BEGIN
 END;
 $$;
 
--- ── Access (0043's pattern) ────────────────────────────────────────────────────────────────────
+-- ── Access (0044's pattern) ────────────────────────────────────────────────────────────────────
 DO $$
 DECLARE
   t TEXT;

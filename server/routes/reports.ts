@@ -77,7 +77,7 @@ async function readLeaseRows<T extends { id: string }>(
   return fetchChunked(leaseIds, BULK_QUERY_CHUNK_SIZE, page, { maxRows: Infinity })
 }
 
-/** Payments received in a window, and earlier ones the bank returned in it (0052). Each once. */
+/** Payments received in a window, and earlier ones the bank returned in it (0053). Each once. */
 async function readPayments<T extends { id: string; payment_date: string }>(db: Db, leaseIds: string[] | null, from: string, to: string): Promise<Read<T>> {
   const received = await readLeaseRows<T>(db, 'payments', PAYMENT_COLS, 'payment_date', leaseIds, from, to)
   if (received.error) return received
@@ -97,7 +97,7 @@ async function readExpenses(db: Db, propertyIds: string[] | null, from: string, 
   return fetchChunked(propertyIds, BULK_QUERY_CHUNK_SIZE, page, { maxRows: Infinity })
 }
 
-/** Cash paid out: expenses typed by hand on their date, and bills on the date they were paid (0053), never on the bill date. */
+/** Cash paid out: expenses typed by hand on their date, and bills on the date they were paid (0054), never on the bill date. */
 async function readCashOut(db: Db, expenses: readonly ActivityExpense[], propertyIds: string[] | null, from: string, to: string): Promise<Read<ActivityExpense>> {
   type Row = { id: string; property_id: string; property_name: string | null; paid_on: string; category: string; amount: unknown; vendor: string | null; description: string | null }
   const page = (chunk: string[] | null) => fetchAllPages<Row>((after) => {

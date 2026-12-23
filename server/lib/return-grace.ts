@@ -3,7 +3,7 @@
 //
 // Owner decisions (2026-12-22): when the bank returns a payment, the tenant gets the normal grace window again,
 // counted from the date of the return, not from the rent's original due date. Once: bouncing the same rent again
-// does not restart it. For a check, wire or other manual payment that is payments.returned_on (0052); for an
+// does not restart it. For a check, wire or other manual payment that is payments.returned_on (0053); for an
 // online (ACH) payment, see achState.
 //
 // The window belongs to each cent of rent, so this follows the charges, day by day:
@@ -16,7 +16,7 @@
 //   - Next month's check, received while this month's bounced rent is unpaid, pays this month's rent and keeps
 //     that date if it bounces. Next month's rent keeps its own window.
 //   - Once the tenant pays again nothing is left to protect, so a return cannot hide other overdue rent. A return
-//     recorded by mistake is corrected with the same payment entered again on the return date (0052 P1).
+//     recorded by mistake is corrected with the same payment entered again on the return date (0053 P1).
 //     The rent's window has then started all the same: a mistake entered again and a new check handed in that
 //     day look alike here, and the second must not get another window.
 //   - An online payment protects only what its status history (0032) shows had cleared. A row can read

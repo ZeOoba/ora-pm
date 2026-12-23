@@ -1,4 +1,4 @@
--- 0044: bills, payments, voids, aged payables, 1099 data, close check. Runs after the gl_* suites, as service_role.
+-- 0045: bills, payments, voids, aged payables, 1099 data, close check. Runs after the gl_* suites, as service_role.
 \set ON_ERROR_STOP on
 SET client_min_messages = notice;
 BEGIN;

@@ -72,7 +72,7 @@ paymentsRouter.post('/', async (c) => {
   return c.json({ data }, 201)
 })
 
-// ── Returned by the bank (0052) ─────────────────────────────────────────────────────────────────
+// ── Returned by the bank (0053) ─────────────────────────────────────────────────────────────────
 // FINANCIAL-DECISION CODE (refute-gated). One deliberate action per payment; the database function
 // decides whether it is allowed, records it with its fee in one transaction and refuses a second time.
 type Ctx = Context<{ Bindings: Env }>

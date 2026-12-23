@@ -35,7 +35,7 @@ type LeaseWithJoins = Lease & {
 
 const h = dataTableColumnHelper<PaymentRow>()
 
-/** A check, wire or other payment has no status until the bank returns it (0052). */
+/** A check, wire or other payment has no status until the bank returns it (0053). */
 function paymentStatus(p: PaymentRow): { text: string; tone: 'active' | 'pending' | 'danger' | 'neutral' } {
   if (p.returned_on) return { text: `Returned ${formatDate(p.returned_on)}`, tone: 'danger' }
   if (p.method !== 'ach_stripe') return { text: 'Received', tone: 'active' }

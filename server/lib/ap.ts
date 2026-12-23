@@ -1,4 +1,4 @@
-// Accounts payable (migration 0044): request schemas and aged payables. FINANCIAL-DECISION CODE.
+// Accounts payable (migration 0045): request schemas and aged payables. FINANCIAL-DECISION CODE.
 // The database decides every rule about money; this file only shapes requests and reports.
 import { z } from 'zod'
 import { isRealIsoDate, parseCents } from './gl'
@@ -12,7 +12,7 @@ export const EXPENSE_CATEGORIES = ['taxes', 'insurance', 'maintenance', 'utiliti
 export const PAYMENT_METHODS = ['check', 'ach', 'wire', 'cash', 'credit_card', 'payment_network', 'other', 'credit'] as const
 export const TAX_CLASSES = ['individual', 'partnership', 'c_corp', 's_corp', 'llc_disregarded', 'llc_partnership', 'llc_corp', 'exempt', 'other'] as const
 
-/** 0044 caps one document at $999,999,999.99. */
+/** 0045 caps one document at $999,999,999.99. */
 export const MAX_BILL_CENTS = 99_999_999_999
 /** Exact dollars ("1234.56", optionally "-1234.56") to cents. */
 export function parseSignedCents(input: string): number | null {
@@ -69,7 +69,7 @@ export const PaymentSchema = z.object({
   method: z.enum(PAYMENT_METHODS),
   reference: text(80).nullish(),
   account_id: uuid.nullish(),
-  /** The company whose bank account it left, when that is not the company that owes the bill (0051). */
+  /** The company whose bank account it left, when that is not the company that owes the bill (0052). */
   payer_entity_id: uuid.nullish(),
   memo: text(500).nullish(),
   request_id: uuid.optional(),
@@ -112,7 +112,7 @@ export function blankToNull<T extends object>(row: T): T {
   return Object.fromEntries(Object.entries(row).map(([k, v]) => [k, v === '' ? null : v])) as T
 }
 
-/** Refusals by 0044's named constraints, in words; its other refusals already start with "gl: ". */
+/** Refusals by 0045's named constraints, in words; its other refusals already start with "gl: ". */
 const CONSTRAINT_WORDS: Record<string, string> = {
   bills_number_once: 'This vendor already has a bill with that number',
   bills_number_nonempty: 'Enter the bill number',

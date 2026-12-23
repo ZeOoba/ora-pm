@@ -75,7 +75,7 @@ describe('the daily maintenance job', () => {
     try { expect(await job()).toMatchObject({ code: 1, log: expect.stringContaining('has no maintenance-schedules endpoint') }) } finally { path = '' }
     const quiet = vi.spyOn(console, 'error').mockImplementation(() => {})
     await sb.pg.exec('ALTER FUNCTION wo_run_schedules(date, integer, text) RENAME TO wo_run_schedules_away')
-    try { expect(await job()).toMatchObject({ code: 1, log: expect.stringContaining('apply migration 0047') }) } finally {
+    try { expect(await job()).toMatchObject({ code: 1, log: expect.stringContaining('apply migration 0048') }) } finally {
       await sb.pg.exec('ALTER FUNCTION wo_run_schedules_away(date, integer, text) RENAME TO wo_run_schedules')
       quiet.mockRestore()
     }

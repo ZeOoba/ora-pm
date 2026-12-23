@@ -12,7 +12,7 @@ type PgErr = { message: string; code?: string }
 
 export const taxFormsRouter = new Hono<{ Bindings: Env }>()
 
-/** The year's saved choice (0051), unless the request names one to look at. */
+/** The year's saved choice (0052), unless the request names one to look at. */
 async function basisFor(c: Ctx, year: number, asked: AffiliateBasis | undefined): Promise<{ data: AffiliateBasis; error: null } | { data: null; error: PgErr }> {
   if (asked) return { data: asked, error: null }
   const { data, error } = await getDb(c.env).from('tax_1099_choices').select('affiliate_basis').eq('year', year).maybeSingle()

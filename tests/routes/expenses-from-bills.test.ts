@@ -1,5 +1,5 @@
 /// <reference types="node" />
-// An expense that came from a bill (0044) cannot be changed under Expenses. The person must be told that, not "Failed".
+// An expense that came from a bill (0045) cannot be changed under Expenses. The person must be told that, not "Failed".
 import { afterAll, beforeAll, expect, it } from 'vitest'
 import { startPgliteSupabase, type PgliteSupabase } from '../fixtures/pglite-supabase'
 

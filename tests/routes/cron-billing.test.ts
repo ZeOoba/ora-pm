@@ -124,7 +124,7 @@ const state = {
 
 function paymentCounts(p: PaymentRow): boolean {
   if (p.method === 'ach_stripe' && p.stripe_status === 'succeeded') return true
-  return ['check', 'wire', 'other'].includes(p.method) && p.stripe_status !== 'returned' // 0052
+  return ['check', 'wire', 'other'].includes(p.method) && p.stripe_status !== 'returned' // 0053
 }
 
 // Mirrors migration 0016's ar_ledger view: lifetime totals per lease, no date scoping — sums
@@ -692,7 +692,7 @@ describe('POST /api/cron/monthly-billing', () => {
     expect(body.errors).toBe(0)
   })
 
-  it('debits the period again when the check that paid it was returned by the bank (0052)', async () => {
+  it('debits the period again when the check that paid it was returned by the bank (0053)', async () => {
     state.payments = [{ lease_id: 'lease_1', amount: 5000, method: 'check', stripe_status: 'returned', payment_date: '2026-06-02' }]
     expect((await postBilling()).status).toBe(200)
     expect(mockStripe.paymentIntents.create).toHaveBeenCalledWith(expect.objectContaining({ amount: 500000 }), expect.anything())
