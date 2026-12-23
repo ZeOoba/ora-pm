@@ -216,7 +216,7 @@ npx tsx scripts/rebuild/score.ts findings --found /private/findings/findings.jso
 
 ## Results on invented companies
 
-`scripts/rebuild/generator.ts` invents companies, their papers, their true books and closed books with planted errors and look-alikes. One manager in five pays the members itself. `scripts/rebuild/reports.ts` turns most of the cash-basis managers' statements into the reports managers really send: whole dollars, one amount per category, no payee or date, an address in place of a file, sometimes one report per property, cash printed only on the year report, and a year report on top. `scripts/rebuild/extras.ts` then gives about half the companies a leasing commission, and half of those with an escrow account the lender's escrow history; half of the latter have no loan statement at all, only the amortization schedule. Each column below is 40 portfolios on seeds never looked at (`evaluate.ts --held-out`, seeds 33101-33140, and 33001-33040 with `--reports`), run once on frozen code after the third review.
+`scripts/rebuild/generator.ts` invents companies, their papers, their true books and closed books with planted errors and look-alikes. One manager in five pays the members itself. `scripts/rebuild/reports.ts` turns most of the cash-basis managers' statements into the reports managers really send: whole dollars, one amount per category, no payee or date, an address in place of a file, sometimes one report per property, cash printed only on the year report, and a year report on top. `scripts/rebuild/extras.ts` then gives about half the companies a leasing commission, and half of those with an escrow account the lender's escrow history; half of the latter have no loan statement at all, only the amortization schedule. Each column below is 40 portfolios on seeds never looked at (`evaluate.ts --held-out`, seeds 33101-33140, and 33001-33040 with `--reports`), run once on frozen code after the fourth reading. The engine of the fifth reading gives the same figures on them.
 
 | Every paper present | Statements in cents | Managers' reports |
 |---|---|---|
@@ -246,7 +246,7 @@ About 5% of papers are then missing, unreadable, misread or duplicated, and one 
 
 The 10 are one lender's fee that only a missing manager's report held; see "Not handled". The share of dollars given as exact fell from about half before the third review. Nearly all of the fall is the lines of an opening sheet that does not add up, which are now "about": in 24 portfolios looked at one by one, almost every such amount was right, but nothing on paper says which line of the sheet was misread.
 
-This was the thirteenth run on new seeds. Each earlier one showed something, which was then fixed, so its seeds count as tuning seeds:
+These are the runs on new seeds. Each showed something, which was then fixed, so its seeds count as tuning seeds:
 
 | Seeds | Not explained, cents / reports | What it showed |
 |---|---|---|
@@ -263,6 +263,11 @@ This was the thirteenth run on new seeds. Each earlier one showed something, whi
 | 29101-29140 / 29001-29040 | 0 of 5,080 / 0 of 4,894 | Nothing. Reading the code then showed four ways a month could be called tied that was not |
 | 31101-31140 / 31001-31040 | 2 of 4,950 / 36 of 5,153 | Two lines skipped on one opening sheet; an unreadable invoice of a kind no other bill has; a lease charge missing from the start |
 
+| 33101-33140 / 33001-33040 | 10 of 4,943 / 0 of 4,995 | The table above |
+| 30101-30140 / 30001-30040 | 5 of 5,364 / 30 of 5,013 | A lender's fee only a lost report held; a leasing commission whose invoice cannot be read and whose bank statement is missing |
+| 32101-32140 / 32001-32040 | 3 of 4,728 / 36 of 4,978 | The same two. Left for later: no account is named, and no month is called tied |
+| 34101-34140 / 34001-34040 | 1 of 4,936 / 0 of 4,875 | The last run, on the engine as frozen. Of its claims with every paper present (5,232 to the cent; 3,570 and 923 to the dollar) and with papers damaged, none is wrong; nor is any of 37,672 balances marked proved |
+
 Expect the next new shape of paper to show something again.
 
 "Explained" means the output names the paper and the accounts, not that the amount is known. A missing paper is named with every account it could change, so more than half of the accounts named turn out to be right. A missing bank statement does not name every cost account of a company with a manager.
@@ -277,6 +282,8 @@ A third reviewer wrote papers for three more companies (`tests/fixtures/rebuild-
 
 A fourth reading compared about 24,000 damaged sets of the third reviewer's papers with the true books and tried shapes by hand. It found seven more kinds of month called tied that were not (`tests/lib/rebuild-fourth-review.test.ts`), most of them on the cash basis: one payment that fits several sets of bills.
 
+A fifth reading wrote papers for one more company (`skua`, in the third reviewer's file): three buildings and two managers, one vendor with two kinds of bill for one amount, a mortgage the manager pays, commissions with part-months, an early end and a renewal. With every paper present, 16 of its 18 months on the accrual basis were first called tied and were not: one manager's payment settled the other's bill. Damaging the papers showed the rest of `tests/lib/rebuild-fifth-review.test.ts`.
+
 The shapes above came from a first run on real papers. The papers that test them (`tests/fixtures/rebuild-report-papers.ts`) are invented.
 
 Expect real papers, with stranger names and layouts, to do worse. Expect the first real run to be mostly a list of missing papers and account choices.
@@ -288,6 +295,7 @@ Expect real papers, with stranger names and layouts, to do worse. Expect the fir
 - On the accrual basis, a bill nobody has, paid on a bank statement nobody has, is named from the month of the payment. The month of the bill itself may show nothing.
 - A cost of a kind that only the lost papers held, such as the one tax return a missing manager's report paid for, has no account named for it. The missing report is named.
 - An amount only one paper states, such as a year's depreciation or what a manager billed a tenant whose lease nobody has, can be misread and nothing will show it. The month is still tied; the account itself is marked NOT PROVED.
+- What only one paper says and no amount confirms is taken as read: the category on an invoice, the dates of a lease, the day a lease ended early. If the paper is missing or misread, the month can still be called tied. The accounts are marked NOT PROVED.
 - Two misreads of exactly the same amount can confirm each other. A year report's total that was itself misread gives the missing month's amount wrong.
 - When a manager or a bank account begins or ends in mid-month with nothing in it, its statement is taken to speak for the rest of that month if the month beside it has a full statement. The setup counts in months, so a last short report that is missing would not show.
 - On the cash basis, when one invoice and the manager's report put a cost in different accounts, the invoice is followed and nothing is said.
