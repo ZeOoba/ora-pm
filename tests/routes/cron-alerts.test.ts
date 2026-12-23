@@ -1,3 +1,4 @@
+import { ledgerToday } from '../../server/lib/gl'
 import { describe, it, expect, vi, beforeEach } from 'vitest'
 import { createApp } from '../../server/index'
 import { pgTable, PG_MAX_ROWS, type Row, type Call } from '../fixtures/pg-table'
@@ -499,8 +500,8 @@ describe('POST /api/cron/delinquency-check', () => {
     const FEED_ABSENT_LEAD = 'PAYMENTS FEED ABSENT — delinquency not reliable; no late fees posted'
 
     function daysAgo(n: number): string {
-      const d = new Date()
-      d.setDate(d.getDate() - n)
+      const d = new Date(`${ledgerToday()}T00:00:00Z`)
+      d.setUTCDate(d.getUTCDate() - n)
       return d.toISOString().slice(0, 10)
     }
 
@@ -802,7 +803,7 @@ describe('POST /api/cron/delinquency-check', () => {
   // capped response — drops leases from the run, misses a late fee, or re-posts one — not merely
   // so a length check trips.
   describe('PostgREST max_rows truncation', () => {
-    const today = new Date().toISOString().slice(0, 10)
+    const today = ledgerToday()
     const OLD = '2020-01-15' // always past the 30-day grace cutoff
     const arRow = (lease_id: string, balance = 100): Row => ({ lease_id, tenant_id: `t_${lease_id}`, tenant_name: `Tenant ${lease_id}`, property_name: 'Prop', suite: lease_id, balance })
     // Unique, bytewise-ascending ids in creation order (charges.id is a uuid PK in production).

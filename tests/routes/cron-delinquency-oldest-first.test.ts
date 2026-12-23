@@ -10,6 +10,7 @@
 // (not-yet-overdue) rent got a $50 fee. These tests pin the ruled arithmetic, the digest
 // membership (only overdue_i > 0 leases), the unchanged response shape, the unchanged
 // idempotency guards, chunked querying, and fail-closed on query error.
+import { ledgerToday } from '../../server/lib/gl'
 import { describe, it, expect, vi, beforeEach } from 'vitest'
 import { createApp } from '../../server/index'
 
@@ -126,7 +127,7 @@ async function run(): Promise<{ status: number; body: Resp }> {
   return { status: res.status, body: await res.json() as Resp }
 }
 
-const today = new Date().toISOString().slice(0, 10)
+const today = ledgerToday()
 const [yyyy, mm] = today.split('-')
 
 describe('POST /api/cron/delinquency-check — oldest-first overdue test (OI-234)', () => {
@@ -179,7 +180,7 @@ describe('POST /api/cron/delinquency-check — oldest-first overdue test (OI-234
 
   // 0030: ar_ledger.balance includes the QuickBooks balance forward. A positive one dated inside
   // the grace window is recent (not yet overdue); an older one is overdue like an old charge.
-  const daysAgoStr = (d: number) => new Date(Date.now() - d * 86_400_000).toISOString().slice(0, 10)
+  const daysAgoStr = (d: number) => new Date(Date.parse(`${ledgerToday()}T00:00:00Z`) - d * 86_400_000).toISOString().slice(0, 10)
   it('(bf-1) a recent positive balance forward is not overdue -> no fee', async () => {
     const charges = makeCharges({ recent: [] })
     wire([{ ...ar('lease_1', 700), balance_forward: 700, balance_forward_as_of: daysAgoStr(2) } as ARRow], charges)

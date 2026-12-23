@@ -1,5 +1,6 @@
 /// <reference types="node" />
 // A returned check through the real app on the real schema (every migration, PGlite): one test per reader of payments.
+import { ledgerToday } from '../../server/lib/gl'
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import { startPgliteSupabase, type PgliteSupabase } from '../fixtures/pglite-supabase'
 
@@ -152,7 +153,7 @@ describe('a returned check, accrual', () => {
   })
 })
 
-const day = (n: number) => new Date(Date.now() - n * 86_400_000).toISOString().slice(0, 10)
+const day = (n: number) => new Date(Date.parse(`${ledgerToday()}T00:00:00Z`) - n * 86_400_000).toISOString().slice(0, 10)
 /** Another lease pays its own charge, so the late-fee job sees a live payments feed. */
 const feedIsLive = async () => { await charge(L(1, 2), day(45), 'rent', 10); await pay(L(1, 2), day(1), 10) }
 type Job = { delinquent_count: number; payments_feed_absent: boolean; late_fees_posted: number; email: { body: string } | null; error?: string }
