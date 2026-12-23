@@ -213,37 +213,37 @@ npx tsx scripts/rebuild/score.ts findings --found /private/findings/findings.jso
 
 ## Results on invented companies
 
-`scripts/rebuild/generator.ts` invents companies, their papers, their true books and closed books with planted errors and look-alikes. One manager in five pays the members itself. `scripts/rebuild/reports.ts` turns most of the cash-basis managers' statements into the reports managers really send: whole dollars, one amount per category, no payee or date, an address in place of a file, sometimes one report per property, cash printed only on the year report, and a year report on top. `scripts/rebuild/extras.ts` then gives about half the companies a leasing commission, and half of those with an escrow account the lender's escrow history; half of the latter have no loan statement at all, only the amortization schedule. Each column below is 40 portfolios on seeds never looked at (`evaluate.ts --held-out`, seeds 18101-18140, and 18001-18040 with `--reports`), run once on frozen code.
+`scripts/rebuild/generator.ts` invents companies, their papers, their true books and closed books with planted errors and look-alikes. One manager in five pays the members itself. `scripts/rebuild/reports.ts` turns most of the cash-basis managers' statements into the reports managers really send: whole dollars, one amount per category, no payee or date, an address in place of a file, sometimes one report per property, cash printed only on the year report, and a year report on top. `scripts/rebuild/extras.ts` then gives about half the companies a leasing commission, and half of those with an escrow account the lender's escrow history; half of the latter have no loan statement at all, only the amortization schedule. Each column below is 40 portfolios on seeds never looked at (`evaluate.ts --held-out`, seeds 29101-29140, and 29001-29040 with `--reports`), run once on frozen code after the third review.
 
 | Every paper present | Statements in cents | Managers' reports |
 |---|---|---|
-| Company-months tied to the cent | 5,940 of 5,940 | 4,762 of 6,084 |
-| Tied to the dollar | 0 | 1,146 |
-| Not tied | 0 | 176 |
-| What the engine says: to the cent / to the dollar / not proved | 5,351 / 0 / 589 | 4,467 / 669 / 948 |
+| Company-months tied to the cent | 5,796 of 5,796 | 4,543 of 5,580 |
+| Tied to the dollar | 0 | 923 |
+| Not tied | 0 | 114 |
+| What the engine says: to the cent / to the dollar / not proved | 5,232 / 0 / 564 | 4,250 / 605 / 725 |
 | Of those claims, wrong | 0 | 0 |
-| Single balances marked proved / of those, wrong | 15,541 / 0 | 16,532 / 0 |
+| Single balances marked proved / of those, wrong | 15,059 / 0 | 15,374 / 0 |
 
-A manager who sends only a profit and loss is never proved, right or not: nothing on paper states the cash it holds. Nor is a loan known only by its schedule; that is most of the 589.
+A manager who sends only a profit and loss is never proved, right or not: nothing on paper states the cash it holds. Nor is a loan known only by its schedule. On earlier seeds (18101-18140) that was 585 of the 589 months not proved with every paper present; the other 4 were a vendor that billed six months running and then stopped.
 
 About 5% of papers are then missing, unreadable, misread or duplicated, and one company in four loses its opening sheet or a line of it. In the second column one company in three also loses 6 to 17 bank statements in a row.
 
 | Papers missing or damaged | Statements in cents | Managers' reports |
 |---|---|---|
-| Tied to the cent / to the dollar | 952 / 0 of 5,940 | 580 / 172 of 6,084 |
-| Not tied, stated amounts explain every cent | 16 of 4,988 | 28 of 5,332 |
-| Not tied, every wrong account has a named paper, some amounts not known | 4,972 of 4,988 | 5,303 of 5,332 |
-| Not tied and not explained | 0 of 4,988 | 1 of 5,332 |
+| Tied to the cent / to the dollar | 716 / 0 of 5,796 | 568 / 118 of 5,580 |
+| Not tied, stated amounts explain every cent | 36 of 5,080 | 8 of 4,894 |
+| Not tied, every wrong account has a named paper, some amounts not known | 5,044 of 5,080 | 4,886 of 4,894 |
+| Not tied and not explained | 0 of 5,080 | 0 of 4,894 |
 | Months called tied that were not | 0 | 0 |
-| Single balances marked proved / of those, wrong | 4,757 / 0 | 4,102 / 0 |
-| Accounts named as affected that really were | 43% | 42% |
-| Dollars of difference whose exact amount is stated | 46% | 41% |
-| Tied months that were doubted | 354 | 178 |
-| Planted errors found / false alarms | 1,681 of 1,682 / 4 | 1,757 of 1,758 / 3 |
+| Single balances marked proved / of those, wrong | 4,129 / 0 | 3,268 / 0 |
+| Accounts named as affected that really were | 42% | 42% |
+| Dollars of difference whose exact amount is stated | 24% | 16% |
+| Tied months that were doubted | 257 | 174 |
+| Planted errors found / false alarms | 1,668 of 1,669 / 0 | 1,579 of 1,579 / 5 |
 
-Without the extras (`--plain`, as in earlier versions of this page) the same seeds leave 0 of 4,880 and 1 of 5,159 not explained. The detectors also raised 2 false alarms on books with no errors at all.
+The share of dollars given as exact fell from about half: the lines of an opening sheet that does not add up are now "about". The detectors also raised 3 false alarms on books with no errors at all.
 
-This was the fifth run on new seeds. Each earlier one showed something, which was then fixed, so its seeds count as tuning seeds:
+This was the tenth run on new seeds. Each earlier one showed something, which was then fixed, so its seeds count as tuning seeds:
 
 | Seeds | Not explained, cents / reports | What it showed |
 |---|---|---|
@@ -251,6 +251,12 @@ This was the fifth run on new seeds. Each earlier one showed something, which wa
 | 15101-15140 / 15001-15040 | 34 of 4,748 / 2 of 5,211 | An escrow history taken as if it showed the loan; an exact amount from a closing with a line missing |
 | 16101-16140 / 16001-16040 | 0 of 4,952 / 41 of 5,100 | 3 balances wrongly marked proved: an old balance carried forward by the lines read |
 | 17101-17140 / 17001-17040 | 1 of 5,190 / 12 of 5,145 | A cash receipt that was not what the lease charges, still called tied |
+| 18101-18140 / 18001-18040 | 0 of 4,988 / 1 of 5,332 | The last run before the third review |
+| 23101-23140 / 23001-23040 | 40 of 4,853 / 21 of 4,703 | A skipped commission payment; rent nobody billed while bank statements are missing; an exact amount counted back over a skipped line |
+| 25101-25140 / 25001-25040 | 0 of 4,773 / 0 of 5,073 | Nothing. The third reviewer's own papers, damaged two at a time, showed a closing posted twice |
+| 26101-26140 / 26001-26040 | 0 of 4,750 / 0 of 5,006 | Nothing. The same papers showed an exact amount in retained earnings that was not |
+| 27101-27140 / 27001-27040 | 3 of 4,617 / 8 of 5,343 | Bank fees and grounds costs only lost papers held. The same papers showed a payoff called proved |
+| 28101-28140 / 28001-28040 | 3 of 4,862 / 2 of 4,817 | The same. The third reviewer's papers showed a manager's cash called proved a week early |
 
 Expect the next new shape of paper to show something again.
 
@@ -274,7 +280,8 @@ Expect real papers, with stranger names and layouts, to do worse. Expect the fir
 - `amounts: "spreadsheet"` is taken on trust. `coverage.md` and `spreadsheet-papers.json` list every paper marked that way.
 - On the accrual basis, a bill nobody has, paid on a bank statement nobody has, is named from the month of the payment. The month of the bill itself may show nothing.
 - A cost of a kind that only the lost papers held, such as the one tax return a missing manager's report paid for, has no account named for it. The missing report is named.
-- An amount only one paper states, such as a year's depreciation, can be misread and nothing will show it. The month is still tied; the account itself is marked NOT PROVED.
+- An amount only one paper states, such as a year's depreciation or what a manager billed a tenant whose lease nobody has, can be misread and nothing will show it. The month is still tied; the account itself is marked NOT PROVED.
+- Two misreads of exactly the same amount can confirm each other. A year report's total that was itself misread gives the missing month's amount wrong.
 - Two managers at once, each with its own property: leave `properties` off their reports. With it, each manager's report is said to lack the other's property, and no month is proved.
 - A loan known only by its schedule is never proved, even when a balance the lender prints later agrees with it.
 - When a second report (`adds_to`) changes the closing balance the first one prints, the two disagree and the month is not proved until a later balance settles it.
