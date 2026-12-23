@@ -470,7 +470,7 @@ export function rebuild(setup: Setup, input: Paper[], resolutions: Resolution[] 
     // begins like a bill's is another invoice.
     const said = [1, 2, 3, 4].map((n) => invoiceKey(w.slice(at, at + n).join('')))
     const no = said[3]
-    return /\d{2}/.test(no) && !bs.some((b) => { const k = invoiceKey(b.f.invoice_no!); return prints(text, b.f.invoice_no) || said.includes(k) || (no.length >= 4 && k.startsWith(no)) })
+    return (/\d{2}/.test(no) || said.some((x) => /^\d$/.test(x))) && !bs.some((b) => { const k = invoiceKey(b.f.invoice_no!); return prints(text, b.f.invoice_no) || said.includes(k) || (no.length >= 4 && k.startsWith(no)) })
   }
   const choice = (fact: string, ways: Bill[][]) => {
     res.mayPay.set(fact, [...new Set(ways.flat().map((b) => b.account))])

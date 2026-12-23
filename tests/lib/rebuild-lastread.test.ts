@@ -12,8 +12,8 @@ const grade = (x: ReturnType<typeof run>) => x.months.map((m) => m.grade)
 describe('called proved, and was not', () => {
   it('a payment that names an invoice nobody read, whose number only begins like one that is here', () => {
     const x = (no: string, text: string) => run([owner, invoice(no, 'Orchid Roofing', '2023-01-04', 50025, 'water'), bank('2023-01', 0, [IN, ['2023-01-25', -50025, text]])], { managers: [] }, '2023-01')
-    for (const [no, text] of [['A10', 'ACH ORCHID ROOFING INV A102'], ['123', 'ACH ORCHID ROOFING INV 1234'], ['123', 'ACH ORCHID ROOFING INVOICE NO 1234 CCD']]) expect([text, ...grade(x(no, text))]).toEqual([text, 'not_proved'])
-    for (const [no, text] of [['A10', 'ACH ORCHID ROOFING INV A10 CCD 998812'], ['A10', 'ACH ORCHID ROOFING INV A 10'], ['12', 'ACH ORCHID ROOFING INV 12'], ['FA-2023-01', 'ACH ORCHID ROOFING INV FA 2023 01 99']]) expect([text, ...grade(x(no, text))]).toEqual([text, 'cent'])
+    for (const [no, text] of [['A10', 'ACH ORCHID ROOFING INV A102'], ['123', 'ACH ORCHID ROOFING INV 1234'], ['123', 'ACH ORCHID ROOFING INVOICE NO 1234 CCD'], ['6', 'ACH ORCHID ROOFING INV 7']]) expect([text, ...grade(x(no, text))]).toEqual([text, 'not_proved'])
+    for (const [no, text] of [['A10', 'ACH ORCHID ROOFING INV A10 CCD 998812'], ['A10', 'ACH ORCHID ROOFING INV A 10'], ['12', 'ACH ORCHID ROOFING INV 12'], ['6', 'ACH ORCHID ROOFING INV 6'], ['FA-2023-01', 'ACH ORCHID ROOFING INV FA 2023 01 99']]) expect([text, ...grade(x(no, text))]).toEqual([text, 'cent'])
   })
   it.each([['2023-04', 'plan', 'r6'], ['2023-11', 'hist-2024', null]] as const)('the escrow a lender holds, when the report of %s is lost and a later payment is taken for the one it showed', (lost, id, fact) => {
     const w = skua(rng(35003), { plan: true })
