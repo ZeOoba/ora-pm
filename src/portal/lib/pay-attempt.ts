@@ -150,8 +150,11 @@ export interface PayDeps {
   stripe: Promise<Stripe | null>
 }
 
-/** Another payment on this lease is still on its way. Nothing was sent: the tenant decides. */
-export class SecondPaymentError extends Error {}
+/** Another payment on this lease is still on its way. Nothing was sent: the tenant decides, for the try in `about` only. */
+export class SecondPaymentError extends Error {
+  readonly about: string
+  constructor(message: string, about: string) { super(message); this.about = about }
+}
 
 /**
  * One press of Pay, from start to answer. The try is kept in this browser (pay-memory.ts) before anything can go
@@ -159,9 +162,10 @@ export class SecondPaymentError extends Error {}
  * sign-in that refreshes, another tab), pressing Pay for the same charges again asks about the same payment.
  *
  * What a browser cannot know (another device, storage that was cleared, other charges that overlap), the server asks
- * about: while a payment on the lease is on its way, a new one needs `alsoPay`.
+ * about: while a payment on the lease is on its way, a new one needs a yes. `yesTo` is the try the tenant said yes
+ * to; if another tab has finished that one meanwhile, this press is a new payment and the server asks again.
  */
-export async function pay(input: PayInput, deps: PayDeps, alsoPay = false): Promise<{ payment_intent_id: string; deduped: boolean; status: string }> {
+export async function pay(input: PayInput, deps: PayDeps, yesTo?: string): Promise<{ payment_intent_id: string; deduped: boolean; status: string }> {
   let attempt = payMemory.open(input)
   if (!attempt.paymentMethodId) {
     const stripe = await prepareToPay(input.tenant, deps)
@@ -169,7 +173,8 @@ export async function pay(input: PayInput, deps: PayDeps, alsoPay = false): Prom
     // The bank's window can be open for minutes. Go on with what is kept NOW: another tab may have sent this payment,
     // or finished it and begun the next one.
     attempt = payMemory.open(input)
-    if (!attempt.paymentMethodId) {
+    // The account just chosen is the one to use, unless this payment was already sent with another.
+    if (attempt.sentAt === null || !attempt.paymentMethodId) {
       attempt = { ...attempt, paymentMethodId, linkedAt: Date.now() }
       payMemory.update(input, attempt.requestId, { paymentMethodId, linkedAt: attempt.linkedAt })
     }
@@ -185,7 +190,7 @@ export async function pay(input: PayInput, deps: PayDeps, alsoPay = false): Prom
   try {
     const result = await runPayAttempt(
       { stripe: undefined as never, api: deps.api }, // the bank account is linked: nothing of Stripe's is used here
-      { tenant: input.tenant, leaseId: input.leaseId, amountCents: input.amountCents, description: input.description, clientRequestId: requestId, alsoPay },
+      { tenant: input.tenant, leaseId: input.leaseId, amountCents: input.amountCents, description: input.description, clientRequestId: requestId, alsoPay: yesTo === requestId },
       { current: attempt.paymentMethodId },
     )
     if (!result.payment_intent_id) throw new Error(PAYMENT_MAY_BE_PROCESSING_MSG)
@@ -197,7 +202,7 @@ export async function pay(input: PayInput, deps: PayDeps, alsoPay = false): Prom
       payMemory.close(input, requestId)
       throw err.status === 409 ? new Error('The earlier try of this payment did not go through. Press Pay to start again.') : err
     }
-    if (err.second) { notSent(); throw new SecondPaymentError(err.message) } // the server looked: this id is not known to it
+    if (err.second) { notSent(); throw new SecondPaymentError(err.message, requestId) } // the server looked: this id is not known to it
     if (err.inDoubt) throw err
     // Refused before it was taken up. If this was the first time it was sent, no payment exists.
     if (!unsure) { notSent(); throw err }

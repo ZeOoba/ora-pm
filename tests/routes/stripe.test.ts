@@ -778,10 +778,9 @@ describe('POST /api/stripe/payment-intent', () => {
     seedPayment({ amount: 2500, stripe_payment_intent_id: 'pi_in_flight', stripe_status: 'processing', client_request_id: '88888888-8888-4888-8888-888888888888' })
     mockStripe.paymentIntents.create.mockResolvedValue({ id: 'pi_should_not_exist', status: 'processing' })
 
-    // Asked about first; a tenant who says yes is still held to what is owed.
-    const asked = await post('/api/stripe/payment-intent', { ...validPayload, amount_cents: 250000, client_request_id: '99999999-9999-4999-8999-999999999998' })
-    expect(asked.status).toBe(409)
-    expect(await asked.json()).toEqual({ error: expect.stringMatching(/^A payment of \$2,500\.00 started on \w+ \d+ is still processing$/), second_payment: true })
+    // It cannot fit, so it is refused with the reason, asked about or not.
+    const plain = await post('/api/stripe/payment-intent', { ...validPayload, amount_cents: 250000, client_request_id: '99999999-9999-4999-8999-999999999998' })
+    expect(plain.status).toBe(422)
     const res = await post('/api/stripe/payment-intent', { ...validPayload, amount_cents: 250000, client_request_id: '99999999-9999-4999-8999-999999999999', confirm_second: true })
     expect(res.status).toBe(422)
     const body = await res.json() as { error: string }
@@ -799,6 +798,12 @@ describe('POST /api/stripe/payment-intent', () => {
 
     const tooMuch = await post('/api/stripe/payment-intent', { ...validPayload, amount_cents: 150001, client_request_id: 'a1a1a1a1-a1a1-4a1a-8a1a-a1a1a1a1a1a1', confirm_second: true })
     expect(tooMuch.status).toBe(422)
+
+    // One that fits is asked about before anything is reserved or sent.
+    const asked = await post('/api/stripe/payment-intent', { ...validPayload, amount_cents: 150000, client_request_id: 'b1b1b1b1-b1b1-4b1b-8b1b-b1b1b1b1b1b0' })
+    expect(asked.status).toBe(409)
+    expect(await asked.json()).toEqual({ error: expect.stringMatching(/^A payment of \$1,000\.00 started on \w+ \d+ may still be processing$/), second_payment: true })
+    expect(paymentsTable).toHaveLength(1)
 
     const exact = await post('/api/stripe/payment-intent', { ...validPayload, amount_cents: 150000, client_request_id: 'b1b1b1b1-b1b1-4b1b-8b1b-b1b1b1b1b1b1', confirm_second: true })
     expect(exact.status).toBe(200)

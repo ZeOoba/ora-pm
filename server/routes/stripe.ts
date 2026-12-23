@@ -200,11 +200,19 @@ stripeRouter.post('/payment-intent', requireAal2, async (c) => {
     const { data: known, error: knownErr } = await db.from('payments').select('id').eq('client_request_id', client_request_id).limit(1)
     if (knownErr) return dbError(c, knownErr, 'Failed to check for payments in progress')
     if (!known?.length) {
-      const { data: under, error: underErr } = await db.from('payments').select('amount, created_at').eq('lease_id', lease.id).eq('method', 'ach_stripe').in('stripe_status', ['pending', 'processing']).order('created_at', { ascending: false }).limit(1)
-      if (underErr) return dbError(c, underErr, 'Failed to check for payments in progress')
-      if (under?.length) {
-        const on = new Date(under[0].created_at as string).toLocaleDateString('en-US', { timeZone: 'America/Chicago', month: 'long', day: 'numeric' })
-        return c.json({ error: `A payment of ${formatUsd(Math.round(Number(under[0].amount) * 100))} started on ${on} is still processing`, second_payment: true }, 409)
+      const [under, owed] = await Promise.all([
+        db.from('payments').select('amount, created_at, client_request_id').eq('lease_id', lease.id).eq('method', 'ach_stripe').in('stripe_status', ['pending', 'processing']).order('created_at', { ascending: false }).limit(100),
+        db.from('ar_ledger').select('balance').eq('lease_id', lease.id).limit(1),
+      ])
+      if (under.error) return dbError(c, under.error, 'Failed to check for payments in progress')
+      const rows = under.data ?? []
+      // Not asked about when it cannot fit anyway: the reservation refuses it with the reason. Not knowing means asking.
+      const free = owed.error || !owed.data?.length ? Infinity
+        : Math.round(Number(owed.data[0].balance) * 100) - rows.reduce((n, r) => n + Math.round(Number(r.amount) * 100), 0)
+      // Reserved between the two reads: it is this very payment (two presses at once), and the reservation says so.
+      if (rows.length && amount_cents <= free && !rows.some((r) => r.client_request_id === client_request_id)) {
+        const on = new Date(rows[0].created_at as string).toLocaleDateString('en-US', { timeZone: 'America/Chicago', month: 'long', day: 'numeric' })
+        return c.json({ error: `A payment of ${formatUsd(Math.round(Number(rows[0].amount) * 100))} started on ${on} may still be processing`, second_payment: true }, 409)
       }
     }
   }

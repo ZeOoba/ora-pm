@@ -2,6 +2,8 @@
 // with a Stripe that keeps its idempotency rules. The only things made up are the bank and the failures.
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import Stripe from 'stripe'
+import { readFileSync } from 'node:fs'
+import { join } from 'node:path'
 import { startPgliteSupabase, type PgliteSupabase } from '../fixtures/pglite-supabase'
 import { localToken } from '../../demo/adapter/supabase'
 
@@ -78,9 +80,9 @@ async function openPage(tenant: { stripe_customer_id?: string | null } = {}) {
   const { pay } = await import('../../src/portal/lib/pay-attempt')
   const { payMemory } = await import('../../src/portal/lib/pay-memory')
   const { portalApi } = await import('../../src/portal/lib/portal-api')
-  const press = (ids = [charges[0]], cents = 100_000, over: { alsoPay?: boolean; bankWindow?: Promise<void> } = {}) => pay({
+  const press = (ids = [charges[0]], cents = 100_000, over: { yesTo?: string; bankWindow?: Promise<void> } = {}) => pay({
     tenantId: T, tenant: { id: T, name: 'Harbor Tile', stripe_customer_id: null, ...tenant }, leaseId: L, chargeIds: ids, amountCents: cents, description: `Rent payment — ${ids.length} charge(s)`,
-  }, { api: portalApi, stripe: browserStripe(over.bankWindow) }, over.alsoPay).then((r) => ({ ok: true as const, ...r }), (e: Error) => ({ ok: false as const, message: e.message, asks: e.constructor.name === 'SecondPaymentError' }))
+  }, { api: portalApi, stripe: browserStripe(over.bankWindow) }, over.yesTo).then((r) => ({ ok: true as const, ...r }), (e: Error) => ({ ok: false as const, message: e.message, asks: e.constructor.name === 'SecondPaymentError', requestId: (e as { about?: string }).about }))
   return { press, unanswered: () => payMemory.unanswered(T).length }
 }
 /** As if the first try were older than the few minutes in which the server only says "in progress". */
@@ -169,7 +171,7 @@ describe('a part of the balance ($1,000 of $4,000), so the server would accept i
   it('the bank refuses: nothing was taken, and the next press is a new try with a newly linked account', async () => {
     bank.refuse = new Stripe.errors.StripeCardError({ message: 'Your bank account could not be used', type: 'card_error' } as never)
     const page = await openPage()
-    expect(await page.press()).toEqual({ ok: false, asks: false, message: 'Your bank account could not be used' })
+    expect(await page.press()).toMatchObject({ ok: false, asks: false, message: 'Your bank account could not be used' })
     expect(page.unanswered()).toBe(0)
     bank.refuse = null
     expect(await page.press()).toMatchObject({ ok: true, deduped: false })
@@ -181,14 +183,14 @@ describe('a part of the balance ($1,000 of $4,000), so the server would accept i
     await (await openPage()).press()
     bank.refuse = null
     const page = await openPage()
-    expect(await page.press()).toEqual({ ok: false, asks: false, message: 'The earlier try of this payment did not go through. Press Pay to start again.' })
+    expect(await page.press()).toMatchObject({ ok: false, asks: false, message: 'The earlier try of this payment did not go through. Press Pay to start again.' })
     expect(await page.press()).toMatchObject({ ok: true })
     expect(bank.debits).toHaveLength(1)
   })
   it('too many tries: says so; after a try in doubt it also keeps the doubt', async () => {
     limited = true
     const page = await openPage()
-    expect(await page.press()).toEqual({ ok: false, asks: false, message: 'Too many payment requests — retry in 30s' })
+    expect(await page.press()).toMatchObject({ ok: false, asks: false, message: 'Too many payment requests — retry in 30s' })
     expect(page.unanswered()).toBe(0)
     limited = false; wire = [{ path: '/payment-intent', how: 'after' }]
     await page.press()
@@ -216,8 +218,9 @@ describe('a part of the balance ($1,000 of $4,000), so the server would accept i
     wire = [{ path: '/payment-intent', how: 'after' }]
     const page = await openPage()
     await page.press([charges[0]], 100_000)
-    expect(await page.press([charges[1]], 300_000)).toMatchObject({ ok: false, asks: true })
-    expect(await page.press([charges[1]], 300_000, { alsoPay: true })).toMatchObject({ ok: true, deduped: false })
+    const asked = await page.press([charges[1]], 300_000)
+    expect(asked).toMatchObject({ ok: false, asks: true })
+    expect(await page.press([charges[1]], 300_000, { yesTo: asked.ok ? '' : asked.requestId })).toMatchObject({ ok: true, deduped: false })
     expect(bank.debits.map((d) => d.amount)).toEqual([100_000, 300_000])
   })
   it('any order of lost calls, reloads and waits: never more than one debit until one is confirmed', async () => {
@@ -286,9 +289,9 @@ describe('what the browser cannot know, the server asks', () => {
     await lost(); stored.clear()
     const page = await openPage(), ids = which.map((i) => charges[i])
     const r = await page.press(ids, Math.min(cents, 300_000))
-    expect(r).toMatchObject({ ok: false, asks: true, message: expect.stringMatching(/^A payment of \$1,000\.00 started on \w+ \d+ is still processing$/) })
+    expect(r).toMatchObject({ ok: false, asks: true, message: expect.stringMatching(/^A payment of \$1,000\.00 started on \w+ \d+ may still be processing$/) })
     expect([bank.debits.length, await rows(), page.unanswered()]).toEqual([1, 1, 0])
-    expect(await page.press(ids, Math.min(cents, 300_000), { alsoPay: true })).toMatchObject({ ok: true, deduped: false })
+    expect(await page.press(ids, Math.min(cents, 300_000), { yesTo: r.ok ? '' : r.requestId })).toMatchObject({ ok: true, deduped: false })
     expect(bank.debits).toHaveLength(2)
   })
   it('a try older than 30 days that nobody resolved', async () => {
@@ -314,6 +317,33 @@ describe('what the browser cannot know, the server asks', () => {
   })
 })
 
+describe('a yes is about one payment', () => {
+  it('another tab has paid the same charges meanwhile: asked again, not paid', async () => {
+    wire = [{ path: '/payment-intent', how: 'after' }]
+    await (await openPage()).press([charges[1]], 200_000)
+    const b = await openPage()
+    const asked = await b.press()
+    expect(asked).toMatchObject({ ok: false, asks: true })
+    const id = asked.ok ? '' : asked.requestId
+    expect(await (await openPage()).press(undefined, undefined, { yesTo: id })).toMatchObject({ ok: true })
+    expect(bank.debits).toHaveLength(2)
+    expect(await b.press(undefined, undefined, { yesTo: id })).toMatchObject({ ok: false, asks: true })
+    expect(bank.debits).toHaveLength(2)
+  })
+  it('what cannot fit in what is owed is refused with the reason, not asked about', async () => {
+    const page = await openPage()
+    await page.press([charges[1]], 300_000)
+    expect(await page.press([charges[0], charges[1]], 400_000)).toMatchObject({ ok: false, asks: false, message: expect.stringContaining('exceeds outstanding balance') })
+    expect(bank.debits).toHaveLength(1)
+  })
+  it('the page says yes only from the dialog, and only about what it asked', () => {
+    const page = readFileSync(join(__dirname, '../../src/portal/pages/PortalPayNow.tsx'), 'utf8')
+    expect(page).toContain('async function handlePay(yesTo?: string)')
+    expect(page.match(/handlePay\([^)]*\)/g)).toEqual(['handlePay(yesTo?: string)', 'handlePay(asking?.about)', 'handlePay()'])
+    expect(page).toContain('stripe: stripePromise }, yesTo)')
+  })
+})
+
 describe('a try that is asked about again later (resumed)', () => {
   it.each([['our key was changed', () => new Stripe.errors.StripeAuthenticationError({ message: 'Expired API Key', type: 'authentication_error' } as never)], ['Stripe will not take the request today', () => new Stripe.errors.StripeInvalidRequestError({ message: 'No such customer', type: 'invalid_request_error' } as never)]])('%s: says nothing about the first request, which was taken', async (_n, refusal) => {
     bank.afterwards = new Stripe.errors.StripeConnectionError({ message: 'down', type: 'api_error' } as never)
@@ -330,6 +360,16 @@ describe('a try that is asked about again later (resumed)', () => {
 })
 
 describe('a linked bank account', () => {
+  it('the one chosen last is debited, when another tab linked one for a payment that was refused', async () => {
+    let done = () => {}
+    const slow = await openPage(), quick = await openPage()
+    const waiting = slow.press(undefined, undefined, { bankWindow: new Promise((r) => { done = r }) })
+    await new Promise((r) => setTimeout(r, 100))
+    limited = true; await quick.press(); limited = false
+    done()
+    expect(await waiting).toMatchObject({ ok: true })
+    expect(bank.debits.map((d) => d.payment_method)).toEqual(['pm_2'])
+  })
   it('is used again within minutes, and asked for again after that', async () => {
     limited = true
     await (await openPage()).press()

@@ -25,7 +25,7 @@ export function PortalPayNow() {
   /** Set when this press found a payment that was made before: how that one stands. */
   const [earlier, setEarlier] = useState<string | null>(null)
   /** What is still processing, when the server asks whether to pay as well. */
-  const [asking, setAsking] = useState<string | null>(null)
+  const [asking, setAsking] = useState<SecondPaymentError | null>(null)
 
   const meQuery = useQuery({ queryKey: ['portal-me'], queryFn: portalApi.getMe })
   const { data: meData } = meQuery
@@ -47,7 +47,7 @@ export function PortalPayNow() {
     else setSelected(new Set(openCharges.map(c => c.id)))
   }
 
-  async function handlePay(alsoPay = false) {
+  async function handlePay(yesTo?: string) {
     if (!meData?.tenant || totalCents < 50) return
     if (spansMultipleLeases) {
       setStep('error')
@@ -69,13 +69,13 @@ export function PortalPayNow() {
       const result = await pay({
         tenantId: tenant.id, tenant, leaseId, chargeIds: selectedCharges.map(ch => ch.id), amountCents: totalCents,
         description: `Rent payment — ${selectedCharges.length} charge(s)`,
-      }, { api: portalApi, stripe: stripePromise }, alsoPay)
+      }, { api: portalApi, stripe: stripePromise }, yesTo)
       setEarlier(result.deduped ? result.status : null)
       setStep('done')
       qc.invalidateQueries({ queryKey: ['portal-me'] })
       qc.invalidateQueries({ queryKey: ['portal-payments'] })
     } catch (err) {
-      if (err instanceof SecondPaymentError) { setStep('select'); setAsking(err.message); return }
+      if (err instanceof SecondPaymentError) { setStep('select'); setAsking(err); return }
       setStep('error')
       setErrorMsg((err as Error).message)
     }
@@ -146,9 +146,9 @@ export function PortalPayNow() {
       <ConfirmDialog
         open={asking !== null} onOpenChange={(open) => { if (!open) setAsking(null) }}
         title="Pay this as well?"
-        description={`${asking ?? ''}. If you are trying that payment again, do not pay a second time: it will show in your payment history. Nothing was taken now.`}
+        description={`${asking?.message ?? ''}. If you are trying that payment again, do not pay a second time: it will show in your payment history. Nothing was taken now.`}
         cancelLabel="Do not pay" confirmLabel={`Pay ${formatCurrency(totalCents / 100)} as well`}
-        onConfirm={() => void handlePay(true)}
+        onConfirm={() => void handlePay(asking?.about)}
       />
 
       {openCharges.length === 0 ? (
