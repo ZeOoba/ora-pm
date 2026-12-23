@@ -27,6 +27,7 @@ import {
   ChartNoAxesColumn,
   Contact,
   FileCheck2,
+  FolderInput,
   GitCompare,
   Vault,
   Wrench,
@@ -55,6 +56,7 @@ export const NAV_GROUPS: NavGroup[] = [
       { to: '/leases', label: 'Leases', icon: FileText },
       { to: '/rent-roll', label: 'Rent roll', icon: ScrollText },
       { to: '/insurance', label: 'Insurance', icon: ShieldCheck },
+      { to: '/company-data', label: 'Load company data', icon: FolderInput },
     ],
   },
   {

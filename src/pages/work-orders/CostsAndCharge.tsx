@@ -1,3 +1,4 @@
+import { isOpenEnd } from '../../../server/lib/open-end'
 import { useState } from 'react'
 import { useMutation } from '@tanstack/react-query'
 import { toast } from 'sonner'
@@ -114,7 +115,7 @@ function ChargeForm({ d, onChange }: { d: WoDetail; onChange: () => void }) {
       <Field label="Tenant" htmlFor="wh-lease" required>
         <Select id="wh-lease" required value={f.lease_id} onChange={(e) => setF({ ...f, lease_id: e.target.value })}>
           <option value="">Choose the tenant</option>
-          {d.leases.map((l) => <option key={l.id} value={l.id}>{l.tenants?.name} ({l.units?.suite}, {l.status}, ends {formatDate(l.end_date)})</option>)}
+          {d.leases.map((l) => <option key={l.id} value={l.id}>{l.tenants?.name} ({l.units?.suite}, {l.status}, {isOpenEnd(l.end_date) ? 'month to month' : `ends ${formatDate(l.end_date)}`})</option>)}
         </Select>
       </Field>
       <div className="grid grid-cols-2 gap-x-4">

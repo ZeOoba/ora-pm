@@ -164,6 +164,7 @@ export interface RentRollRow {
 export interface CriticalDateRow {
   date_type: 'lease_expiration' | 'insurance_expiry' | 'cpi_adjustment'
     | 'option_notice' | 'notice_deadline' | 'termination_notice' | 'rent_step' | 'concession_end' | 'insurance_cert' | 'cam_reconciliation' | 'other'
+    | 'loan_maturity' | 'policy_expiration' | 'property_tax_due'
   reference_id: string; tenant_name: string
   property_name: string | null; suite: string | null
   critical_date: string; days_until: number; urgency: CriticalDateUrgency

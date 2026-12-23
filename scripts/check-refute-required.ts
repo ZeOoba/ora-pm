@@ -57,6 +57,8 @@ export const FINANCIAL_SOURCE_PATHS: ReadonlySet<string> = new Set([
   'server/routes/charges.ts',
   // Monthly charge builder: rent / cam_estimate amounts, proration, due dates, idempotency keys.
   'server/lib/billing.ts',
+  // The far date that keeps a month-to-month lease in term.
+  'server/lib/open-end.ts',
   // Rent-schedule engine (lease abstraction Phase 2): per-day rent steps, concessions/waivers,
   // recurring lines and the CAM source rule that billing.ts posts from; escalation expansion.
   'server/lib/rent-schedule.ts',
@@ -142,6 +144,17 @@ export const FINANCIAL_SOURCE_PATHS: ReadonlySet<string> = new Set([
   'server/routes/compare.ts',
   'server/routes/close.ts',
   'server/routes/work-orders.ts',
+  // Company data load (0056): writes leases, rent schedules and recurring charges that monthly billing then bills.
+  'server/routes/company-data.ts',
+  'server/lib/company-data/files.ts',
+  'server/lib/company-data/match.ts',
+  'server/lib/company-data/groups.ts',
+  'server/lib/company-data/state.ts',
+  'server/lib/company-data/writer.ts',
+  'server/lib/company-data/lease-rent.ts',
+  'server/lib/company-data/billing-effect.ts',
+  'server/lib/company-data/plan.ts',
+  'scripts/company-data/load.ts',
   'server/lib/ap.ts',
   'server/lib/bank-import.ts',
   'server/lib/bank-match.ts',
@@ -176,7 +189,7 @@ export const FINANCIAL_SOURCE_PATHS: ReadonlySet<string> = new Set([
 // sweep read).
 // gl_* (B8): the native general ledger's accounts, periods and journal.
 // balance_forwards (0030): the opening-balance adjustment inside ar_ledger.balance.
-export const FINANCIAL_TABLES: readonly string[] = ['charges', 'payments', 'ar_ledger', 'balance_forwards', 'gl_accounts', 'gl_periods', 'gl_journal_entries', 'gl_journal_lines', 'bills', 'bank_transactions', 'deposit_events', 'owner_transfers', 'work_order_charges']
+export const FINANCIAL_TABLES: readonly string[] = ['charges', 'payments', 'ar_ledger', 'balance_forwards', 'gl_accounts', 'gl_periods', 'gl_journal_entries', 'gl_journal_lines', 'bills', 'bank_transactions', 'deposit_events', 'owner_transfers', 'work_order_charges', 'lease_rent_schedule', 'lease_recurring_charges']
 
 const MIGRATION_RE = /^supabase\/migrations\/[^/]+\.sql$/
 

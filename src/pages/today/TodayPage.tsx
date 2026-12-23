@@ -37,7 +37,7 @@ type Tab = 'All' | QueueKind
 const DATE_LABELS: Record<CriticalDateRow['date_type'], string> = {
   lease_expiration: 'Lease expires', insurance_expiry: 'COI expires', cpi_adjustment: 'CPI adjustment', option_notice: 'Option notice', notice_deadline: 'Notice deadline',
   termination_notice: 'Termination notice', rent_step: 'Rent step', concession_end: 'Concession ends', insurance_cert: 'Insurance certificate',
-  cam_reconciliation: 'CAM reconciliation', other: 'Lease date',
+  cam_reconciliation: 'CAM reconciliation', other: 'Lease date', loan_maturity: 'Loan matures', policy_expiration: 'Property policy ends', property_tax_due: 'Property tax due',
 }
 
 function todayIso(): string {
@@ -207,7 +207,7 @@ export function TodayPage() {
                 <span className="font-display text-xl text-navy">Coming up</span>
                 <Link to="/critical-dates" className="text-xs text-muted-foreground hover:text-navy">All dates →</Link>
               </div>
-              {upcoming.length === 0 && <span className="text-sm text-muted-foreground">No lease or COI dates in the next 90 days.</span>}
+              {upcoming.length === 0 && <span className="text-sm text-muted-foreground">No dates in the next 90 days.</span>}
               {upcoming.map((d) => (
                 <div key={`${d.date_type}-${d.reference_id}`} className="grid grid-cols-[52px_1fr] items-center gap-3">
                   <div className="flex flex-col items-center rounded-md border border-border py-1">

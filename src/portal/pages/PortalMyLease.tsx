@@ -4,6 +4,7 @@ import { formatCurrency } from '../../lib/format'
 import type { Lease } from '../lib/portal-api'
 import { Card } from '../../components/ui/Card'
 import { QueryState } from '../../components/QueryState'
+import { isOpenEnd } from '../../../server/lib/open-end'
 
 export function PortalMyLease() {
   const query = useQuery({ queryKey: ['portal-lease'], queryFn: portalApi.getLease })
@@ -31,7 +32,7 @@ export function PortalMyLease() {
                 <div>
                   <span className="text-status-neutral">Lease term</span>
                   <br />
-                  <span className="font-medium">{lease.start_date} – {lease.end_date}</span>
+                  <span className="font-medium">{lease.start_date} – {isOpenEnd(lease.end_date) ? 'month to month' : lease.end_date}</span>
                 </div>
                 <div>
                   <span className="text-status-neutral">Base rent</span>

@@ -1,3 +1,4 @@
+import { isOpenEnd } from '../lib/open-end'
 import { Hono, type Context } from 'hono'
 import { getDb } from '../db/client'
 import {
@@ -79,6 +80,7 @@ leasesRouter.put('/:id', async (c) => {
   // Plan §5a item 2: a lease billed from its schedule ignores these fields; refuse edits that would look
   // like they change billing, or that move the term outside the schedule (billing would stop).
   const p = parsed.data as LeaseMoneyFields
+  let wasOpenEnd = false
   if (['base_rent_monthly', 'cam_estimate_monthly', 'start_date', 'end_date'].some((k) => k in p)) {
     const [cur, rent, cam] = await Promise.all([
       db.from('leases').select('base_rent_monthly, cam_estimate_monthly, start_date, end_date').eq('id', id).maybeSingle(),
@@ -87,6 +89,7 @@ leasesRouter.put('/:id', async (c) => {
     ])
     const readErr = cur.error ?? rent.error ?? cam.error
     if (readErr) return dbError(c, readErr, 'Failed to update lease')
+    wasOpenEnd = isOpenEnd((cur.data as LeaseMoneyFields | null)?.end_date)
     if (cur.data) {
       const problem = scheduledLeaseEditProblem(cur.data as LeaseMoneyFields, p, {
         rent: (rent.data ?? []) as LeaseScheduleShape['rent'],
@@ -102,6 +105,11 @@ leasesRouter.put('/:id', async (c) => {
     .select()
     .single()
   if (error) return dbError(c, error, 'Failed to update lease')
+  // A month-to-month lease given an end becomes an ordinary one, whose renewal is tracked (as POST does).
+  if (wasOpenEnd && data.end_date && !isOpenEnd(data.end_date as string)) {
+    const tracked = await db.from('renewals').upsert({ lease_id: id, expiration_date: data.end_date }, { onConflict: 'lease_id' })
+    if (tracked.error) return dbError(c, tracked.error, 'The end date was saved, but its renewal could not be tracked')
+  }
   return c.json({ data })
 })
 

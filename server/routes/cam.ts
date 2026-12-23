@@ -139,6 +139,9 @@ type PoolLeaseRow = {
   recoverable_categories: string[] | null
   cam_reconciled: boolean
   cam_exclusion_reason: string | null
+  /** Either one makes a gross lease pay part of the costs. */
+  base_year: number | string | null
+  expense_stop_amount: number | string | null
 }
 
 /** NUMERIC columns can arrive from PostgREST as strings; null stays null. A non-numeric value
@@ -193,7 +196,7 @@ async function loadCamPool(db: Db, propertyId: string, year: number): Promise<
     units.map((u) => u.id),
     UNIT_ID_CHUNK,
     (chunk) => db.from('leases')
-      .select('id, unit_id, status, start_date, end_date, rent_type, proportionate_share_pct, recoverable_categories, cam_reconciled, cam_exclusion_reason')
+      .select('id, unit_id, status, start_date, end_date, rent_type, proportionate_share_pct, recoverable_categories, cam_reconciled, cam_exclusion_reason, base_year, expense_stop_amount')
       .in('unit_id', chunk)
       .in('status', POOL_LEASE_STATUSES)
       .lte('start_date', `${year}-12-31`)
@@ -264,6 +267,11 @@ async function loadCamPool(db: Db, propertyId: string, year: number): Promise<
 /** Resolve one pool lease's Proportionate Share (see resolveTenantShare in server/lib/cam.ts). */
 function shareForPoolLease(pool: CAMPool, lease: PoolLeaseRow, denominatorRSF: number | null): ResolvedShare {
   const inPool = pool.byLease[lease.id]
+  // A size nobody has entered (0005, 0056) is not a share of nothing: that true-up would credit back every estimate.
+  if (inPool.sf === 0 && numOrNull(lease.proportionate_share_pct) === null && denominatorRSF !== null && lease.cam_reconciled !== false
+    && (lease.rent_type !== 'gross' || lease.base_year != null || lease.expense_stop_amount != null)) {
+    throw new CAMTermsError(`Lease ${lease.id}: its unit is 0 SF, so its share cannot be worked out. Enter the unit's square feet or the share the lease states, or mark the lease as not reconciled.`)
+  }
   return resolveTenantShare({
     leaseId: lease.id,
     statedPct: numOrNull(lease.proportionate_share_pct),
