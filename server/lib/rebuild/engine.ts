@@ -676,23 +676,56 @@ export function rebuild(setup: Setup, input: Paper[], resolutions: Resolution[] 
     if ([...all(c, 'manager_payment'), ...all(c, 'bank_transaction')].some(otherwise)) return false
     return here('manager_statement', c.managers) && here('bank_statement', c.bank_accounts)
   }
-  /** One payment on the lender's statement that the report prints as principal, interest and escrow on lines of their own. The statement decides the split. */
+  /**
+   * One payment on the lender's statement that the report prints as principal, interest, escrow and fees on lines of their own.
+   * The books follow the statement. When the report splits it differently, both papers are named and the month stays open.
+   */
   const paidInLines = (c: Company, m: Company['managers'][number], f: FactOf<'manager_payment'>): boolean => {
+    type Line = FactOf<'manager_payment'>
+    type Field = 'principal_cents' | 'interest_cents' | 'escrow_cents' | 'fees_cents'
+    const fields: Field[] = ['principal_cents', 'interest_cents', 'escrow_cents', 'fees_cents']
     const paper = res.papers.find((p) => f.id.startsWith(`${p.id}:`))!
+    type Fit = { p: LoanPay; lines: Line[]; differ: Field[]; stray: number }
+    let best: Fit | undefined
+    let without = false
     for (const l of c.loans) {
-      const its = (x: FactOf<'manager_payment'>) => { const a = accountOf(c, x.category); return x.category === `loan.${l.key}` || x.category === `escrow.${l.key}` || (!!a && [l.principal_account, l.escrow_account, c.roles.loan_interest, c.roles.loan_fees].includes(a)) }
-      if (!its(f)) continue
-      const others = paper.facts.filter((x): x is FactOf<'manager_payment'> => x.type === 'manager_payment' && x !== f && x.amount_cents > 0 && x.date === f.date && !postedOn.has(x.id) && its(x) && (!x.vendor || !f.vendor || nameKey(x.vendor) === nameKey(f.vendor))).slice(0, 8)
+      const partOf = (x: Line): Field | undefined => {
+        const a = accountOf(c, x.category)
+        return x.category === `loan.${l.key}` || (!!a && a === l.principal_account) ? 'principal_cents' : x.category === `escrow.${l.key}` || (!!a && a === l.escrow_account) ? 'escrow_cents'
+          : a && a === c.roles.loan_interest ? 'interest_cents' : a && a === c.roles.loan_fees ? 'fees_cents' : undefined
+      }
+      if (!partOf(f)) continue
+      const others = paper.facts.filter((x): x is Line => x.type === 'manager_payment' && x !== f && x.amount_cents > 0 && x.date === f.date && !postedOn.has(x.id) && !!partOf(x) && (!x.vendor || !f.vendor || nameKey(x.vendor) === nameKey(f.vendor))).slice(0, 8)
       const pays = loanPays.get(c.id)!.filter((p) => !p.done && p.loan === l && near(p.f.date, f, 10, 10)).sort((a, b) => Number(monthOf(b.f.date) === monthOf(f.date)) - Number(monthOf(a.f.date) === monthOf(f.date)))
-      for (const p of pays) for (let k = 1; k < 2 ** others.length; k++) {
-        const lines = [f, ...others.filter((_, i) => k & (2 ** i))]
-        const off = lines.reduce((n, x) => n + x.amount_cents, 0) - p.f.total_cents
-        if (Math.abs(off) > lines.reduce((n, x) => n + fuzz(x.id), 0)) continue
-        payLoan(c, f.date, p, f.id, m.account, 'manager paid the loan; its lines add up to the payment', lines)
-        return p.done
+      for (const p of pays) for (let k = 1; k < 2 ** (others.length + 1); k++) {
+        const lines = [f, ...others].filter((_, i) => k & (2 ** i))
+        if (lines.length < 2 || Math.abs(lines.reduce((n, x) => n + x.amount_cents, 0) - p.f.total_cents) > lines.reduce((n, x) => n + fuzz(x.id), 0)) continue
+        const differ = fields.filter((q) => { const its = lines.filter((x) => partOf(x) === q); return Math.abs(its.reduce((n, x) => n + x.amount_cents, 0) - amountOf(p.f, q)) > Math.max(fuzz(f.id), its.reduce((n, x) => n + fuzz(x.id), 0)) })
+        // A line for something the statement's payment has none of is a cost of its own, unless the total needs it.
+        const fit = { p, lines, differ, stray: lines.filter((x) => !amountOf(p.f, partOf(x)!)).length }
+        // Next month's payment is of the same amount and splits differently: when a report prints it as it is, it is not this one.
+        if (differ.length && monthOf(p.f.date) !== monthOf(f.date) && fields.every((q) => !amountOf(p.f, q) || all(c, 'manager_payment').some((x) => !lines.includes(x) && monthOf(x.date) === monthOf(p.f.date) && partOf(x) === q && agrees(x.id, x.amount_cents, amountOf(p.f, q))))) continue
+        if (!lines.includes(f)) { if (!differ.length && !fit.stray) without = true; continue }
+        if (!best || fit.stray < best.stray || (fit.stray === best.stray && fit.differ.length < best.differ.length)) best = fit
       }
     }
-    return false
+    // The other lines are the payment without this one.
+    if (!best || (without && (best.stray || best.differ.length))) return false
+    const { p, lines, differ } = best
+    const papers = [cite(p.f.id, p.f.total_cents), ...lines.map((x) => cite(x.id, x.amount_cents))]
+    if (differ.length && monthOf(p.f.date) !== monthOf(f.date)) {
+      const cf = conflict(c.id, f.date, 'loan_split_differs', "The manager's report and the lender's statement of another month show a loan payment of one amount, split differently. It may be one payment or two. The books take the report's lines as printed. If it is one payment, name the statement as keep_fact; if it is two, name a line of the report.", papers)
+      if (kept(cf) !== p.f.id) return false
+      payLoan(c, f.date, p, f.id, m.account, 'manager paid the loan; its lines add up to the payment', lines)
+      return p.done
+    }
+    payLoan(c, f.date, p, f.id, m.account, 'manager paid the loan; its lines add up to the payment', lines)
+    if (p.done && differ.length) {
+      const cf = conflict(c.id, f.date, 'loan_split_differs', "The manager's report and the lender's statement split one loan payment differently. The books follow the statement. If the statement is right, name it as keep_fact; if the report is, correct the statement's facts file.", papers)
+      // The books cannot follow the report by a decision alone, so a decision for it leaves this open.
+      if (kept(cf) !== p.f.id) cf.resolved = null
+    }
+    return p.done
   }
   const loanPapers = (l: Company['loans'][number], m: string) => `the ${l.lender} statement for ${m}, or its payment history`
   /**

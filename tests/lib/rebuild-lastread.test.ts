@@ -2,7 +2,7 @@
 import { describe, expect, it } from 'vitest'
 import { coverage, ledgerLines, rebuild, trialBalanceAt } from '../../server/lib/rebuild'
 import { rng, skua } from '../fixtures/rebuild-third-papers'
-import { bank, doc, held, pl, run } from '../fixtures/rebuild-review-papers'
+import { kestrel, bank, doc, held, pl, run } from '../fixtures/rebuild-review-papers'
 
 const IN: [string, number, string] = ['2023-01-03', 900011, 'OWNER CONTRIBUTION']
 const owner = doc('own', 'owner_record', '2023-01-03', '2023-01-03', [{ type: 'owner_record', date: '2023-01-03', kind: 'contribution', amount_cents: 900011, description: 'Owner contribution' }])
@@ -50,16 +50,73 @@ describe('a mortgage the report prints as principal and interest, under the buil
     }
   })
   const statement = doc('l', 'loan_statement', '2023-01-01', '2023-01-31', [{ type: 'loan_payment', date: '2023-01-05', total_cents: 50025, principal_cents: 20001, interest_cents: 30024, escrow_cents: 0, fees_cents: 0 }, { type: 'loan_balance', date: '2023-01-31', principal_cents: 4979999 }], { subject: 'heron' })
-  it('is the payment on the lender\'s statement when its lines add up to it: nothing is missing, and the statement decides the split', () => {
-    for (const lines of [[['loan.heron', 20001], ['loan_interest', 30024]], [['loan.heron', 30024], ['loan_interest', 20001]]] as [string, number][][]) {
-      const x = go(lines, [statement])
-      expect(x.unposted).toEqual([])
-      expect(x.at('2023-01').corrections).toEqual([])
-      expect(x.tb('2023-01')).toMatchObject({ Mortgage: -4979999, Interest: 30024, 'Held by Marlin': 149986 })
-      expect(grade(x)).toEqual(['cent'])
-    }
+  it('is the payment on the lender\'s statement when its lines are its parts: nothing is missing', () => {
+    const x = go([['loan.heron', 20001], ['loan_interest', 30024]], [statement])
+    expect(x.unposted).toEqual([])
+    expect(x.conflicts).toEqual([])
+    expect(x.at('2023-01').corrections).toEqual([])
+    expect(x.tb('2023-01')).toMatchObject({ Mortgage: -4979999, Interest: 30024, 'Held by Marlin': 149986 })
+    expect(grade(x)).toEqual(['cent'])
     // Lines that do not add up to it are another payment, and both are named.
     expect(go([['loan.heron', 20001], ['loan_interest', 30025]], [statement]).unposted.map((u) => u.amount_cents)).toContain(50025)
+  })
+  const roles = { ...kestrel().roles, loan_fees: 'Fee' }
+  const lender = (principal_cents: number, interest_cents: number, more: { escrow_cents?: number; fees_cents?: number } = {}, balance?: number, date = '2023-01-05') => { const [escrow_cents, fees_cents] = [more.escrow_cents ?? 0, more.fees_cents ?? 0]; return doc(`l${date}`, 'loan_statement', '2023-01-01', '2023-01-31', [{ type: 'loan_payment', date, total_cents: principal_cents + interest_cents + escrow_cents + fees_cents, principal_cents, interest_cents, escrow_cents, fees_cents }, ...(balance === undefined ? [] : [{ type: 'loan_balance', date: '2023-01-31', principal_cents: balance }])], { subject: 'heron' }) }
+  it.each([
+    ['no balance printed', [['loan.heron', 20000], ['loan_interest', 30025]], lender(25000, 25025), -4975000, 25025],
+    ['an escrow the statement does not have, its principal balance printed', [['loan.heron', 20000], ['loan_interest', 30025], ['escrow.heron', 1000]], lender(20000, 31025, {}, 4980000), -4980000, 31025],
+    ['the two figures swapped, its principal balance printed', [['loan.heron', 30024], ['loan_interest', 20001]], statement, -4979999, 30024],
+    ['a fee the report leaves inside the interest', [['loan.heron', 20000], ['loan_interest', 30025]], lender(20000, 29025, { fees_cents: 1000 }), -4980000, 29025],
+  ] as [string, [string, number][], ReturnType<typeof doc>, number, number][])('is not proved when the report and the statement split it differently: %s', (_, lines, paper, mortgage, interest) => {
+    const setup = { ...over, roles, loans: [{ ...over.loans[0], escrow_account: 'Escrow' }] }
+    const x = run([opening, report(lines), bank('2023-01', 0, []), paper], setup, '2023-01')
+    expect(x.unposted).toEqual([])
+    expect(x.tb('2023-01')).toMatchObject({ Mortgage: mortgage, Interest: interest }) // the books follow the statement
+    const cf = x.conflicts.find((k) => k.kind === 'loan_split_differs')!
+    expect(new Set(cf.statements.map((k) => k.document)).size).toBe(2)
+    expect(grade(x)).toEqual(['not_proved'])
+    expect(x.at('2023-01').accounts.find((k) => k.account === 'Interest')!.grade).toBe('not_proved')
+    expect(x.at('2023-01').corrections.filter((k) => k.amount_cents !== null)).toEqual([])
+    // A decision for the statement settles it; one for the report cannot, for the books do not follow it.
+    const by = (keep_fact: string) => run([opening, report(lines), bank('2023-01', 0, []), paper], setup, '2023-01', [{ conflict: cf.id, reason: 'asked the lender', decided_by: 'owner', keep_fact }])
+    expect(by(cf.statements.find((k) => k.fact.startsWith(`${paper.id}:`))!.fact).conflicts.find((k) => k.id === cf.id)!.resolved).not.toBeNull()
+    expect(by(cf.statements.find((k) => !k.fact.startsWith(`${paper.id}:`))!.fact).conflicts.find((k) => k.id === cf.id)!.resolved).toBeNull()
+  })
+  it('two payments of one total and different splits are each matched to their own', () => {
+    const [a, b] = [lender(20001, 30024, {}, undefined, '2023-01-04'), lender(20101, 29924, {}, 4959898, '2023-01-26')]
+    for (const lines of [[['loan.heron', 20101], ['loan_interest', 29924], ['loan.heron', 20001], ['loan_interest', 30024]], [['loan.heron', 20001], ['loan.heron', 20101], ['loan_interest', 29924], ['loan_interest', 30024]]] as [string, number][][]) {
+      const x = go(lines, [a, b])
+      expect(x.conflicts).toEqual([])
+      expect(x.unposted).toEqual([])
+      expect(x.tb('2023-01')).toMatchObject({ Mortgage: -4959898, Interest: 59948 })
+    }
+  })
+  it('a payment of the next month, of the same amount, is not the one whose statement is missing', () => {
+    const month = (m: string, open: number, p: number, i: number) => pl(m, [['rent', 200011]], {}, [held(m, open, 'opening'), ...([['loan.heron', p], ['loan_interest', i]] as const).map(([category, amount_cents]) => ({ type: 'manager_payment', category, amount_cents, period: { from: `${m}-01`, to: m === '2023-01' ? '2023-01-31' : '2023-02-28' } })), held(m, open + 149986)])
+    const next = doc('l2', 'loan_statement', '2023-02-01', '2023-02-28', [{ type: 'loan_payment', date: '2023-02-05', total_cents: 50025, principal_cents: 20101, interest_cents: 29924, escrow_cents: 0, fees_cents: 0 }, { type: 'loan_balance', date: '2023-02-28', principal_cents: 4959898 }], { subject: 'heron' })
+    const [jan, feb] = [month('2023-01', 0, 20001, 30024), month('2023-02', 149986, 20101, 29924)]
+    const go2 = (papers: Parameters<typeof run>[0], resolutions: Parameters<typeof run>[3] = []) => run([opening, bank('2023-01', 0, []), bank('2023-02', 0, []), next, ...papers], over, '2023-02', resolutions)
+    const both = go2([jan, feb])
+    expect([both.conflicts, both.unposted]).toEqual([[], []])
+    expect(both.tb('2023-01')).toMatchObject({ Mortgage: -4979999, Interest: 30024 })
+    expect(both.tb('2023-02')).toMatchObject({ Mortgage: -4959898, Interest: 59948 })
+    // February's report is missing too: one payment or two, and no exact amount is stated for either.
+    const one = go2([jan])
+    expect(one.tb('2023-01')).toMatchObject({ Mortgage: -4979999, Interest: 30024 })
+    const cf = one.conflicts.find((k) => k.kind === 'loan_split_differs')!
+    expect(cf.note).toMatch(/one payment or two/)
+    expect(one.at('2023-01').grade).toBe('not_proved')
+    expect(go2([jan], [{ conflict: cf.id, reason: 'one payment', decided_by: 'owner', keep_fact: 'l2:r1' }]).tb('2023-01')).toMatchObject({ Mortgage: -4979899, Interest: 29924 })
+  })
+  it('a separate $1 fee on a whole-dollar report is not taken into the payment', () => {
+    for (const order of [[0, 1, 2], [2, 0, 1]]) {
+      const ls = ([['loan.heron', 20000], ['loan_interest', 30000], ['fee', 100]] as const)
+      const r = pl('2023-01', [['rent', 200000]], { amounts: 'whole_dollars' }, [held('2023-01', 0, 'opening'), ...order.map((i) => ls[i]).map(([category, amount_cents]) => ({ type: 'manager_payment', category, amount_cents, period: { from: '2023-01-01', to: '2023-01-31' } })), held('2023-01', 149900)])
+      const x = run([opening, r, bank('2023-01', 0, []), statement], { ...over, roles, categories: { ...over.categories, fee: 'Fee' } }, '2023-01')
+      expect(x.conflicts).toEqual([])
+      expect(x.unposted).toEqual([])
+      expect(x.tb('2023-01')).toMatchObject({ Mortgage: -4979999, Interest: 30024, Fee: 100 })
+    }
   })
   it('the same in whole dollars', () => {
     const r = pl('2023-01', [['rent', 200000]], { amounts: 'whole_dollars' }, [held('2023-01', 0, 'opening'), ...([['loan.heron', 20000], ['loan_interest', 30000]] as const).map(([category, amount_cents]) => ({ type: 'manager_payment', category, amount_cents, period: { from: '2023-01-01', to: '2023-01-31' } })), held('2023-01', 150000)])
