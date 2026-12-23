@@ -800,7 +800,7 @@ describe('POST /api/stripe/payment-intent', () => {
     const tooMuch = await post('/api/stripe/payment-intent', { ...validPayload, amount_cents: 150001, client_request_id: 'a1a1a1a1-a1a1-4a1a-8a1a-a1a1a1a1a1a1', confirm_second: true })
     expect(tooMuch.status).toBe(422)
 
-    const exact = await post('/api/stripe/payment-intent', { ...validPayload, amount_cents: 150000, client_request_id: 'b1b1b1b1-b1b1-4b1b-8b1b-b1b1b1b1b1b1' })
+    const exact = await post('/api/stripe/payment-intent', { ...validPayload, amount_cents: 150000, client_request_id: 'b1b1b1b1-b1b1-4b1b-8b1b-b1b1b1b1b1b1', confirm_second: true })
     expect(exact.status).toBe(200)
     expect(mockStripe.paymentIntents.create).toHaveBeenCalledTimes(1)
   })
