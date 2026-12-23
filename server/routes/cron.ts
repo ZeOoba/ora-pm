@@ -660,7 +660,7 @@ cronRouter.post('/monthly-billing', async (c) => {
     const { data: priorAutopay, error: priorErr } = await fetchChunked(
       eligibleIds,
       BULK_QUERY_CHUNK_SIZE,
-      (chunk) => db.from('payments').select('lease_id').in('lease_id', chunk).eq('autopay_period', periodStartStr),
+      (chunk) => db.from('payments').select('id, lease_id, client_request_id, stripe_status, stripe_payment_intent_id').in('lease_id', chunk).eq('autopay_period', periodStartStr),
       { maxRows: POSTGREST_MAX_ROWS }
     )
 
@@ -671,7 +671,16 @@ cronRouter.post('/monthly-billing', async (c) => {
       autopayErrors += eligibleLeases.length
       errorMessages.push(`autopay period pre-check failed (batch of ${eligibleLeases.length}), autopay skipped entirely this run: ${priorErr.message}`)
     } else {
-      for (const p of priorAutopay as { lease_id: string }[]) alreadyCollected.add(p.lease_id)
+      for (const p of priorAutopay as { id: string; lease_id: string; client_request_id: string | null; stripe_status: string | null; stripe_payment_intent_id: string | null }[]) {
+        alreadyCollected.add(p.lease_id)
+        // A run Cloudflare stopped between the reservation and the write-back (CPU time, a refused call) leaves this
+        // row, and nothing else says so. It still blocks the month, since the debit may exist, but it is not collected.
+        if (p.stripe_status === 'pending' && p.stripe_payment_intent_id === null) {
+          autopayErrors++
+          skipped--
+          errorMessages.push(`autopay lease ${p.lease_id}: an earlier run reserved payment ${p.id} and no answer from Stripe was saved, so this month may not have been debited. Search Stripe for metadata client_request_id=${p.client_request_id}; not debited again`)
+        }
+      }
     }
   }
 
