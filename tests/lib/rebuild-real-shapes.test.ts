@@ -227,6 +227,22 @@ describe('what is said about a missing amount', () => {
     expect(over.at('12').corrections.map((k) => k.account)).toContain('Rent')
     expect(gap(books([lease, ...pays(100_00, 12)], accrual, [], '2023-12'))).toBeUndefined()
   })
+  it('on the cash basis, a receipt that is not what the lease charges is not called proved', () => {
+    const lease = sheet('l', 'lease', ['2023-01-01', '2023-12-31'], [{ type: 'lease_charge', tenant: 'Moss Tools', category: 'rent', from: '2023-01-01', to: '2023-12-31', monthly_cents: 100_00 }])
+    const x = (cents: number) => books([lease, bank('01', 0, [['2023-01-05', cents, 'ACH MOSS TOOLS']])], noManager, [], '2023-01')
+    expect(x(100_00).at('01').grade).toBe('cent')
+    expect(x(200_00).at('01').grade).toBe('cent') // two months at once
+    const odd = x(130_00)
+    expect(odd.at('01').grade).toBe('not_proved')
+    expect(odd.gapList.map((g) => g.paper).join()).toMatch(/its lease as read charges \$100\.00 a month and nothing else/)
+    expect(odd.at('01').corrections.map((k) => k.account)).toContain('Rent')
+  })
+  it('a tenant with no lease is named back through the months whose bank statements are missing', () => {
+    const own = { ...noManager, basis: 'accrual' as const }
+    const x = books([bank('01', 0, []), bank('04', 0, [['2023-04-03', 100_00, 'ACH MOSS TOOLS']])], own, [], '2023-04')
+    const g = x.gapList.find((y) => /MOSS TOOLS/.test(y.paper))!
+    expect(g.effects.filter((e) => e.account === 'Rent').map((e) => e.from)).toEqual(['2023-01-01'])
+  })
   it('a skipped monthly bill stays named while an earlier payment to the same vendor could be hiding its trace', () => {
     const ms = Array.from({ length: 12 }, (_, i) => String(i + 1).padStart(2, '0'))
     const end = (m: string) => new Date(Date.UTC(2023, Number(m), 0)).toISOString().slice(0, 10)

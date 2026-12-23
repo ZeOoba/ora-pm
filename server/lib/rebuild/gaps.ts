@@ -340,6 +340,8 @@ export function gaps(setup: Setup, r: RebuildResult, months: CoverageMonth[]): {
       add({ month: monthOf(x.date), status: 'missing', paper: `${x.needs}: ${usd(x.amount_cents)} of leasing commission on ${s.document} ${placeOf(s)} stays whole until then`, document: null, effects: unknown([c.leasing_commissions!.asset, c.leasing_commissions!.expense], x.date, null, lastDay(setup.through)), unplaced: [] })
     }
 
+    /** The month before a deposit, and every month before that whose bank statement is missing: earlier deposits like it would not show. */
+    const firstUnseen = (date: string) => { let m = monthOf(addDays(`${monthOf(date)}-01`, -1)); while (`${m}-01` > start && !bankDay(`${m}-15`)) m = monthOf(addDays(`${m}-01`, -1)); return `${m}-01` < start ? start : `${m}-01` }
     // ── Amounts papers print that are not in the books ───────────────────────────────────────
     for (const u of r.unposted) if (u.company === c.id) {
       const f = r.facts.get(u.fact)!
@@ -385,7 +387,7 @@ export function gaps(setup: Setup, r: RebuildResult, months: CoverageMonth[]): {
         needs = 'the lease, deposit slip or remittance advice behind it'
       }
       // On the accrual basis the bill was owed before it was paid, perhaps in an earlier month. So was a tenant's rent, a month at most.
-      const since = c.basis !== 'accrual' ? date : early ? addDays(date, -60) : !out && accounts.includes(c.roles.receivable) ? `${monthOf(addDays(`${monthOf(date)}-01`, -1))}-01` : date
+      const since = c.basis !== 'accrual' ? date : early ? addDays(date, -60) : !out && accounts.includes(c.roles.receivable) ? firstUnseen(date) : date
       // Not a payment the lender's statements show, so it may be a fee, billed the month before.
       const feeEarlier = c.basis === 'accrual' && lender.length > 0 && out && !affiliate && !manager && !facts.some((x) => x.type === 'loan_payment' && x.total_cents === -f.amount_cents) ? unknown([c.roles.loan_fees, c.roles.payable], addDays(date, -60), date) : []
       const bank = c.bank_accounts.find((b) => mine.some((p) => p.subject === b.key && u.fact.startsWith(`${p.id}:`)))?.account
@@ -428,6 +430,15 @@ export function gaps(setup: Setup, r: RebuildResult, months: CoverageMonth[]): {
       const holds = [c.categories.building, c.roles.accumulated_depreciation].some((a) => a && entries.reduce((s, e) => s + (e.date <= `${y}-12-31` ? e.lines.reduce((n, l) => n + (l.account === a ? l.debit_cents - l.credit_cents : 0), 0) : 0), 0) !== 0)
       if (holds) add({ month: `${y}-12`, status: 'missing', paper: `cpa schedule for ${y}: the company owns a building and nothing states its depreciation or the year-end entries`, document: null,
         effects: unknown([...accountsOf('cpa_schedule', null), ...Object.values(c.categories), ...c.accounts.filter((a) => a.type === 'expense').map((a) => a.name)], `${y}-12-01`, null, `${y}-12-31`), unplaced: [] })
+    }
+    // Cash basis: a tenant paid something else than its lease charges, and all of it was put to the one charge the lease shows.
+    for (const e of entries) if (e.kind === 'tenant_receipt' && e.match.startsWith('tenant name; the lease has one kind')) {
+      const f = r.facts.get(e.lines.find((l) => l.credit_cents > 0)!.parts[0].fact)!
+      if (f.type !== 'bank_transaction') continue
+      const charges = facts.flatMap((x) => (x.type === 'lease_charge' && named(x.tenant, f.description) && x.from <= addDays(e.date, 10) ? [x] : []))
+      if (!charges.length || charges.some((x) => f.amount_cents % x.monthly_cents === 0)) continue
+      together(`paid|${nameKey(charges[0].tenant)}`, { month: monthOf(e.date), status: 'does_not_agree', paper: `${usd(f.amount_cents)} from ${charges[0].tenant} on ${f.source.document} ${placeOf(f.source)}: its lease as read charges ${usd(charges[0].monthly_cents)} a month and nothing else; a line of the lease may not have been read, so how the receipt splits is not known`, document: f.source.document,
+        effects: unknown([...Object.values(c.categories).filter((a) => type.get(a) === 'income'), c.roles.deposits_held], e.date), unplaced: [] }, f.amount_cents)
     }
     if (c.basis === 'accrual') {
       // Money received from a tenant nobody billed: the lease is missing.
