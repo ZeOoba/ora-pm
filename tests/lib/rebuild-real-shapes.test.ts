@@ -164,6 +164,10 @@ describe('what is said about a missing amount', () => {
     const x = books([bill, bank('01', 0, [['2023-01-09', 500_00, 'ZELLE MOSS TOOLS']])], leasing, [], '2023-01')
     expect(x.gapList.find((g) => /MOSS TOOLS/.test(g.paper))!.effects.map((e) => e.account)).toContain('Rent')
   })
+  it('so is the other side of a CPA entry when only one line of it was read', () => {
+    const x = books([sheet('cpa', 'cpa_schedule', ['2023-01-01', '2023-01-31'], [{ type: 'cpa_line', entry: 'a', date: '2023-01-31', account: 'Repairs', side: 'credit', amount_cents: 45_00, description: 'Reclass' }])], noManager, [], '2023-01')
+    expect(x.at('01').unplaced.map((u) => u.amount_cents)).toEqual([45_00])
+  })
   it('a closing with a line missing gives no exact amount for an account the missing line may be in', () => {
     const cl = (category: string, side: string, amount_cents: number): F => ({ type: 'closing_line', entry: 'buy', date: '2023-01-10', category, side, amount_cents, description: category })
     const x = books([sheet('close', 'closing_statement', ['2023-01-10', '2023-01-10'], [cl('building', 'debit', 2_000_00), cl('cash', 'credit', 90_000_00)])], noManager, [], '2023-01')
@@ -178,6 +182,23 @@ describe('what is said about a missing amount', () => {
     const x = books([open, st('01', 900_00), history, bank('01', 600_00, [['2023-01-02', -150_00, 'FERNHILL BANK']]), bank('02', 450_00, [['2023-02-02', -150_00, 'FERNHILL BANK']])], withLoan, [], '2023-02')
     expect(x.proof('01', 'Note')).toMatchObject({ grade: 'cent' })
     expect(x.proof('02', 'Note')).toMatchObject({ grade: 'not_proved' })
+  })
+  it('a balance printed earlier does not prove a later month by the lines read since', () => {
+    // The January closing is printed. February's lines are read, and its closing balance is not: a skipped line would not show.
+    const jan = pine('p1', '01', [line('manager_receipt', 'rent', 100_00, '2023-01-05'), cash('opening', '2023-01-01', 0), cash('closing', '2023-01-31', 100_00)])
+    const feb = pine('p2', '02', [line('manager_receipt', 'rent', 100_00, '2023-02-05')])
+    const x = books([jan, feb], {}, [], '2023-02')
+    expect(x.proof('01', 'Held by Pinecrest')).toMatchObject({ grade: 'cent' })
+    expect(x.proof('02', 'Held by Pinecrest')).toMatchObject({ grade: 'not_proved' })
+  })
+  it('a cost only the year report mentions is named for the month that is missing', () => {
+    const y = sheet('y', 'manager_statement', ['2023-01-01', '2023-02-28'], [['manager_receipt', 'rent', 200_10], ['manager_payment', 'utilities', 40_10]].map(([type, category, amount_cents]) => ({ type, category, amount_cents, period: { from: '2023-01-01', to: '2023-02-28' } }) as F), { subject: 'pine', use: 'control' })
+    const x = books([pine('p1', '01', [line('manager_receipt', 'rent', 100_10, '2023-01-05'), cash('closing', '2023-01-31', 100_10)]), y], {}, [], '2023-02')
+    expect(x.at('02').corrections.map((k) => k.account)).toContain('Utilities')
+  })
+  it('depreciation of a building the books never bought means that the opening balances are missing', () => {
+    const cpa = sheet('cpa', 'cpa_schedule', ['2023-01-01', '2023-12-31'], [{ type: 'depreciation', kind: 'depreciation', date: '2023-12-31', amount_cents: 500_00 }])
+    expect(books([cpa], { ...noManager, categories: { ...willow().categories } }, [], '2023-12').gapList.map((g) => g.paper).join()).toMatch(/opening balances as of 2022-12-31/)
   })
   it('a year with no escrow history, between years that have one, is named, and its balance is not worked out', () => {
     const withLoan = { ...noManager, accounts: [...willow().accounts, { name: 'Escrow', type: 'asset' as const }], loans: [{ key: 'note', lender: 'Fernhill Bank', principal_account: 'Note', escrow_account: 'Escrow', from: '2023-01' }] }
