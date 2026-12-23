@@ -334,6 +334,26 @@ describe('a deposit charge', () => {
     expect((await confirm([id], p.token)).status).toBe(422)
     await post(co)
   })
+  it('cash: refused while the tenant still owes back a refunded deposit, because nothing would ask for it any more', async () => {
+    const co = await company('cash')
+    const owed = uuid()
+    await sb.pg.exec(`INSERT INTO gl_accounts (id, entity_id, qb_name, account_type) VALUES ('${owed}', '${co.entity}', 'Due from tenants', 'asset')`)
+    const id = await charge(co.lease, month(1), 500, { type: 'security_deposit' })
+    const check = await pay(co.lease, month(1), 500)
+    await post(co)
+    expect((await sb.client.rpc('deposit_record', { p_id: uuid(), p_lease_id: co.lease, p_kind: 'refunded', p_event_date: day(1), p_cents: 50000, p_account_id: co.acct.Checking, p_to_lease_id: null, p_reference: null, p_memo: null, p_separate_reason: null, p_by: 't' })).error).toBeNull()
+    expect((await call(`/api/payments/${check}/return`, { body: { returned_on: today, reason: 'Insufficient funds', owe_back_account_id: owed } })).status).toBe(201)
+    for (const posted of [false, true]) {
+      if (posted) await post(co)
+      const p = (await look([id])).data
+      expect(p.problems).toEqual([{ message: expect.stringContaining('owes that deposit back'), page: '/books/deposits' }])
+      expect((await confirm([id], p.token)).status).toBe(422)
+    }
+    expect(await owes(co.lease)).toBe(500)
+    await pay(co.lease, today, 500)
+    await post(co)
+    expect((await look([id])).data.problems).toEqual([{ message: expect.stringContaining('already refunded'), page: '/books/deposits' }])
+  })
 })
 
 describe('late fees', () => {

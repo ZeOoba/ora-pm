@@ -205,6 +205,13 @@ BEGIN
     END IF;
   END IF;
 
+  -- 0053: the payment behind a refunded deposit came back, so on a cash basis none of this charge is paid and the check above passes,
+  -- but this charge is what asks the tenant for that money.
+  IF v_drop = 0 AND EXISTS (SELECT 1 FROM jsonb_array_elements(v_charges) x WHERE x->>'type' = 'security_deposit' AND x->'problem' = 'null')
+     AND EXISTS (SELECT 1 FROM deposit_owed_back o WHERE o.lease_id = v_lease) THEN
+    v_problems := v_problems || jsonb_build_object('message', 'This tenant''s deposit was refunded and the payment behind it came back, so the tenant owes that deposit back. This charge is what asks for it, so it cannot come off.', 'page', '/books/deposits');
+  END IF;
+
   -- What a person should know, though it does not stop them.
   IF v_part > 0 THEN
     v_notes := v_notes || to_jsonb('The tenant paid ' || deposit_usd(v_part) || ' of this deposit. Once the charge is off, that money is no longer held as a deposit: it pays what else they owe, and the rest is a credit.');
