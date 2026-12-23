@@ -378,3 +378,14 @@ it('none of this moved a bill nobody was shown', async () => {
   const after = await billed(NEXT)
   for (const l of IN_APP) expect(after.get(uid(5, l.n)) ?? 0).toBe(before.get(uid(5, l.n)) ?? 0)
 }, 60_000)
+
+describe('a unit whose papers give no size', () => {
+  it('a sign or a roof loads as 0 SF, says so, and is the same unit the next time', async () => {
+    const f = only(LEASES.findIndex((l) => l.property >= 14)) // a property the app does not have yet
+    f.units[0] = { ...f.units[0], sf: '' }
+    expect(find(await preview(f), 'unit', '').warnings).toEqual([expect.stringMatching(/no square feet.*0 SF/)])
+    await load(f)
+    expect(await rows("SELECT count(*)::int n FROM units WHERE sf = 0")).toEqual([{ n: 1 }])
+    expect((await preview(f)).writes).toBe(0)
+  })
+})

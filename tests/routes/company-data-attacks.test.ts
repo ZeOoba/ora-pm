@@ -122,15 +122,14 @@ describe('the calendar', () => {
 
 describe('month to month', () => {
   const f = files({ end: '', status: 'month_to_month' })
-  it('is loaded only when a person agrees to the day it bills to, and only once', async () => {
+  // Owner's need: billing goes on until someone enters an end date, and no false expiry alert.
+  it('bills on until someone ends it, never the months before, and loads only once', async () => {
     await place()
     const p = await preview(f)
-    expect(find(p, 'lease')).toMatchObject({ status: 'new', ask: true, loads: false, problems: [expect.stringMatching(/Month to month.*Dec 31, 2027/)] })
-    expect(await rows('SELECT count(*)::int n FROM leases')).toEqual([{ n: 0 }])
-    const d: Decisions = { [find(p, 'lease').key]: { load: true } }
-    expect(find(await preview(f, d), 'lease').bill).toMatchObject({ before: 0, after: 110000 })
-    await load(f, d)
-    expect(await rows('SELECT end_date::text e, notes FROM leases')).toEqual([{ e: '2027-12-31', notes: 'Company data: month to month' }])
+    expect(find(p, 'lease')).toMatchObject({ status: 'new', loads: true })
+    expect(find(p, 'lease').bill).toMatchObject({ before: 0, after: 110000 })
+    await load(f)
+    expect(await rows('SELECT end_date::text e, count(*)::int n FROM leases GROUP BY 1')).toEqual([{ e: '2099-12-31', n: 1 }])
     for (const m of ['2026-12', '2026-11']) expect(await billed(m)).toBe(0)
     // Next month the same file is still the same lease.
     on('2027-01-05')
