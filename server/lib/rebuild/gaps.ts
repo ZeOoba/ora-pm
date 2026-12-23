@@ -179,6 +179,8 @@ export function gaps(setup: Setup, r: RebuildResult, months: CoverageMonth[]): {
       const m = c.managers.find((x) => x.key === subject)
       return m && !entries.some((e) => e.date > `${month}-10` && e.date <= addDays(lastDay(month), 10) && e.lines.some((l) => l.account === m.account && l.credit_cents > 0) && e.lines.some((l) => c.bank_accounts.some((b) => b.account === l.account) && l.debit_cents > 0)) ? [c.roles.distributions, c.roles.contributions] : []
     }
+    /** The month's own report is not here. A total for several months is known once the last of them has passed, and only that month's gap says it. */
+    const lacks = (subject: string | null, month: string) => months.some((x) => x.company === c.id && x.month === month && x.needs.some((n) => n.kind === 'manager_statement' && n.subject === subject && n.status !== 'present'))
     // ── Papers that are missing, unreadable, partial or refused ─────────────────────────────
     const runs = new Map<string, { gap: Gap; status: string; detail: string; first: string; next: string; notes: string[] }>()
     const after = (when: string) => (when.length === 4 ? String(Number(when) + 1) : monthOf(addDays(`${when}-28`, 5)))
@@ -192,7 +194,7 @@ export function gaps(setup: Setup, r: RebuildResult, months: CoverageMonth[]): {
       const from = `${m.month}-01` // for a yearly paper, the month it is expected in
       const paper = r.papers.find((p) => n.papers.includes(p.id) && p.status !== 'readable')
       if (n.kind === 'cpa_schedule') add({ month: `${m.month.slice(0, 4)}-12`, status: n.status as Gap['status'], paper: `cpa schedule for ${m.month.slice(0, 4)}: ${n.detail}; it can also move costs between accounts at year end`, document: paper?.document ?? null, effects: unknown([...c.accounts.filter((a) => a.type === 'expense').map((a) => a.name), ...Object.values(c.categories)], `${m.month.slice(0, 4)}-12-31`), unplaced: [] })
-      const bounded = n.kind === 'manager_statement' ? bounds.filter((b) => b.subject === n.subject && b.missing.includes(m.month)) : []
+      const bounded = n.kind === 'manager_statement' ? bounds.filter((b) => b.subject === n.subject && b.missing.includes(m.month) && lacks(n.subject, b.missing[b.missing.length - 1])) : []
       const until = (e: Effect): Effect[] => { const b = e.amount_cents === null ? bounded.find((x) => x.account === e.account) : undefined; const last = b && `${b.missing[b.missing.length - 1]}-01`; return !b ? [e] : m.month === b.missing[b.missing.length - 1] ? effect(b.account, b.cents, last!) : [{ ...e, to: last! }] }
       const label = `${n.kind.replace(/_/g, ' ')}${n.subject ? ` ${n.subject}` : ''} for `
       const told = n.kind === 'manager_statement' ? [...toldFor(n.subject, m.month), ...sentElsewhere(n.subject, m.month)] : []

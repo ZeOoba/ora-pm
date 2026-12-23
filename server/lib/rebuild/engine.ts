@@ -475,21 +475,26 @@ export function rebuild(setup: Setup, input: Paper[], resolutions: Resolution[] 
       return out
     }
     const total = (bs: Bill[]) => bs.reduce((n, b) => n + b.open, 0)
+    const costs = (bs: Bill[]) => { const by = new Map<string, number>(); for (const b of bs) by.set(b.account, (by.get(b.account) ?? 0) + b.open); return JSON.stringify([...by].sort()) }
+    /** Every set of one vendor's bills that makes exactly this amount, whatever order they came in. */
+    const anySet = (bs: Bill[]): Bill[][] => {
+      const out: Bill[][] = []
+      for (const v of new Set(bs.map((b) => nameKey(b.f.vendor)))) {
+        const own = bs.filter((b) => nameKey(b.f.vendor) === v && b.open <= cents)
+        const go = (i: number, w: Bill[], left: number) => {
+          if (left === 0) { out.push(w); return }
+          for (let k = i; k < own.length && out.length < 50; k++) if (own[k].open <= left) go(k + 1, [...w, own[k]], left - own[k].open)
+        }
+        if (own.length <= 20) go(0, [], cents)
+      }
+      return out
+    }
     const exact = ways((bs) => total(bs) === cents)
     const all = exact.length ? exact : ways((bs) => (bs.length === 1 ? is(bs[0]) : Math.abs(total(bs) - cents) <= slack + roundingAllowance(bs.filter((b) => fuzz(b.f.id)).map((b) => b.open), 50)))
     if (all.length) {
       // On the cash basis any other set of these bills that makes the amount counts too, in whatever order they came.
-      if (c.basis === 'cash') for (const v of new Set(mine.map((b) => nameKey(b.f.vendor)))) {
-        const own = mine.filter((b) => nameKey(b.f.vendor) === v && b.open <= cents)
-        const same = (w: Bill[]) => all.some((x) => x.length === w.length && w.every((b) => x.includes(b)))
-        const go = (i: number, w: Bill[], left: number) => {
-          if (left === 0) { if (!same(w)) all.push(w); return }
-          for (let k = i; k < own.length && all.length < 50; k++) if (own[k].open <= left) go(k + 1, [...w, own[k]], left - own[k].open)
-        }
-        if (own.length <= 16) go(0, [], cents)
-      }
+      if (c.basis === 'cash') for (const w of anySet(mine)) if (!all.some((x) => x.length === w.length && w.every((b) => x.includes(b)))) all.push(w)
       // On the cash basis the cost follows the bill that was paid, so it matters which. The payment may say it.
-      const costs = (bs: Bill[]) => { const by = new Map<string, number>(); for (const b of bs) by.set(b.account, (by.get(b.account) ?? 0) + b.open); return JSON.stringify([...by].sort()) }
       const differ = c.basis === 'cash' && all.some((w) => costs(w) !== costs(all[0]))
       const said = differ ? all.filter((w) => w.every((b) => (category ? b.f.category === category : prints(text, b.f.invoice_no)))) : []
       const sure = said.length > 0 && said.every((w) => costs(w) === costs(said[0]))
@@ -497,6 +502,7 @@ export function rebuild(setup: Setup, input: Paper[], resolutions: Resolution[] 
     }
     const any = open.filter(is)
     // An unnamed check: only when every bill it could be settling is the same vendor and account.
+    if (namesNobody(text) && any.length && c.basis === 'cash') { const sets = anySet(open); if (sets.some((w) => costs(w) !== costs(sets[0]))) return { bills: sets[0], strong: false, unsure: sets } }
     return namesNobody(text) && any.length && any.every((b) => b.account === any[0].account && nameKey(b.f.vendor) === nameKey(any[0].f.vendor)) ? { bills: [any[0]], strong: false } : null
   }
   /** Debit side of a payment that settles bills. Marks them paid only once the entry is in. */
@@ -816,7 +822,7 @@ export function rebuild(setup: Setup, input: Paper[], resolutions: Resolution[] 
       // As many payments of this amount in the month as bills they could be: whichever paid which, the month is the same.
       const evenly = !!hit?.unsure?.every((w) => w.length === 1) && hit.unsure.length === txs.filter((x) => x.company === c.id && x.cents === t.cents && monthOf(x.date) === monthOf(t.date) && x.date >= t.date && hit.unsure!.every(([b]) => named(b.f.vendor, x.text) && within(x.date, b.f.date, 10, 180))).length
       if (hit && evenly) add(true, 'bill', () => payBills(c, t.date, t.fact, 'amount_cents', hit.bills, t.account, 'vendor and amount; as many payments in the month as bills'))
-      else if (hit?.unsure) add(true, 'bill', () => skip(c.id, t.date, t.fact, t.cents, choice(t.fact, hit.unsure!), WHICH_BILL))
+      else if (hit?.unsure) add(hit.strong, 'bill', () => skip(c.id, t.date, t.fact, t.cents, choice(t.fact, hit.unsure!), WHICH_BILL))
       else if (hit) add(hit.strong, 'bill', () => payBills(c, t.date, t.fact, 'amount_cents', hit.bills, t.account, hit.strong ? 'vendor and amount' : 'amount and date only'))
       const back = tenantDeposits.get(c.id)!.find((d) => !d.back && d.f.amount_cents === abs && named(d.f.tenant, t.text))
       if (back) add(true, 'deposit-refund', () => { back.back = post(c, t.date, 'deposit_refund', `Security deposit returned to ${back.f.tenant}`, 'lease deposit', [{ account: role(c, 'deposits_held'), side: 'credit', parts: [whole(t.fact)] }, cash(t)]); reopen.set(t.fact, () => { back.back = false }) })

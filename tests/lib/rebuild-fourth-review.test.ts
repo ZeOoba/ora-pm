@@ -1,7 +1,7 @@
 // Fourth reading of the rebuild engine: what the fixes of the third one let through. Everything is invented.
 import { describe, expect, it } from 'vitest'
 import { SetupSchema, coverageMarkdown, rebuild } from '../../server/lib/rebuild'
-import { bank, doc, held, kestrel, pl, run } from '../fixtures/rebuild-review-papers'
+import { bank, doc, held, kestrel, longReport, pl, run } from '../fixtures/rebuild-review-papers'
 
 const NO_MANAGER = { managers: [] }
 const owner = (d: string, n: number) => doc(`own-${d}`, 'owner_record', d, d, [{ type: 'owner_record', date: d, kind: 'contribution', amount_cents: n, description: 'Owner contribution' }])
@@ -46,6 +46,11 @@ describe('called proved, and was not', () => {
     const b = (id: string, d: string, n: number, k: string) => invoice(id, 'Orchid Roofing', `2023-01-${d}`, n, k)
     const x = run([owner('2023-01-03', 900011), b('I101', '05', 10000, 'repairs'), b('I102', '06', 77700, 'fee'), b('I103', '07', 15000, 'repairs'), b('I104', '08', 66600, 'fee'), b('I105', '09', 25000, 'repairs'), b('I106', '10', 50000, 'water'), bank('2023-01', 0, [IN, ['2023-01-25', -50000, 'CHECK 7 ORCHID ROOFING']])], NO_MANAGER, '2023-01')
     expect(grade(x)).toEqual(['not_proved'])
+  })
+  it('a check that names nobody and fits one bill, or two of another payee', () => {
+    const x = run([owner('2023-01-03', 900011), invoice('A101', 'Orchid Roofing', '2023-01-08', 50000, 'repairs'), invoice('B1', 'Fennel Waterworks', '2023-01-09', 20000, 'water'), invoice('B2', 'Fennel Waterworks', '2023-01-10', 30000, 'water'), bank('2023-01', 0, [IN, ['2023-01-25', -50000, 'CHECK 7']])], NO_MANAGER, '2023-01')
+    expect(grade(x)).toEqual(['not_proved'])
+    expect(x.unposted[0].reason).toMatch(/it could pay Orchid Roofing A101 \(repairs\) or Fennel Waterworks B1 \(water\) and Fennel Waterworks B2 \(water\)/)
   })
   describe('on the accrual basis, rent the manager billed every month but one', () => {
     const month = (m: string, billed: number, paid: number, before: number) => { const f = (type: string, amount_cents: number) => ({ type, date: `${m}-02`, category: 'rent', amount_cents, tenant: 'Lynx Tiles' }); return doc(`marlin-${m}`, 'manager_statement', `${m}-01`, new Date(Date.UTC(2023, +m.slice(5), 0)).toISOString().slice(0, 10), [held(m, before, 'opening'), ...(billed ? [f('manager_charge', billed)] : []), ...(paid ? [f('manager_receipt', paid)] : []), held(m, before + paid)], { subject: 'marlin' }) }
@@ -156,5 +161,15 @@ describe('papers that say one thing twice, or share a name', () => {
     const setup = SetupSchema.parse({ format: 'rebuild-setup/1', through: '2023-01', companies: [kestrel(NO_MANAGER), kestrel({ ...NO_MANAGER, id: 'osprey', name: 'Osprey Yard LLC' })] })
     const r = rebuild(setup, [bank('2023-01', 0, []), { ...bank('2023-01', 0, []), company: 'osprey' }], [], '2024-12-31')
     expect(r.rejected.map((p) => [p.company, p.problems])).toEqual([['osprey', ['its id chk-2023-01 is already used by chk-2023-01.pdf of company kestrel; ids must differ across all companies in the folder, so give this paper another id']]])
+  })
+})
+
+describe('a wrong balance nothing named', () => {
+  it('rent of a missing month, when a later month of the same year report was misread', () => {
+    const m = (k: string, open: number, close: number) => pl(k, [['rent', 100011]], {}, [held(k, open, 'opening'), held(k, close)])
+    const year = longReport('y', '2023-01-01', '2023-04-30', [['rent', 400044]])
+    // February is not here, and April's opening balance was misread.
+    const x = run([m('2023-01', 0, 100011), m('2023-03', 200022, 300033), m('2023-04', 390033, 400044), year], marlin(), '2023-04')
+    for (const k of ['2023-02', '2023-03', '2023-04']) expect(x.at(k).corrections.map((q) => q.account)).toContain('Rent')
   })
 })
