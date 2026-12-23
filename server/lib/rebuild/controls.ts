@@ -124,7 +124,10 @@ export function checkControls(setup: Setup, r: RebuildResult): ControlCheck[] {
       const whole = propertiesOf(p, c)
       const { proved, broken } = readInFull(c, r, p.subject ?? '')
       const done = new Set<string>()
-      const compare = (type: string, category: string, property: string | null, from: string, to: string, stated: Fact[]) => {
+      const compare = (type: string, category: string, property: string | null, from: string, to: string, lines: Fact[]) => {
+        // One line of the report written down twice, the same words at the same place, is one amount.
+        const seen = new Set<string>()
+        const stated = lines.filter((f) => { const k = JSON.stringify({ ...f, id: undefined }); return !seen.has(k) && !!seen.add(k) })
         const scope = property ? [property] : whole
         const same = monthly.flatMap((x) => {
           const own = propertiesOf(x, c)
@@ -143,8 +146,8 @@ export function checkControls(setup: Setup, r: RebuildResult): ControlCheck[] {
         const sum = (fs: Fact[]) => fs.reduce((s, f) => s + amountOf(f, 'amount_cents'), 0)
         for (const x of same) done.add(x.f.id)
         finish({
-          facts: stated.map((f) => f.id), against: 'months', type, category: category || null, account: c.categories[category] ?? null, property, from, to,
-          stated_cents: sum(stated), found_cents: sum(same.map((x) => x.f)), rounding_cents: roundingAllowance([...(each ? stated.length ? stated.map((f) => amountOf(f, 'amount_cents')) : [0] : []), ...rounded.map((x) => amountOf(x.f, 'amount_cents'))], Math.max(each, ...rounded.map((x) => x.each))), missing_months: missing, sure: p.status === 'readable' && others.every((m) => proved.has(m)),
+          facts: lines.map((f) => f.id), against: 'months', type, category: category || null, account: c.categories[category] ?? null, property, from, to,
+          stated_cents: sum(stated), found_cents: sum(same.map((x) => x.f)), rounding_cents: roundingAllowance([...(each ? stated.length ? stated.map((f) => amountOf(f, 'amount_cents')) : [0] : []), ...rounded.map((x) => amountOf(x.f, 'amount_cents'))], Math.max(each, ...rounded.map((x) => x.each))), missing_months: missing, sure: p.status === 'readable' && stated.length === lines.length && others.every((m) => proved.has(m)),
         }, `${say(type)}${category ? ` ${category}` : ''}${property ? ` (${property})` : ''}`, blind)
       }
       for (const [k, fs] of groups) { const [type, category, property, from, to] = k.split('|'); compare(type, category, property || null, from, to, fs) }

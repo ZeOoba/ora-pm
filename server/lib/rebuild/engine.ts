@@ -935,7 +935,8 @@ export function rebuild(setup: Setup, input: Paper[], resolutions: Resolution[] 
       if (r) { r.done = true; w.settled = 'owner'; w.owner = r.f.id; settled.add(r.f.id) }
     }
     const open = wires.filter((w) => !w.settled)
-    const copy = open.length ? closings.find((x) => x.c === c && x.lines !== lines && x.lines.length > 0 && postedOn.has(x.lines[0].id) && alike(x.lines, lines)) : undefined
+    // Two closings alike line for line are one, even when a wire was found for each: the wire may be on the bank statement twice.
+    const copy = closings.find((x) => x.c === c && x.lines !== lines && x.lines.length > 0 && postedOn.has(x.lines[0].id) && alike(x.lines, lines))
     if (copy && secondCopy(c, lines[0].date, lines, copy.lines)) continue
     if (open.length) {
       for (const f of lines) skip(c.id, f.date, f.id, f.amount_cents, `the closing funds (${open.map((w) => (w.f.amount_cents / 100).toFixed(2)).join(', ')}) are not on any bank statement`, 'the bank statement showing the wire, or the owner record if a member paid it')

@@ -112,6 +112,13 @@ describe('called proved, and was not', () => {
 })
 
 describe('an amount called exact that was wrong', () => {
+  it('the cost of two missing months, when a line of the year report was read twice', () => {
+    const w = duo(rng(1), { whole: false })
+    const mgmt = damages(w.papers.find((p) => p.id === 'cy-2024')!).find((x) => /r3 manager_payment read twice/.test(x.name))!
+    const x = claims(w, swap(w, 'cy-2024', mgmt.as).filter((p) => !['crake-2024-01', 'crake-2024-02'].includes(p.id)))
+    expect(x.wrong).toEqual([])
+    expect(x.r.controls.filter((k) => k.category === 'mgmt' && k.from === '2024-01-01')).toMatchObject([{ sure: false }])
+  })
   it('every line of an opening sheet that does not add up, and of a CPA entry', () => {
     expect(damaged(tansy(rng(1)), 'opening', /r5 opening_line amount_cents misread/).wrong).toEqual([])
     expect(damaged(tansy(rng(1)), 'cpa-23', /r2 cpa_line amount_cents misread/).wrong).toEqual([])
@@ -144,6 +151,14 @@ describe('an amount called exact that was wrong', () => {
 })
 
 describe('a wrong balance nothing named', () => {
+  it('a sale filed twice whose wire was also read twice: it is posted once', () => {
+    const w = tansy(rng(1))
+    const line = w.papers.find((p) => p.id === 'op-2023-08')!.facts.find((f) => f.type === 'bank_transaction' && /PLOVER TITLE/.test(f.description))!
+    const [sale, wire] = [damages(w.papers.find((p) => p.id === 'sale')!).find((x) => x.name === 'sale twice')!, damages(w.papers.find((p) => p.id === 'op-2023-08')!).find((x) => x.name === `op-2023-08:${line.id} bank_transaction read twice`)!]
+    const x = claims(w, swap({ ...w, papers: swap(w, 'sale', sale.as) }, 'op-2023-08', wire.as))
+    expect(x.r.entries.filter((e) => e.kind === 'closing' && e.date === '2023-08-17')).toHaveLength(1)
+    expect(x.wrong).toEqual([])
+  })
   it('payables, when an invoice and its payment were read with different amounts', () => {
     const x = damaged(tansy(rng(1)), 'lg-2022-10', /misread/)
     expect(x.wrong).toEqual([])
