@@ -39,6 +39,8 @@ export function tellApart(known: Iterable<string>): { nameKey: (s: string) => st
       const alike = nameWords(name).length ? named(name, text) : true
       // Longest first: "A B" is not "A".
       const said = l.filter((x) => has(text, x)).sort((a, b) => b.length - a.length)[0] ?? ''
+      // Two of these letters in one text, neither inside the other: it does not say which.
+      if (l.some((x) => has(text, x) && !said.includes(x))) return false
       return alike && said === own && (own !== '' || nameWords(name).length > 0)
     },
   }

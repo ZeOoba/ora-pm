@@ -213,6 +213,57 @@ export function duo(rnd: (a: number, b: number) => number, opt: { handles?: bool
   return { setup, papers, truth: truthOf(setup) }
 }
 
+/** One company, three buildings, one of which passes from one manager to the other. Bills of one amount for two costs, payees told apart by an initial, commissions with part-months, an early end and a renewal signed far ahead, a mortgage the manager pays. */
+export function skua(rnd: (a: number, b: number) => number, opt: { accrual?: boolean; plan?: boolean } = {}): World {
+  const { papers, J, P, truthOf } = kit(); const C = 'skua', ms = range('2023-01', '2024-06'), acc = !!opt.accrual
+  const setup = SetupSchema.parse({ format: 'rebuild-setup/1', through: '2024-06', companies: [{ id: C, name: 'Skua Row LLC', basis: acc ? 'accrual' : 'cash', books_from: '2023-01',
+    accounts: CH([['Bank', 'asset'], ['Lark Cash', 'asset'], ['Rook Cash', 'asset'], ['AR', 'asset'], ['Esc', 'asset'], ['DefLC', 'asset'], ['AP', 'liability'], ['Loan', 'liability'], ['Cap', 'equity'], ['RE', 'equity'], ['Rent', 'income'], ['Repairs', 'expense'], ['Grounds', 'expense'], ['Water', 'expense'], ['Mgmt', 'expense'], ['Tax', 'expense'], ['LCexp', 'expense'], ['Interest', 'expense']]),
+    roles: { receivable: 'AR', payable: 'AP', contributions: 'Cap', retained_earnings: 'RE', loan_interest: 'Interest' },
+    categories: { rent: 'Rent', repairs: 'Repairs', grounds: 'Grounds', water: 'Water', mgmt: 'Mgmt', tax: 'Tax', lc: 'DefLC', debt: 'Loan' },
+    leasing_commissions: { categories: ['lc'], asset: 'DefLC', expense: 'LCexp' },
+    properties: [{ key: 'p', name: 'P', from: '2023-01' }, { key: 'q', name: 'Q', from: '2023-01' }, { key: 'r', name: 'R', from: '2023-01' }],
+    bank_accounts: [{ key: 'bk', account: 'Bank', from: '2023-01' }],
+    managers: [{ key: 'lark', name: 'Lark Realty', account: 'Lark Cash', from: '2023-01', properties: [{ key: 'p' }, { key: 'r', to: '2023-09' }] }, { key: 'rook', name: 'Rookery Leasing', account: 'Rook Cash', from: '2023-01', properties: [{ key: 'q' }, { key: 'r', from: '2023-10' }] }],
+    loans: [{ key: 'moth', lender: 'Mothwing Bank', principal_account: 'Loan', escrow_account: 'Esc', from: '2023-01' }] }] })
+  const bk: [string, number, string][] = []; const hold: Record<string, number> = { lark: 200000, rook: 100000 }; let loan = 40000000, esc = 300000
+  const op: [string, number][] = [['Bank', 9000077], ['Lark Cash', 200000], ['Rook Cash', 100000], ['Esc', esc], ['Loan', -loan]]; op.push(['Cap', -op.reduce((s, x) => s + x[1], 0)])
+  P(C, 'open', 'opening_balance', '2022-12-31', '2022-12-31', op.map(([account, n]) => ({ type: 'opening_line', date: '2022-12-31', account, side: n > 0 ? 'debit' : 'credit', amount_cents: Math.abs(n) }))); J(C, '2022-12-31', ...op)
+  const bill = (id: string, vendor: string, cat: string, acct: string, d: string, n: number, over: object = {}, kind = 'invoice') => { P(C, id, kind, d, d, [{ type: 'bill', vendor, invoice_no: id.toUpperCase(), date: d, amount_cents: n, category: cat, description: 'work', ...over }]); if (acc) J(C, d, [acct, n], ['AP', -n]) }
+  const pay = (d: string, src: string, ...xs: [string, number][]) => J(C, d, ...(acc ? [['AP', xs.reduce((s, x) => s + x[1], 0)] as [string, number]] : xs), [src, -xs.reduce((s, x) => s + x[1], 0)])
+  const ten: Record<string, [string, number]> = { p: ['Avens Books', 910011], q: ['Burdock Cycles', 700022], r: ['Comfrey Labs', 520033] }
+  const sched: F[] = [], hist: F[] = []
+  for (const m of ms) {
+    const e = eom(m)
+    for (const [k, nm, acct, props] of [['lark', 'Lark Realty', 'Lark Cash', m <= '2023-09' ? ['p', 'r'] : ['p']], ['rook', 'Rookery Leasing', 'Rook Cash', m <= '2023-09' ? ['q'] : ['q', 'r']]] as const) {
+      const fs: F[] = []; let net = 0; const o = hold[k]
+      for (const x of props) { const [t, n] = ten[x]; if (acc) { fs.push({ type: 'manager_charge', date: `${m}-01`, category: 'rent', amount_cents: n, tenant: t, property: x }); J(C, `${m}-01`, ['AR', n], ['Rent', -n]) } fs.push({ type: 'manager_receipt', date: `${m}-05`, category: 'rent', amount_cents: n, tenant: t, property: x }); J(C, `${m}-05`, [acct, n], [acc ? 'AR' : 'Rent', -n]); net += n
+        const w = rnd(5000, 20000); fs.push({ type: 'manager_payment', date: `${m}-12`, category: 'water', amount_cents: w, vendor: 'Brook Water Dept', property: x }); J(C, `${m}-12`, ['Water', w], [acct, -w]); net -= w }
+      { const n = 48048, id = `fin-${k}-${m}`; const cat = k === 'lark' ? 'repairs' : 'grounds', a = k === 'lark' ? 'Repairs' : 'Grounds'; bill(id, 'Fulmar Services', cat, a, `${m}-06`, n); fs.push({ type: 'manager_payment', date: `${m}-16`, category: cat, amount_cents: n, vendor: 'Fulmar Services', property: props[0], ...(m > '2023-12' ? { invoice_no: id.toUpperCase() } : {}) }); pay(`${m}-16`, acct, [a, n]); net -= n }
+      { const n = rnd(30000, 40000); fs.push({ type: 'manager_payment', date: `${m}-26`, category: 'mgmt', amount_cents: n, vendor: nm, property: props[0] }); J(C, `${m}-26`, ['Mgmt', n], [acct, -n]); net -= n }
+      if (k === 'lark') { const i = Math.round(loan * 0.05 / 12), p = 260000 - i, x = 40000; loan -= p; esc += x; const d = `${m}-10`; fs.push({ type: 'manager_payment', date: d, category: 'debt', amount_cents: 260000 + x, vendor: 'Mothwing Bank', property: 'p' }); net -= 260000 + x; J(C, d, ['Loan', p], ['Interest', i], ['Esc', x], [acct, -260000 - x])
+        const outs = m === '2023-11' ? 410041 : 0; if (outs) { esc -= outs; J(C, '2023-11-20', ['Tax', outs], ['Esc', -outs]) }
+        const ep: F[] = outs ? [{ type: 'escrow_payment', date: '2023-11-20', payee: 'Heath Township', category: 'tax', amount_cents: outs }] : []
+        if (opt.plan) { sched.push({ type: 'scheduled_payment', date: d, total_cents: 260000, principal_cents: p, interest_cents: i, balance_cents: loan }); hist.push({ type: 'escrow_deposit', date: `${m}-11`, amount_cents: x }, ...ep, { type: 'loan_balance', date: e, escrow_cents: esc }) }
+        else P(C, `moth-${m}`, 'loan_statement', `${m}-01`, e, [{ type: 'loan_payment', date: d, total_cents: 260000 + x, principal_cents: p, interest_cents: i, escrow_cents: x, fees_cents: 0 }, ...ep, { type: 'loan_balance', date: e, principal_cents: loan, escrow_cents: esc }], { subject: 'moth' }) }
+      const keep = k === 'lark' ? 200000 : 100000, send = o + net - keep, bd = plus(`${m}-27`, rnd(1, 7)); hold[k] = keep
+      fs.push({ type: 'manager_remittance', date: `${m}-27`, amount_cents: send, paid_to: 'company_bank' }); if (bd <= '2024-06-30') { bk.push([bd, send, `ACH ${nm.toUpperCase()}`]); J(C, bd, ['Bank', send], [acct, -send]) }
+      P(C, `${k}-${m}`, 'manager_statement', `${m}-01`, e, [{ type: 'manager_balance', when: 'opening', date: `${m}-01`, amount_cents: o }, ...fs, { type: 'manager_balance', when: 'closing', date: e, amount_cents: keep }], { subject: k, properties: [...props] })
+    }
+    // the company's own bank: one vendor, two costs of one amount
+    const n = 50025, i = ms.indexOf(m); bill(`fa-${m}`, 'Finch Trades', 'repairs', 'Repairs', `${m}-03`, n); bill(`fb-${m}`, 'Finch Trades', 'grounds', 'Grounds', `${m}-04`, n)
+    if (i % 3 === 2) { bk.push([`${m}-18`, -2 * n, 'CHECK 91 FINCH TRADES']); pay(`${m}-18`, 'Bank', ['Repairs', n], ['Grounds', n]) } else if (i % 3 === 1) for (const [z, a] of [['fb', 'Grounds'], ['fa', 'Repairs']] as const) { const d = `${m}-${z === 'fb' ? 19 : 24}`; bk.push([d, -n, `ACH FINCH TRADES INV ${z.toUpperCase()}-${m}`]); pay(d, 'Bank', [a, n]) } else for (const [d, a] of [[`${m}-20`, 'Repairs'], [`${m}-22`, 'Grounds']] as const) { bk.push([d, -n, 'CHECK 92 FINCH TRADES']); pay(d, 'Bank', [a, n]) }
+    for (const [v, cat, a, z] of [['R Moss Paving', 'repairs', 'Repairs', 'rm'], ['T Moss Paving', 'grounds', 'Grounds', 'tm']] as const) if (i % 2 === (z === 'rm' ? 0 : 1) || i % 5 === 0) { const g = 77077; bill(`${z}-${m}`, v, cat, a, `${m}-08`, g); const d = plus(`${m}-08`, 20 + rnd(0, 6)); if (d <= '2024-06-30') { bk.push([d, -g, `CHECK 44 ${v.toUpperCase()}`]); pay(d, 'Bank', [a, g]) } }
+  }
+  const comm = (id: string, t: string, bd: string, pd: string, n: number, months: string[], end?: string) => { bill(id, 'Tallow Brokerage', 'lc', 'DefLC', bd, n, { tenant: t }); bk.push([pd, -n, 'CHECK 95 TALLOW BROKERAGE']); pay(pd, 'Bank', ['DefLC', n]); const on = acc ? bd : pd
+    months.forEach((m, i) => { const s = Math.floor(n / months.length) + (i < n % months.length ? 1 : 0); const d = end && m >= end.slice(0, 7) ? (end > on ? end : on) : [eom(m), eom(on.slice(0, 7))].sort()[1]; J(C, d, ['LCexp', s], ['DefLC', -s]) }) }
+  P(C, 'l-a', 'lease', '2023-03-15', '2026-04-30', [{ type: 'lease_term', tenant: 'Avens Books', from: '2023-03-15', to: '2026-04-30' }]); comm('ca', 'Avens Books', '2023-02-20', '2023-03-02', 360037, range('2023-03', '2026-04'))
+  P(C, 'l-b', 'lease', '2023-02-01', '2026-01-31', [{ type: 'lease_term', tenant: 'Burdock Cycles', from: '2023-02-01', to: '2026-01-31' }]); P(C, 'l-b-end', 'lease', '2024-02-20', '2024-02-20', [{ type: 'lease_end', tenant: 'Burdock Cycles', date: '2024-02-20' }]); comm('cb', 'Burdock Cycles', '2023-02-10', '2023-02-27', 250019, range('2023-02', '2026-01'), '2024-02-20')
+  P(C, 'l-c', 'lease', '2022-01-01', '2024-03-31', [{ type: 'lease_term', tenant: 'Comfrey Labs', from: '2022-01-01', to: '2024-03-31' }]); P(C, 'l-c2', 'lease', '2023-05-10', '2023-05-10', [{ type: 'lease_term', tenant: 'Comfrey Labs', from: '2024-04-01', to: '2027-03-31' }]); comm('cc', 'Comfrey Labs', '2023-05-12', '2023-05-25', 190009, range('2024-04', '2027-03'))
+  if (opt.plan) { P(C, 'plan', 'amortization_schedule', '2023-01-01', '2024-06-30', sched, { subject: 'moth' }); for (const y of ['2023', '2024']) P(C, `hist-${y}`, 'loan_statement', `${y}-01-01`, y === '2023' ? '2023-12-31' : '2024-06-30', hist.filter((h) => h.date.startsWith(y)), { subject: 'moth' }) }
+  let b = 9000077; for (const m of ms) { const mine = bk.filter((l) => l[0].startsWith(m)).sort((x, y) => (x[0] < y[0] ? -1 : 1)); const s = b; b += mine.reduce((q, l) => q + l[1], 0); P(C, `bk-${m}`, 'bank_statement', `${m}-01`, eom(m), [{ type: 'bank_balance', when: 'opening', date: `${m}-01`, amount_cents: s }, ...mine.map(([date, amount_cents, description]) => ({ type: 'bank_transaction', date, amount_cents, description })), { type: 'bank_balance', when: 'closing', date: eom(m), amount_cents: b }], { subject: 'bk' }) }
+  return { setup, papers, truth: truthOf(setup) }
+}
+
 /** Every simple thing that can go wrong with one paper: gone, unreadable, filed twice, a line skipped, read twice or misread. */
 export function damages(p: Paper): { name: string; as: Paper[] }[] {
   const redo = (q: Paper) => ({ ...q, facts: q.facts.map((f) => ({ ...f, source: { ...f.source, quote: quoteOf(f as never, q.amounts === 'whole_dollars') } })) }) as Paper

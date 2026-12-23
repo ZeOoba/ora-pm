@@ -222,6 +222,8 @@ export function rebuild(setup: Setup, input: Paper[], resolutions: Resolution[] 
   const entryOf = new Map<string, Entry>()
   /** What a posted bank line settled, to open again if the bank sends the money back. */
   const reopen = new Map<string, () => void>()
+  /** Leases and lease ends whose dates a commission entry rests on. They hold no amount, so nothing cites them. */
+  const usedDates = new Set<string>()
   const decided = (cf: Conflict) => cf.resolved !== null
 
   // ── Accounts ──────────────────────────────────────────────────────────────────────────────
@@ -457,6 +459,13 @@ export function rebuild(setup: Setup, input: Paper[], resolutions: Resolution[] 
     const w = words(text)
     return w.some((_, i) => [1, 2, 3].some((n) => invoiceKey(w.slice(i, i + n).join('')) === key))
   }
+  /** The number a bank line gives after "invoice", when it is not the number, or the cut-off start, of any of these bills. */
+  const otherInvoice = (text: string, bs: Bill[]) => {
+    const w = words(text)
+    const at = w.findIndex((x) => /^inv(oice)?s?$|^inv\d/.test(x))
+    const no = at < 0 ? '' : invoiceKey(w.slice(at, at + 4).join(''))
+    return /\d{2}/.test(no) && !bs.some((b) => { const k = invoiceKey(b.f.invoice_no!); return prints(text, b.f.invoice_no) || no.startsWith(k) || (no.length >= 4 && k.startsWith(no)) })
+  }
   const choice = (fact: string, ways: Bill[][]) => {
     res.mayPay.set(fact, [...new Set(ways.flat().map((b) => b.account))])
     return `it could pay ${ways.slice(0, 4).map((w) => w.map((b) => `${b.f.vendor} ${b.f.invoice_no ?? b.f.date} (${b.f.category})`).join(' and ')).join(' or ')}${ways.length > 4 ? ` or ${ways.length - 4} other sets` : ''}, for the same amount`
@@ -470,6 +479,8 @@ export function rebuild(setup: Setup, input: Paper[], resolutions: Resolution[] 
       const hit = mine.filter((b) => b.f.invoice_no && invoiceKey(b.f.invoice_no) === invoiceKey(invoiceNo))
       return hit.length === 1 && is(hit[0]) ? { bills: hit, strong: true } : null
     }
+    // The line names an invoice, and it is none of these: that invoice is the one that was not read.
+    if (!category && mine.length && mine.every((b) => b.f.invoice_no) && otherInvoice(text, mine)) return null
     // Every way this vendor's bills make up the amount: one of them, or several in a row.
     const ways = (fits: (bs: Bill[]) => boolean): Bill[][] => {
       const out = mine.filter((b) => fits([b])).map((b) => [b])
@@ -493,6 +504,8 @@ export function rebuild(setup: Setup, input: Paper[], resolutions: Resolution[] 
           for (let k = i; k < own.length && out.length < 50; k++) if (own[k].open <= left) go(k + 1, [...w, own[k]], left - own[k].open)
         }
         if (own.length <= 20) go(0, [], cents)
+        // Too many to try every set of. If they are for different costs, any one of those could be in it.
+        else if (own.some((b) => b.account !== own[0].account)) out.push(...own.map((b) => [b]))
       }
       return out
     }
@@ -501,11 +514,16 @@ export function rebuild(setup: Setup, input: Paper[], resolutions: Resolution[] 
     if (all.length) {
       // On the cash basis any other set of these bills that makes the amount counts too, in whatever order they came.
       if (c.basis === 'cash') for (const w of anySet(mine)) if (!all.some((x) => x.length === w.length && w.every((b) => x.includes(b)))) all.push(w)
+      // It names an invoice that is open, and that one does not fit: one of the two was read wrong.
+      const told = category ? [] : mine.filter((b) => prints(text, b.f.invoice_no))
+      if (told.length && !all.some((w) => w.some((b) => told.includes(b)))) return null
       // On the cash basis the cost follows the bill that was paid, so it matters which. The payment may say it.
       const differ = c.basis === 'cash' && all.some((w) => costs(w) !== costs(all[0]))
       const said = differ ? all.filter((w) => w.every((b) => (category ? b.f.category === category : prints(text, b.f.invoice_no)))) : []
       const sure = said.length > 0 && said.every((w) => costs(w) === costs(said[0]))
-      return { bills: sure ? said[0] : all[0], strong: true, ...(differ && !sure ? { unsure: all } : {}) }
+      // The books are the same on the accrual basis, but the bill that stays open is not: a cost of the same kind comes first.
+      const kind = all.find((w) => w.every((b) => (category ? b.f.category === category : prints(text, b.f.invoice_no))))
+      return { bills: sure ? said[0] : kind ?? all[0], strong: true, ...(differ && !sure ? { unsure: all } : {}) }
     }
     const any = open.filter(is)
     // An unnamed check: only when every bill it could be settling is the same vendor and account.
@@ -526,6 +544,14 @@ export function rebuild(setup: Setup, input: Paper[], resolutions: Resolution[] 
     if (post(c, date, 'bill_payment', `Paid ${paid[0].f.vendor}${paid.map((b) => (b.f.invoice_no ? ` ${b.f.invoice_no}` : '')).join(',')}`, match, [...lines, useBills ? { account: from, side: 'credit', parts: paid.map((b) => whole(b.f.id)) } : creditFlow(flow, field, from)])) {
       if (!postedOn.has(flow)) postedOn.set(flow, date)
       for (const b of paid) b.open = 0
+      const said = facts.get(flow)!
+      const theirs = 'category' in said ? c.categories[said.category] : undefined
+      const other = theirs ? paid.filter((b) => b.account !== theirs) : []
+      if (other.length) {
+        const cf = conflict(c.id, [date, ...other.map((b) => b.f.date)].sort()[0], 'cost_in_two_accounts', `One cost, two accounts: the invoice puts it in ${[...new Set(other.map((b) => b.account))].join(' and ')}, the ${said.type === 'escrow_payment' ? "lender's paper" : "manager's report"} in ${theirs}. The books follow the invoice. If the report is right, correct the category in the invoice's facts file; if the invoice is, name it as keep_fact.`, [...other.map((b) => cite(b.f.id, b.f.amount_cents)), cite(flow, amountOf(said, field))])
+        // The books cannot follow the report by a decision alone, so a decision for it leaves this open.
+        if (kept(cf) === flow) cf.resolved = null
+      }
       reopen.set(flow, () => { for (const b of paid) b.open = b.f.amount_cents })
     }
   }
@@ -623,25 +649,80 @@ export function rebuild(setup: Setup, input: Paper[], resolutions: Resolution[] 
   const scheduled = new Map([...companies.values()].map((c) => [c.id, all(c, 'scheduled_payment').filter((f) => inBooks(c, f.date)).map((f) => ({ f, loan: loanOf(c, f.id), done: false }))]))
   /** Escrow deposits that came inside a payment a manager made in one amount. */
   const withPayment = new Set<string>()
-  /** A manager's one amount for the mortgage, split the way the schedule expected. A schedule is what was agreed, so the loan's month stays open. */
-  const paidAsScheduled = (c: Company, m: Company['managers'][number], f: FactOf<'manager_payment'>): boolean => {
+  type Sched = { f: FactOf<'scheduled_payment'>; loan: Company['loans'][number]; done: boolean }
+  /** Lines of a schedule that came due before this one and that nothing shows paid, though every paper that would show it is here. */
+  const overdue = (c: Company, before: Sched, same: (x: Sched) => boolean): Sched[] => scheduled.get(c.id)!.filter((x) => {
+    // A payment due as the books begin may have left before them.
+    if (x.done || x.loan !== before.loan || !same(x) || x.f.date >= before.f.date || x.f.date < addDays(before.f.date, -45) || x.f.date <= addDays(start(c), 10)) return false
+    const here = (kind: string, xs: { key: string; from: string; to?: string | null }[]) => xs.every((s) => s.from > monthOf(x.f.date) || (s.to && s.to < monthOf(x.f.date)) || covers(kind === 'bank_statement' ? { ...c, properties: [] } : c, res.papers.filter((p) => p.company === c.id && p.kind === kind && p.subject === s.key && p.status === 'readable' && !isControl(p) && p.facts.length > 0), x.f.date, addDays(before.f.date, -1)))
+    // Paid then in some other amount, with a fee, or split by the report itself: held or posted on its own, and not overdue.
+    const otherwise = (f: Fact) => {
+      const cents = f.type === 'manager_payment' ? f.amount_cents : f.type === 'bank_transaction' ? -f.amount_cents : 0
+      if (cents < x.f.total_cents / 4 || !('date' in f) || !near(x.f.date, f, 25, 10) || agrees(f.id, cents, x.f.total_cents)) return false
+      const account = f.type === 'manager_payment' ? c.categories[f.category] : undefined
+      return f.type === 'bank_transaction' ? named(x.loan.lender, f.description) : f.type === 'manager_payment' && (f.category === `loan.${x.loan.key}` || (!!f.vendor && named(x.loan.lender, f.vendor)) || (!!account && (account === x.loan.principal_account || account === c.roles.loan_interest)))
+    }
+    if ([...all(c, 'manager_payment'), ...all(c, 'bank_transaction')].some(otherwise)) return false
+    return here('manager_statement', c.managers) && here('bank_statement', c.bank_accounts)
+  })
+  const loanPapers = (l: Company['loans'][number], m: string) => `the ${l.lender} statement for ${m}, or its payment history`
+  /**
+   * What a manager paid the lender. Split by the statement; without one, as the schedule expected, which leaves the loan's month
+   * open. True when it is settled here: posted, or held because nothing says how it splits. It never goes whole to principal.
+   */
+  const managerPaysLoan = (c: Company, m: Company['managers'][number], f: FactOf<'manager_payment'>): boolean => {
     if (f.amount_cents <= 0 || f.category.startsWith('escrow.')) return false
     const account = c.categories[f.category]
     const about = (l: Company['loans'][number]) => f.category === `loan.${l.key}` || (!!f.vendor && named(l.lender, f.vendor)) || (!!account && (account === l.principal_account || account === c.roles.loan_interest))
-    const stated = (l: Company['loans'][number]) => res.papers.some((p) => p.company === c.id && p.kind === 'loan_statement' && p.subject === l.key && p.facts.some((x) => x.type === 'loan_payment' && near(x.date, f, 10, 10)))
-    const fits = scheduled.get(c.id)!.filter((x) => !x.done && about(x.loan) && !stated(x.loan) && near(x.f.date, f, 10, 10)).flatMap((x): { x: { f: FactOf<'scheduled_payment'>; loan: Company['loans'][number]; done: boolean }; e?: FactOf<'escrow_deposit'> }[] => {
-      if (agrees(f.id, f.amount_cents, x.f.total_cents)) return [{ x }]
-      const e = all(c, 'escrow_deposit').find((d) => loanOf(c, d.id) === x.loan && !withPayment.has(d.id) && near(d.date, f, 10, 15) && agrees(f.id, f.amount_cents, x.f.total_cents + d.amount_cents))
-      return e && x.loan.escrow_account ? [{ x, e }] : []
-    })
-    if (fits.length !== 1) return false
-    const { x, e } = fits[0]
+    const mine = c.loans.filter(about)
+    if (!mine.length) return false
+    // A report that gives only the month: the month itself. One with a day: the days around it.
+    const month = monthOf(f.date)
+    const inReach = (d: string) => (f.period ? monthOf(d) === month : within(d, f.date, 10, 10))
+    const nearest = <T extends { f: { date: string } }>(xs: T[]) => [...xs].sort((a, b) => Math.abs(Date.parse(a.f.date) - Date.parse(f.date)) - Math.abs(Date.parse(b.f.date) - Date.parse(f.date)))
+    const hold = (reason: string) => {
+      res.mayPay.set(f.id, [...new Set(mine.flatMap((l) => [l.principal_account, c.roles.loan_interest, l.escrow_account]).filter((a): a is string => !!a))])
+      skip(c.id, f.date, f.id, f.amount_cents, reason, loanPapers(mine[0], month))
+      return true
+    }
+    const pays = loanPays.get(c.id)!.filter((x) => !x.done && mine.includes(x.loan) && x.f.total_cents === f.amount_cents && near(x.f.date, f, 10, 10))
+    const stated = nearest(pays.filter((x) => monthOf(x.f.date) === month))[0] ?? nearest(pays)[0]
+    if (stated) { payLoan(c, f.date, stated, f.id, m.account, 'manager paid the loan'); return true }
+    const statements = (l: Company['loans'][number]) => res.papers.flatMap((p) => (p.company === c.id && p.kind === 'loan_statement' && p.subject === l.key ? p.facts.flatMap((x) => (x.type === 'loan_payment' && inReach(x.date) ? [x] : [])) : []))
+    const escrowOf = (x: Sched) => (x.loan.escrow_account ? all(c, 'escrow_deposit').find((d) => loanOf(c, d.id) === x.loan && !withPayment.has(d.id) && within(d.date, x.f.date, 10, 25) && agrees(f.id, f.amount_cents, x.f.total_cents + d.amount_cents)) : undefined)
+    const same = (x: Sched) => agrees(f.id, f.amount_cents, x.f.total_cents) || !!escrowOf(x)
+    const lines = scheduled.get(c.id)!.filter((x) => mine.includes(x.loan) && !statements(x.loan).length && same(x))
+    const open = lines.filter((x) => !x.done)
+    const own = open.filter((x) => inReach(x.f.date))
+    // Nothing is due in the month itself: paid just before it was due, or late.
+    const due = own.length ? own : f.period ? open.filter((x) => near(x.f.date, f, 10, 10)) : []
+    if (new Set(due.map((x) => x.loan)).size > 1) return hold('this payment fits the schedules of more than one loan')
+    const first = nearest(due)[0] ?? nearest(open.filter((x) => x.f.date < f.date && x.f.date >= addDays(f.date, -62)))[0]
+    const late = first ? overdue(c, first, same) : []
+    const fits = [...late, ...(first ? (f.period && due.length ? due : [first]) : [])].sort((a, b) => (a.f.date < b.f.date ? -1 : 1))
+    if (fits.length) {
+      // As many payments of this amount in the month as lines it could be: the month is the same whichever paid which.
+      const payments = all(c, 'manager_payment').filter((x) => !settled.has(x.id) && !postedOn.has(x.id) && monthOf(x.date) === month && x.category === f.category && x.amount_cents === f.amount_cents).length
+      if (fits.length > payments) return hold(`this payment fits the lines the schedule has for ${fits.map((x) => x.f.date).join(' and ')}, and nothing says which it paid`)
+      return paidAsScheduled(c, m, f, fits[0], agrees(f.id, f.amount_cents, fits[0].f.total_cents) ? undefined : escrowOf(fits[0]))
+    }
+    const on = mine.find((l) => f.category === `loan.${l.key}` || account === l.principal_account)
+    if (!on && account !== c.roles.loan_interest) return false // a fee, or another cost paid to the lender
+    // The report may split the payment itself: then this is the principal, or the interest, and says so.
+    const field = on ? 'principal_cents' : 'interest_cents'
+    const near1 = [...mine.flatMap(statements), ...scheduled.get(c.id)!.filter((x) => mine.includes(x.loan) && inReach(x.f.date)).map((x) => x.f)]
+    if (near1.some((x) => agrees(f.id, f.amount_cents, amountOf(x, field)))) return false
+    const other = res.papers.some((p) => p.company === c.id && p.kind === 'manager_statement' && p.subject === m.key && !isControl(p) && p.facts.some((x) => x.type === 'manager_payment' && x !== f && monthOf(x.date) === month && c.categories[x.category] === (on ? c.roles.loan_interest : mine[0].principal_account)))
+    if (other || (!on && !near1.length)) return false
+    return hold(lines.length ? 'the schedule line this payment fits is already paid, and nothing says how this one splits between principal, interest and escrow' : "the manager's report does not split this loan payment, and no statement or schedule line fits it")
+  }
+  const paidAsScheduled = (c: Company, m: Company['managers'][number], f: FactOf<'manager_payment'>, x: Sched, e: FactOf<'escrow_deposit'> | undefined): boolean => {
     const split: [string, Part][] = [...(x.f.principal_cents ? [[x.loan.principal_account, whole(x.f.id, 'principal_cents')] as [string, Part]] : []), ...(x.f.interest_cents ? [[role(c, 'loan_interest'), whole(x.f.id, 'interest_cents')] as [string, Part]] : []), ...(e ? [[x.loan.escrow_account!, whole(e.id)] as [string, Part]] : [])]
     const exact = f.amount_cents === x.f.total_cents + (e?.amount_cents ?? 0)
     x.done = post(c, f.date, 'loan_payment', `${m.name} paid ${x.loan.lender}, split as the schedule expected`, `amortization schedule: expected, not a statement${e ? "; escrow from the lender's history" : ''}`, [
       ...split.map(([a, p]): DraftLine => ({ account: a, side: 'debit', parts: [p] })), { account: m.account, side: 'credit', parts: exact ? [whole(f.id)] : split.map(([, p]) => p) }])
     if (x.done) { if (e) withPayment.add(e.id); if (!postedOn.has(f.id)) postedOn.set(f.id, f.date) }
-    return x.done
+    return true
   }
   const payLoan = (c: Company, date: string, p: LoanPay, flow: string, from: string, match: string) => {
     const part = (field: string, account: () => string): DraftLine[] => (amountOf(p.f, field) ? [{ account: account(), side: 'debit', parts: [whole(p.f.id, field)] }] : [])
@@ -680,9 +761,11 @@ export function rebuild(setup: Setup, input: Paper[], resolutions: Resolution[] 
   const remittances = new Map<string, { f: FactOf<'manager_remittance'>; m: Company['managers'][number]; done: boolean }[]>()
   for (const c of companies.values()) {
     const pend: NonNullable<ReturnType<typeof remittances.get>> = []
-    for (const p of res.papers.filter((x) => x.company === c.id && x.kind === 'manager_statement' && !isControl(x))) {
+    // Day by day over all the managers' reports: read one manager at a time, a later payment would settle another's older bill.
+    const days = res.papers.filter((x) => x.company === c.id && x.kind === 'manager_statement' && !isControl(x)).flatMap((p) => (p.facts as ManagerFact[]).map((f) => ({ p, f }))).sort((a, b) => (a.f.date < b.f.date ? -1 : a.f.date > b.f.date ? 1 : 0))
+    for (const { p, f } of days) {
       const m = c.managers.find((x) => x.key === p.subject)!
-      for (const f of p.facts as ManagerFact[]) {
+      {
         if (!f.type.startsWith('manager_') || f.type === 'manager_balance' || !inBooks(c, f.date)) continue
         const during = f.period ? ` (${f.period.from} to ${f.period.to}, no date printed)` : ''
         attempt(c, f.date, f.id, f.amount_cents, () => {
@@ -691,12 +774,10 @@ export function rebuild(setup: Setup, input: Paper[], resolutions: Resolution[] 
               { account: m.account, side: 'debit', parts: [whole(f.id)] },
               { account: c.basis === 'accrual' && f.category !== 'security_deposit' ? role(c, 'receivable') : categoryAccount(c, f.category), side: 'credit', parts: [whole(f.id)] }])
           } else if (f.type === 'manager_payment') {
-            if (paidAsScheduled(c, m, f)) return
+            if (managerPaysLoan(c, m, f)) return
             if (!f.vendor) { paidToNobody(c, m, f, during); return }
             const hit = f.amount_cents > 0 ? findBills(c, f.date, f.amount_cents, f.vendor, f.invoice_no, fuzz(f.id), f.category) : null
-            const loan = f.amount_cents > 0 ? loanPays.get(c.id)!.find((x) => !x.done && x.f.total_cents === f.amount_cents && near(x.f.date, f, 10, 10) && named(x.loan.lender, f.vendor!)) : undefined
-            if (loan) payLoan(c, f.date, loan, f.id, m.account, 'manager paid the loan')
-            else if (hit?.unsure) skip(c.id, f.date, f.id, f.amount_cents, choice(f.id, hit.unsure), WHICH_BILL)
+            if (hit?.unsure) skip(c.id, f.date, f.id, f.amount_cents, choice(f.id, hit.unsure), WHICH_BILL)
             else if (hit?.strong) payBills(c, f.date, f.id, 'amount_cents', hit.bills, m.account, 'manager paid the bill')
             else {
               const other = f.invoice_no && bills.get(c.id)!.find((b) => b.open === b.f.amount_cents && b.f.invoice_no && named(b.f.vendor, f.vendor!) && invoiceKey(b.f.invoice_no) === invoiceKey(f.invoice_no!) && b.open !== f.amount_cents)
@@ -887,7 +968,9 @@ export function rebuild(setup: Setup, input: Paper[], resolutions: Resolution[] 
       if (!dep) tenantReceipt(c, t, add)
     }
     const rule = c.bank_rules.find((r) => t.text.toLowerCase().includes(r.contains.toLowerCase()))
-    if (rule) add(true, 'rule', () => post(c, t.date, 'bank_rule', `${t.text} (${rule.reason})`, `rule supported by ${rule.document}`, [{ account: categoryAccount(c, rule.category), side: 'credit', parts: [whole(t.fact)] }, cash(t)]))
+    // A loan payment is interest and escrow too. No rule can say how it splits.
+    if (rule && c.loans.some((l) => l.principal_account === (c.categories[rule.category] ?? '') || rule.category === `loan.${l.key}`)) add(true, 'rule', () => skip(c.id, t.date, t.fact, t.cents, 'the bank rule for this line sends it whole to a loan, and nothing says how it splits', "the lender's statement for that month"))
+    else if (rule) add(true, 'rule', () => post(c, t.date, 'bank_rule', `${t.text} (${rule.reason})`, `rule supported by ${rule.document}`, [{ account: categoryAccount(c, rule.category), side: 'credit', parts: [whole(t.fact)] }, cash(t)]))
     return out
   }
 
@@ -922,8 +1005,13 @@ export function rebuild(setup: Setup, input: Paper[], resolutions: Resolution[] 
     // The lender's escrow history can show the rest of the payment.
     const extra = (x: { f: FactOf<'scheduled_payment'>; loan: Company['loans'][number] }) => escrowIn.get(c.id)!.find((d) => !d.done && d.loan === x.loan && x.f.total_cents + d.f.amount_cents === -t.cents && within(d.f.date, t.date, 10, 15))
     const fits = scheduled.get(c.id)!.filter((x) => !x.done && (x.f.total_cents === -t.cents || extra(x)) && within(t.date, x.f.date, 5, 20) && !res.papers.some((p) => p.company === c.id && p.kind === 'loan_statement' && p.subject === x.loan.key && p.facts.some((f) => (f.type === 'loan_payment' && within(t.date, f.date, 10, 20)) || (f.type === 'loan_balance' && f.principal_cents !== undefined && p.status === 'readable' && p.period_start <= t.date && t.date <= p.period_end))))
-    const s = fits.find((x) => named(x.loan.lender, t.text)) ?? (fits.length === 1 && /\b(loan|mortgage|mtg)\b/i.test(t.text) ? fits[0] : undefined)
-    if (s) add(true, 'schedule', () => {
+    const lender = (x: Sched) => named(x.loan.lender, t.text)
+    const due = fits.find(lender) ?? (fits.length === 1 && /\b(loan|mortgage|mtg)\b/i.test(t.text) ? fits[0] : undefined)
+    const could = due ? [...overdue(c, due, (x) => x.f.total_cents === -t.cents || !!extra(x)), due].sort((a, b) => (a.f.date < b.f.date ? -1 : 1)) : []
+    const s = could[0]
+    const payments = 1 + txs.filter((x) => x.company === c.id && x.fact !== t.fact && x.cents === t.cents && !done.has(x.fact) && monthOf(x.date) === monthOf(t.date) && !!due && named(due.loan.lender, x.text)).length
+    if (could.length > payments) add(true, 'schedule', () => { res.mayPay.set(t.fact, [s.loan.principal_account, role(c, 'loan_interest')]); skip(c.id, t.date, t.fact, t.cents, `this payment fits the lines the schedule has for ${could.map((x) => x.f.date).join(' and ')}, and nothing says which it paid`, loanPapers(s.loan, monthOf(t.date))) })
+    else if (s) add(true, 'schedule', () => {
       const e = s.f.total_cents === -t.cents ? undefined : extra(s)
       if (e && !s.loan.escrow_account) throw new Error(`choose an escrow account for loan ${s.loan.key}`)
       s.done = post(c, t.date, 'loan_payment', `${s.loan.lender} loan payment, split as the schedule expected`, e ? "amortization schedule: expected, not a statement; escrow from the lender's history" : 'amortization schedule: expected, not a statement', [
@@ -1192,7 +1280,8 @@ export function rebuild(setup: Setup, input: Paper[], resolutions: Resolution[] 
         const pays = all(c, 'loan_payment').filter((x) => inBooks(c, x.date) && !repeats.has(x.id) && loanOf(c, x.id) === l)
         if (f.principal_cents !== undefined) tie(c, f.date, l.key, 'loan principal', f, -f.principal_cents, l.principal_account, [...pays.filter((x) => !payoffs.has(x.id)).map((x) => ({ id: x.id, date: x.date, cents: x.principal_cents })), ...others(c, l.principal_account, `loan.${l.key}`), ...managerPaid.get(c.id)!.filter((x) => x.loan === l && !x.escrow).map((x) => ({ id: x.f.id, date: x.f.date, cents: x.f.amount_cents }))])
         if (f.escrow_cents !== undefined && l.escrow_account) tie(c, f.date, l.key, 'loan escrow', f, f.escrow_cents, l.escrow_account, [
-          ...pays.map((x) => ({ id: x.id, date: x.date, cents: x.escrow_cents })), ...others(c, l.escrow_account, `escrow.${l.key}`), ...managerPaid.get(c.id)!.filter((x) => x.loan === l && x.escrow).map((x) => ({ id: x.f.id, date: x.came ?? x.f.date, cents: x.f.amount_cents })), ...escrowIn.get(c.id)!.filter((x) => x.loan === l).map((x) => ({ id: x.f.id, date: x.f.date, cents: x.f.amount_cents })), ...all(c, 'escrow_payment').filter((x) => inBooks(c, x.date) && !repeats.has(x.id) && loanOf(c, x.id) === l).map((x) => ({ id: x.id, date: x.date, cents: -x.amount_cents }))])
+          ...pays.map((x) => ({ id: x.id, date: x.date, cents: x.escrow_cents })), ...others(c, l.escrow_account, `escrow.${l.key}`), ...managerPaid.get(c.id)!.filter((x) => x.loan === l && x.escrow).map((x) => ({ id: x.f.id, date: x.came ?? x.f.date, cents: x.f.amount_cents })), ...escrowIn.get(c.id)!.filter((x) => x.loan === l).map((x) => ({ id: x.f.id, date: x.f.date, cents: x.f.amount_cents })),
+          ...all(c, 'escrow_deposit').filter((x) => withPayment.has(x.id) && loanOf(c, x.id) === l).map((x) => ({ id: x.id, date: x.date, cents: x.amount_cents })), ...all(c, 'escrow_payment').filter((x) => inBooks(c, x.date) && !repeats.has(x.id) && loanOf(c, x.id) === l).map((x) => ({ id: x.id, date: x.date, cents: -x.amount_cents }))])
       }
     }
     // One balance per property: only their total can be compared, and only when every property states one.
@@ -1264,9 +1353,10 @@ export function rebuild(setup: Setup, input: Paper[], resolutions: Resolution[] 
         if (!f.tenant) { hold('the commission invoice, to see which tenant and lease it is for'); continue }
         // Paid around signing: up to a year before the lease starts, or in its first year. Later than that it is for a renewal,
         // which may be signed years ahead: then the only term still to come is the one. The invoice may name the term itself.
-        const own = f.type === 'bill' && f.service_from && f.service_to ? { from: f.service_from, to: f.service_to } : null
+        const own = f.type === 'bill' && f.service_from && f.service_to && f.service_to >= addDays(f.service_from, 59) ? { from: f.service_from, to: f.service_to } : null
         const known = [...new Map(terms.filter((t) => nameKey(t.tenant) === nameKey(f.tenant!) && date <= t.to).map((t) => [`${t.from}|${t.to}`, { from: t.from, to: t.to }])).values()]
         const near = known.filter((t) => date >= addDays(t.from, -365) && date <= addDays(t.from, 365))
+        if (own && near.some((t) => own.from <= t.to && t.from <= own.to) && !near.some((t) => t.from === own.from && t.to === own.to)) { hold(`a decision on the term: the invoice says ${own.from} to ${own.to}, and the lease with ${f.tenant} ${near.map((t) => `${t.from} to ${t.to}`).join(' and ')}`); continue }
         const fits = own ? [own] : near.length ? near : known.filter((t) => t.from > date)
         if (fits.length > 1) { hold(`the commission invoice, to see which of ${f.tenant}'s leases it is for`); continue }
         if (!fits.length) { hold(known.length ? `the renewal or amendment with ${f.tenant}, or a note on the invoice: the only lease read began on ${known[0].from}, more than a year before the commission` : `the lease with ${f.tenant}, for its start and end dates`); continue }
@@ -1279,6 +1369,10 @@ export function rebuild(setup: Setup, input: Paper[], resolutions: Resolution[] 
         const shares = long ? months : [monthOf(date)]
         // The lease ended early: what is left is a cost on that day.
         const ended = endOf(c, f.tenant, term.from, term.to)
+        // The tenant had another lease running on that day, in another unit: which of the two ended decides whether this cost is over.
+        const running = ended.length ? [...new Set(terms.filter((t) => nameKey(t.tenant) === nameKey(f.tenant!) && t.from <= ended[0].date && t.to > ended[0].date).map((t) => `${t.from} to ${t.to}`))] : []
+        if (running.length > 1) { hold(`the paper that ends the lease with ${f.tenant} on ${ended[0].date}, to see which one it ends: ${running.join(' or ')}`); continue }
+        for (const x of [...terms.filter((t) => nameKey(t.tenant) === nameKey(f.tenant!) && t.from === term.from && t.to === term.to), ...ended]) usedDates.add(x.id)
         const last = new Set(ended.map((x) => x.date)).size === 1 ? ended[0].date : null
         if (ended.length > 1 && !last) conflict(c.id, date, 'two_lease_ends', `Two papers give different days on which the lease with ${f.tenant} ended. The commission is spread as if it had not.`, ended.map((x) => cite(x.id, f.amount_cents)))
         const booked = lastDay(monthOf(date))
@@ -1316,7 +1410,8 @@ export function rebuild(setup: Setup, input: Paper[], resolutions: Resolution[] 
         : outside ? 'dated before these books start; the opening balances should hold it'
           : f.type === 'bill' ? (c.basis === 'cash' ? 'not paid in these books; on the cash basis an unpaid bill is not recorded' : 'its cost falls outside these books')
             : f.type === 'manager_charge' ? 'billed, not yet income: on the cash basis rent counts when it is received'
-              : f.type === 'lease_end' ? 'the day a lease ended; no charge or commission in these books runs past it'
+              : usedDates.has(f.id) ? "used for its dates: they set how the tenant's leasing commission is expensed"
+              : f.type === 'lease_end' ? 'the day a lease ended; no commission in these books needed it, and no rent after it is billed'
               : f.type === 'manager_remittance' || f.type === 'loan_payment' || f.type === 'escrow_payment' || f.type === 'escrow_deposit' ? 'still on its way when the books end; the next bank statement will show it'
                 : f.type === 'lease_charge' ? 'receipts or a manager statement say what was billed'
                   : f.type === 'lease_term' ? 'the lease dates; no leasing commission in these books needed them'
