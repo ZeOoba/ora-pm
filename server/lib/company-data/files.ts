@@ -62,7 +62,7 @@ export type FileRow = {
 const WHOLE_DATES = new Set(['leases:start', 'leases:end', 'rent_steps:from', 'rent_steps:to'])
 const PART_DATE = /^\d{4}(?:-(?:0[1-9]|1[0-2]))?$/
 const EMAILS = /[^\s@,;<>()]+@[^\s@,;<>()]+\.[^\s@,;<>()]+/g
-/** Names of papers: often numbered, so only a taxpayer id or Social Security number is taken out of them. */
+/** Names of papers: often numbered, so only a taxpayer id, a Social Security number or a number said to be an account is taken out of them. */
 const PAPER_NAMES = new Set(['source_uri', 'source_name', 'source_place', 'source_a', 'source_b'])
 const REMOVED = '[number left out]'
 export type InputFile = { name: string; text: string }
@@ -103,8 +103,10 @@ const TAX_WORD = /\b(?:ssn|social security|ein|tin|fein|taxpayer|tax ?id)\b[^\d\
  */
 export function forbiddenNumber(text: string, column: string, known: string[] = []): string | null {
   let s = text.normalize('NFKC').replace(/[\u00AD\u200B-\u200F\u2060-\u2064\uFEFF]/g, '')
+  // File names join words with underscores.
+  if (PAPER_NAMES.has(column)) s = s.replace(/_/g, ' ')
   if (TAX_WORD.test(s)) return 'a taxpayer id or Social Security number'
-  if (PAPER_NAMES.has(column)) return SSN.test(s) ? 'a Social Security number' : null
+  if (PAPER_NAMES.has(column)) return PERSONAL.test(s) ? 'a taxpayer id or Social Security number' : ACCOUNT.test(s) ? 'a full account number' : null
   if (ACCOUNT.test(s)) return 'a full account number'
   if (column === 'parcel') return null
   // Only a number as long as a taxpayer id needs the exception. A shorter one ("5") would cut every other number apart.
