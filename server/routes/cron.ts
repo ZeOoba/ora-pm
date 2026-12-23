@@ -17,6 +17,7 @@ import { COUNTS_FILTER, paymentCounts } from '../lib/gl-ar-posting'
 import { ACH_OUT_STATUSES, isAchOut, returnedInGrace, type GraceCharge, type GracePayment, type StatusChange } from '../lib/return-grace'
 import { resolveBillingPeriod } from '../lib/billing-period'
 import { ledgerToday } from '../lib/gl'
+import { callLimit, countedDb } from '../lib/call-budget'
 
 
 type Env = {
@@ -26,6 +27,7 @@ type Env = {
   STRIPE_SECRET_KEY: string
   CRIT_ALERT_RECIPIENTS?: string
   LATE_FEES_ENABLED?: string
+  SUBREQUEST_LIMIT?: string // outgoing calls one request may make; unset = Cloudflare's Free plan (call-budget.ts)
   RATE_LIMIT_KV?: KVNamespace
 }
 
@@ -116,17 +118,15 @@ cronRouter.use('/*', async (c, next) => {
 //     RATE_LIMIT_KV is ever provisioned (currently commented out in wrangler.toml, costs 0 today).
 //     Each debited lease costs 1 for the reserve_autopay_payment RPC (migration 0031), 1-2 for
 //     the Stripe call (`maxNetworkRetries: 1` in server/lib/stripe.ts) and 1 for the write-back
-//     (or release). Raising the limit means recomputing
-//     that formula against the actual Cloudflare plan's ceiling (Free=50, Paid=1000 —
-//     UNVERIFIED from this repo, confirm in the dashboard), not eyeballing a smaller number.
+//     (or release). The Free plan's ceiling is 50 calls a request, and 8 debits on top of the fixed
+//     reads reached 50 at 150 autopay leases and 65 at 300 (tests/limits), so the loop also stops
+//     before a debit whose worst case no longer fits (server/lib/call-budget.ts). SUBREQUEST_LIMIT
+//     raises that ceiling once the Cloudflare account is on Workers Paid.
 //     AUTOPAY_BATCH_LIMIT × trigger-billing.ps1's MAX_INVOCATIONS is also a hard per-run debit
 //     ceiling (64 today) — see that script for the capacity note.
 //     Phase 7 adds per invocation: 1 activate_pending_leases RPC + 1 sync_scheduled_lease_amounts RPC
 //     (live only) + 3 × (floor(rows/1000) + 1) keyset pages over the 0020 tables + ceil(autopayCandidates/100)
-//     variance-guard reads — about +6 today. With 8 debited leases (~32) plus a re-check-heavy drain call
-//     that can approach the Free-plan ceiling of 50; the Cloudflare plan tier is still UNVERIFIED here
-//     (zero autopay leases in production today). Confirm the plan, or lower AUTOPAY_BATCH_LIMIT, before
-//     autopay enrollment goes live (OI-068).
+//     variance-guard reads — about +6 today.
 //   - Every Stripe call carries a deterministic `idempotencyKey` (`autopay:<leaseId>:<period>`),
 //     so a retry — from `maxNetworkRetries`, a re-run, or the drain loop — is never itself a
 //     double-charge risk within Stripe's ~24h idempotency window.
@@ -170,7 +170,7 @@ cronRouter.use('/*', async (c, next) => {
 //     is written (no activation, no charge, no reservation, no Stripe call). The response lists each
 //     lease's charges next to what flat (legacy) billing would post, for review before a live run.
 cronRouter.post('/monthly-billing', async (c) => {
-  const db = getDb(c.env)
+  const { db, used: callsUsed } = countedDb(c.env)
   const now = new Date()
   const period = resolveBillingPeriod(now, c.req.query('year'), c.req.query('month'), c.req.query('allow_backfill'))
   if ('error' in period) return c.json({ error: period.error }, 400)
@@ -792,8 +792,18 @@ cronRouter.post('/monthly-billing', async (c) => {
       remaining += needsDebit.length - toProcess.length
 
       const stripe = getStripe(c.env.STRIPE_SECRET_KEY)
+      // A call Cloudflare refuses after reserve_autopay_payment leaves a pending payment nobody can explain, so a
+      // debit starts only when its worst case still fits: the reservation, Stripe twice (one retry), and two writes.
+      const CALLS_PER_DEBIT = 5
+      const limit = callLimit(c.env.SUBREQUEST_LIMIT)
+      let stripeCalls = 0
 
-      for (const lease of toProcess) {
+      for (const [i, lease] of toProcess.entries()) {
+        if (callsUsed() + stripeCalls + CALLS_PER_DEBIT > limit) {
+          remaining += toProcess.length - i
+          if (i === 0) errorMessages.push(`no autopay debit was started: this run had already used ${callsUsed()} of the ${limit} outgoing calls Cloudflare allows one request (Workers Paid raises it; then set SUBREQUEST_LIMIT)`)
+          break
+        }
         const tenant = Array.isArray(lease.tenants) ? lease.tenants[0] : lease.tenants
         const notes = `Autopay — ${periodStartStr}`
 
@@ -895,6 +905,7 @@ cronRouter.post('/monthly-billing', async (c) => {
 
         let pi: Stripe.PaymentIntent
         try {
+          stripeCalls += 2 // the client may retry once (server/lib/stripe.ts)
           pi = await stripe.paymentIntents.create({
             amount: amountCents,
             currency: 'usd',
@@ -1462,45 +1473,45 @@ cronRouter.post('/delinquency-check', async (c) => {
   let lateFeesPosted = 0
   const delinquentLeases: { tenant_name: string; property: string; balance: number }[] = []
 
-  for (const ar of arRows as ARRow[]) {
-    const overdue = Number(ar.balance) - (recentByLease.get(ar.lease_id) ?? 0)
-    if (!(overdue > OVERDUE_EPSILON)) continue
+  const property = (ar: ARRow) => [ar.property_name, ar.suite].filter(Boolean).join(' ')
+  const delinquent = (arRows as ARRow[]).filter((ar) => Number(ar.balance) - (recentByLease.get(ar.lease_id) ?? 0) > OVERDUE_EPSILON)
+  // OI-278: with the payments feed absent, report the lease but never post the fee. Same when
+  // late fees are switched off.
+  const newFee = (ar: ARRow) => !existingFeeLeaseIds.has(ar.lease_id) && !paymentsFeedAbsent && !lateFeesDisabled
+  const feeRow = (ar: ARRow) => ({
+    lease_id: ar.lease_id,
+    charge_date: today,
+    due_date: today,
+    period_start: periodStart,
+    period_end: today,
+    type: 'late_fee',
+    amount: LATE_FEE_AMOUNT,
+    description: `Late fee — balance outstanding as of ${today}`,
+    source: 'auto',
+    idempotency_key: `late_fee_${ar.lease_id}_${year}_${month}`,
+  })
+  // All new fees in one insert: one call each passes the 50 Cloudflare's Free plan allows once about 46 leases
+  // are late. It posts every row or none, so after any error each row is tried alone, as below.
+  const feeRows = delinquent.filter(newFee).map(feeRow)
+  const together = feeRows.length > 1 && !(await db.from('charges').insert(feeRows)).error
 
-    // OI-278: with the payments feed absent, report the lease but never post the fee. Same when
-    // late fees are switched off.
-    if (existingFeeLeaseIds.has(ar.lease_id) || paymentsFeedAbsent || lateFeesDisabled) {
-      delinquentLeases.push({ tenant_name: ar.tenant_name, property: [ar.property_name, ar.suite].filter(Boolean).join(' '), balance: ar.balance })
+  for (const ar of delinquent) {
+    if (!newFee(ar)) {
+      delinquentLeases.push({ tenant_name: ar.tenant_name, property: property(ar), balance: ar.balance })
       continue
     }
-
-    // Post late fee charge — still one insert per newly-delinquent lease (a small subset of the
-    // AR set, not the full N), left un-batched because the 23505 idempotency-collision branch
-    // below needs a per-row result.
-    const { error: feeErr } = await db.from('charges').insert({
-      lease_id: ar.lease_id,
-      charge_date: today,
-      due_date: today,
-      period_start: periodStart,
-      period_end: today,
-      type: 'late_fee',
-      amount: LATE_FEE_AMOUNT,
-      description: `Late fee — balance outstanding as of ${today}`,
-      source: 'auto',
-      idempotency_key: `late_fee_${ar.lease_id}_${year}_${month}`,
-    })
-
-    const property = [ar.property_name, ar.suite].filter(Boolean).join(' ')
+    const { error: feeErr } = together ? { error: null } : await db.from('charges').insert(feeRow(ar))
     if (!feeErr) {
       lateFeesPosted++
-      delinquentLeases.push({ tenant_name: ar.tenant_name, property, balance: ar.balance + LATE_FEE_AMOUNT })
+      delinquentLeases.push({ tenant_name: ar.tenant_name, property: property(ar), balance: ar.balance + LATE_FEE_AMOUNT })
     } else if (feeErr.code === '23505') {
       // Unique idempotency_key collision — a concurrent/prior run already posted this
       // month's fee (the existingFee guard missed it by a hair). Still a delinquent tenant.
-      delinquentLeases.push({ tenant_name: ar.tenant_name, property, balance: ar.balance })
+      delinquentLeases.push({ tenant_name: ar.tenant_name, property: property(ar), balance: ar.balance })
     } else {
       // Real insert failure — surface it so a delinquent tenant isn't silently dropped.
       console.error(`late_fee insert failed for lease ${ar.lease_id}: ${feeErr.message}`)
-      delinquentLeases.push({ tenant_name: ar.tenant_name, property, balance: ar.balance })
+      delinquentLeases.push({ tenant_name: ar.tenant_name, property: property(ar), balance: ar.balance })
     }
   }
 

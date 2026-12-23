@@ -87,6 +87,8 @@ export const FINANCIAL_SOURCE_PATHS: ReadonlySet<string> = new Set([
   // delinquency sweep, the CAM recoverable-expense pool and the IIF journal. A paging bug silently
   // truncates a money total with no gated file changing.
   'server/lib/postgrest-paging.ts',
+  // How many outgoing calls a billing run has left: it decides whether an autopay debit starts.
+  'server/lib/call-budget.ts',
   // QuickBooks IIF journal (books of record): which charges post, to which accounts, for how much.
   'server/routes/exports.ts',
   'server/lib/iif-export.ts',

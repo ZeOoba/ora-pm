@@ -318,6 +318,32 @@ describe('POST /api/cron/delinquency-check — oldest-first overdue test (OI-234
     expect(body.email!.body).toContain('Balance: $1200.00')
   })
 
+  it('(j2) several new fees go in one insert, so many late tenants stay inside the outgoing-call limit', async () => {
+    const rows = Array.from({ length: 80 }, (_, i) => ar(`lease_${String(i).padStart(2, '0')}`, 1200))
+    const charges = makeCharges({ recent: [] })
+    wire(rows, charges)
+    const { body } = await run()
+    expect(charges.insert).toHaveBeenCalledTimes(1)
+    expect(charges.insert.mock.calls[0][0]).toHaveLength(80)
+    expect(charges.insert.mock.calls[0][0][7]).toMatchObject({ lease_id: 'lease_07', type: 'late_fee', amount: 50, idempotency_key: `late_fee_lease_07_${yyyy}_${mm}` })
+    expect(body).toMatchObject({ late_fees_posted: 80, delinquent_count: 80 })
+    expect(body.email!.body).toContain('Balance: $1250.00')
+  })
+
+  it('(j3) when the one insert is refused, each fee is tried alone: one bad lease does not cost the others theirs', async () => {
+    const insert = vi.fn(async (v: { lease_id: string } | { lease_id: string }[]) => ({
+      error: Array.isArray(v) || v.lease_id === 'lease_2' ? { code: '23514', message: 'refused' } : v.lease_id === 'lease_3' ? { code: '23505', message: 'duplicate key' } : null,
+    }))
+    const quiet = vi.spyOn(console, 'error').mockImplementation(() => {})
+    wire(['1', '2', '3'].map((n) => ar(`lease_${n}`, 1200)), makeCharges({ recent: [], insert }))
+    const { body } = await run()
+    expect(insert).toHaveBeenCalledTimes(4)
+    expect(quiet).toHaveBeenCalledTimes(1)
+    quiet.mockRestore()
+    expect(body).toMatchObject({ late_fees_posted: 1, delinquent_count: 3 })
+    expect(body.email!.body.match(/Balance: \$\d+\.\d\d/g)).toEqual(['Balance: $1250.00', 'Balance: $1200.00', 'Balance: $1200.00'])
+  })
+
   it('(k) stays chunked at 100 lease ids per .in() — O(ceil(N/100)) queries, never O(N)', async () => {
     const N = 250
     const rows = Array.from({ length: N }, (_, i) => ar(`lease_${i}`, 1200))
