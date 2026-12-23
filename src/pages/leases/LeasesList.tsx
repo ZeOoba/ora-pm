@@ -6,6 +6,7 @@ import { Button } from '../../components/ui/Button'
 import { DataTable, type FilterDef } from '../../components/data-table/DataTable'
 import { dataTableColumnHelper } from '../../components/data-table/columns'
 import { csvFilename } from '../../components/data-table/csv'
+import { endText } from '../../../server/lib/open-end'
 import { formatCurrency, formatDate } from '../../lib/format'
 import type { Lease, Tenant, Unit, Property } from '../../types'
 
@@ -42,6 +43,7 @@ const columns = [
   h.accessor('end_date', {
     header: 'End Date',
     enableSorting: true,
+    meta: { csv: (r: LeaseRow) => endText(r.end_date) },
     cell: ({ row }) => muted(formatDate(row.original.end_date)),
   }),
   h.accessor('base_rent_monthly', {

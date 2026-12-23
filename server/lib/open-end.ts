@@ -6,3 +6,5 @@
 //   - A tenant who stayed past a signed end with nothing agreed is NOT this: the app stops billing them and asks (cron.ts).
 export const OPEN_END = '2099-12-31'
 export const isOpenEnd = (date: string | null | undefined): boolean => typeof date === 'string' && date.slice(0, 10) === OPEN_END
+/** An end date in a message or an export: the far date is never shown as if it were one. */
+export const endText = (date: string | null | undefined): string => (isOpenEnd(date) ? 'month to month' : date ?? '')

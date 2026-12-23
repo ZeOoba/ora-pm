@@ -146,3 +146,49 @@ describe('rent steps out of order in the file', () => {
     expect(await rows('SELECT base_rent_monthly::text r FROM leases WHERE base_rent_monthly IN (2000, 2200)')).toEqual([{ r: '2200' }])
   })
 })
+
+describe('the far date behind a month-to-month lease', () => {
+  it('is never written into a spreadsheet as if it were an end date', async () => {
+    const { endText } = await import('../../server/lib/open-end')
+    expect([endText('2099-12-31'), endText('2027-01-31'), endText(null)]).toEqual(['month to month', '2027-01-31', ''])
+    for (const p of ['src/pages/reports/RentRoll.tsx', 'src/pages/leases/LeasesList.tsx', 'src/pages/renewals/RenewalsPipeline.tsx']) expect([p, readFileSync(p, 'utf8')]).toEqual([p, expect.stringMatching(/csv: \(r: \w+\) => endText\(r\.(?:end_date|expiration_date)\)/)])
+  })
+  it('is not offered to Extend lease, which says what to do instead', async () => {
+    const f = only(5)
+    Object.assign(f.leases[0], { end: '', status: 'month_to_month' })
+    await load(f)
+    const [{ id }] = await rows<{ id: string }>(`SELECT id FROM leases WHERE end_date = '2099-12-31'`)
+    const r = await sb.request(`/api/leases/${id}/extension/preview`, { body: { expected_end_date: '2099-12-31', new_end_date: monthEnd(12), rent_steps: [{ effective_start: monthStart(1), base_rent_monthly: 2000 }] } })
+    expect([r.status, await r.json()]).toEqual([409, { error: expect.stringMatching(/^This lease is month to month/) }])
+  })
+})
+
+describe('a month-to-month lease given an end date on its page', () => {
+  it('is tracked for renewal at that date from then on', async () => {
+    const f = only(5)
+    Object.assign(f.leases[0], { end: '', status: 'month_to_month' })
+    await load(f)
+    const [{ id }] = await rows<{ id: string }>(`SELECT id FROM leases WHERE end_date = '2099-12-31'`)
+    expect((await sb.request(`/api/leases/${id}`, { method: 'PUT', body: { end_date: monthEnd(2) } })).status).toBe(200)
+    expect(await rows(`SELECT expiration_date::text e, status FROM renewals WHERE lease_id = '${id}'`)).toEqual([{ e: monthEnd(2), status: 'tracking' }])
+  })
+})
+
+describe('a unit loaded as 0 SF', () => {
+  it('cannot settle a tenant’s common costs at a share of nothing, which would credit back every estimate', async () => {
+    const f = only(5)
+    await sb.pg.exec(`DELETE FROM units WHERE id = '${uid(3, 5)}'; UPDATE properties SET cam_denominator_rsf = 30000 WHERE id = '${uid(2, 0)}'`)
+    f.units[0].sf = ''
+    f.leases[0].pro_rata_pct = ''
+    await load(f)
+    const [{ id }] = await rows<{ id: string }>(`SELECT l.id FROM leases l JOIN units u ON u.id = l.unit_id WHERE u.sf = 0`)
+    const year = Number(monthStart(0).slice(0, 4))
+    await sb.pg.exec(`INSERT INTO charges (lease_id, charge_date, due_date, period_start, period_end, type, amount, description, source, idempotency_key) SELECT '${id}', d, d, d, (d + interval '1 month - 1 day')::date, 'cam_estimate', 300, 'CAM', 'manual', 'k' || d FROM generate_series('${year}-01-01'::date, '${year}-12-01'::date, '1 month') g, LATERAL (SELECT g::date d) x;
+      INSERT INTO expenses (property_id, expense_date, category, amount, recoverable) VALUES ('${uid(2, 0)}', '${year}-03-01', 'taxes', 20000, true)`)
+    const r = await sb.request('/api/cam/calculate', { body: { lease_id: id, reconciliation_year: year } })
+    expect([r.status, JSON.stringify(await r.json())]).toEqual([422, expect.stringMatching(/0 SF/)])
+    // The others on the property are not held up by it.
+    const pool = await sb.request(`/api/cam/pool?property_id=${uid(2, 0)}&year=${year}`)
+    expect(pool.status).toBe(200)
+  })
+})

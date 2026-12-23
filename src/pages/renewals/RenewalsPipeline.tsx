@@ -7,6 +7,7 @@ import { useView } from '../../components/view-param'
 import { DataTable } from '../../components/data-table/DataTable'
 import { dataTableColumnHelper } from '../../components/data-table/columns'
 import { csvFilename } from '../../components/data-table/csv'
+import { endText } from '../../../server/lib/open-end'
 import { formatDate } from '../../lib/format'
 import type { Renewal, RentRollRow } from '../../types'
 import { RenewalStatusSelect } from './RenewalStatusSelect'
@@ -41,6 +42,7 @@ const columns = [
   h.accessor('expiration_date', {
     header: 'Expiration',
     enableSorting: true,
+    meta: { csv: (r: RenewalRow) => endText(r.expiration_date) },
     cell: ({ row }) => formatDate(row.original.expiration_date),
   }),
   h.accessor('target_decision_date', {

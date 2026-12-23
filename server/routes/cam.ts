@@ -264,6 +264,10 @@ async function loadCamPool(db: Db, propertyId: string, year: number): Promise<
 /** Resolve one pool lease's Proportionate Share (see resolveTenantShare in server/lib/cam.ts). */
 function shareForPoolLease(pool: CAMPool, lease: PoolLeaseRow, denominatorRSF: number | null): ResolvedShare {
   const inPool = pool.byLease[lease.id]
+  // A size nobody has entered (0005, 0056) is not a share of nothing: that true-up would credit back every estimate.
+  if (inPool.sf === 0 && numOrNull(lease.proportionate_share_pct) === null && denominatorRSF !== null && lease.rent_type !== 'gross') {
+    throw new CAMTermsError(`Lease ${lease.id}: its unit is 0 SF, so its share cannot be worked out. Enter the unit's square feet or the share the lease states, or mark the lease as not reconciled.`)
+  }
   return resolveTenantShare({
     leaseId: lease.id,
     statedPct: numOrNull(lease.proportionate_share_pct),

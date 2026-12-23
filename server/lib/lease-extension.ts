@@ -4,6 +4,7 @@
 // extend_lease() (migration 0042) applies in one transaction. The billing engine is run over every affected
 // month first: an extension that could not bill is refused here, before anything is written.
 import { GAP_CURRENT_MONTH_FROM_DAY } from './billing-gaps'
+import { endText, isOpenEnd } from './open-end'
 import { addMonthsIso, computeScheduledLines, hasSchedule, isoDayNumber, type ConcessionRow, type LeaseSchedule, type RecurringChargeRow, type RentScheduleRow } from './rent-schedule'
 
 export interface ExtensionInput {
@@ -109,6 +110,7 @@ export function planLeaseExtension(s: ExtensionState, inp: ExtensionInput, today
   if (lease.end_date !== inp.expected_end_date) return no(`This lease was changed since you opened it: it now ends ${lease.end_date}. Reload and check it.`)
   if (lease.status !== 'active') return no(`Only an active lease can be extended; this one is ${lease.status}.`)
   if ([inp.new_end_date, ...steps.map((r) => r.effective_start)].some((d) => isoDayNumber(d) === null)) return no('One of the dates is not a real calendar date.')
+  if (isOpenEnd(lease.end_date)) return no('This lease is month to month. Set an end date on it first, then extend it.')
   if (inp.new_end_date <= lease.end_date) return no(`The new end date must be after the current one (${lease.end_date}).`)
   if (monthIndex(inp.new_end_date) - monthIndex(lease.end_date) > MAX_YEARS * 12) return no(`The new end date is more than ${MAX_YEARS} years out. Check the year.`)
   if (steps.length === 0) return no('Enter the rent for the extension.')
@@ -129,7 +131,7 @@ export function planLeaseExtension(s: ExtensionState, inp: ExtensionInput, today
     if (isoDayNumber(camFrom) === null || camFrom < from || camFrom > latestStart) return no(`The new CAM must start between ${say(from)} and ${say(latestStart)}.`)
   }
   const clash = s.others.find((o) => o.start_date <= inp.new_end_date && o.end_date >= lease.start_date)
-  if (clash) return no(`${clash.tenant} has a ${clash.status} lease on this suite from ${clash.start_date} to ${clash.end_date}, which overlaps this one.`)
+  if (clash) return no(`${clash.tenant} has a ${clash.status} lease on this suite from ${clash.start_date} to ${endText(clash.end_date)}, which overlaps this one.`)
 
   const before = addDays(from, -1)
   const plan: ExtensionPlan = { supersede_rent: [], insert_rent: [], supersede_recurring: [], insert_recurring: [], base_rent_today: lease.base_rent_monthly, cam_today: lease.cam_estimate_monthly }

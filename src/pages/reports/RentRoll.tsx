@@ -6,6 +6,7 @@ import { StatusBadge } from '../../components/StatusBadge'
 import { DataTable } from '../../components/data-table/DataTable'
 import { dataTableColumnHelper } from '../../components/data-table/columns'
 import { csvFilename } from '../../components/data-table/csv'
+import { endText } from '../../../server/lib/open-end'
 import { QueryState } from '../../components/QueryState'
 import { EmptyState } from '../../components/ui/EmptyState'
 import { ViewToggle } from '../../components/ViewToggle'
@@ -40,6 +41,7 @@ const columns = [
   h.accessor('end_date', {
     header: 'Lease End',
     enableSorting: true,
+    meta: { csv: (r: RentRollRow) => endText(r.end_date) },
     cell: ({ row }) => <span className="text-muted-foreground">{formatDate(row.original.end_date)}</span>,
   }),
   h.accessor('base_rent_monthly', {
