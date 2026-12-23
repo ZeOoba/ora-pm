@@ -41,29 +41,36 @@ export interface PayAttemptDeps {
   api: Pick<typeof portalApi, 'createSetupIntent' | 'createPaymentIntent'>
 }
 
-// "This time": an earlier try may have gone through (see PAYMENT_MAY_BE_PROCESSING_MSG).
-const NOTHING_CHARGED = 'No charge was made this time.'
+/** What the tenant can do about a failed start. The raw error is never shown: it can be Stripe's own wording. */
+function startAdvice(err: unknown): string {
+  if (err instanceof PortalApiError && err.status === 429) return 'Too many tries. Please wait a few minutes and try again.'
+  if ((err instanceof PortalApiError && err.status === 401) || (err as Error)?.message === 'Not authenticated') return 'Please sign in again.'
+  return 'Please try again in a minute.'
+}
 
 /**
- * What has to work before a payment is tried: the tenant's customer record and Stripe's own script. No charge exists
- * yet, so any failure here is safe to retry, and it always comes back as an error the page can show. Before this, a
- * failure here was caught by nobody and the Pay button stayed on "Processing…" for good.
+ * What has to work before a payment is tried: the tenant's customer record and Stripe's own script. This makes no
+ * charge, and a failure always comes back as an error the page can show. Before this, a failure here was caught by
+ * nobody and the Pay button stayed on "Processing…" for good.
+ *
+ * `earlierTryUnsure`: an earlier try of the same payment may have gone through. Then that is what the tenant must
+ * read, never "no charge was made": they may otherwise pay again some other way.
  */
 export async function prepareToPay(
   tenant: { id: string; stripe_customer_id: string | null },
   deps: { api: Pick<typeof portalApi, 'ensureStripeCustomer'>; stripe: Promise<Stripe | null> },
+  earlierTryUnsure = false,
 ): Promise<Stripe> {
+  const fail = (what: string, advice: string) => new Error(earlierTryUnsure ? PAYMENT_MAY_BE_PROCESSING_MSG : `${what} No charge was made. ${advice}`)
   if (!tenant.stripe_customer_id) {
     try {
       await deps.api.ensureStripeCustomer(tenant.id)
     } catch (err) {
-      // The server's own reason is worth reading (signed out, too many tries); a dropped connection or a 5xx is not.
-      const why = err instanceof PortalApiError && err.status < 500 && !/^HTTP \d/.test(err.message) ? `: ${err.message.replace(/\.$/, '')}` : ''
-      throw new Error(`The payment could not be started${why}. ${NOTHING_CHARGED} Please try again in a minute.`)
+      throw fail('The payment could not be started.', startAdvice(err))
     }
   }
   const stripe = await deps.stripe.catch(() => null)
-  if (!stripe) throw new Error(`The payment service did not load. ${NOTHING_CHARGED} Reload this page and try again.`)
+  if (!stripe) throw fail('The payment service did not load.', 'Reload this page and try again.')
   return stripe
 }
 

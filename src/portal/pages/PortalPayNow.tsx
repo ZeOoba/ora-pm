@@ -5,7 +5,7 @@ import { portalApi } from '../lib/portal-api'
 import { formatCurrency, formatDate } from '../../lib/format'
 import type { Charge } from '../lib/portal-api'
 import { chargesGate, singleLeaseId } from '../lib/charges'
-import { prepareToPay, runPayAttempt } from '../lib/pay-attempt'
+import { PAYMENT_MAY_BE_PROCESSING_MSG, prepareToPay, runPayAttempt } from '../lib/pay-attempt'
 import { Button } from '../../components/ui/Button'
 import { Card } from '../../components/ui/Card'
 import { Skeleton } from '../../components/ui/skeleton'
@@ -36,10 +36,16 @@ export function PortalPayNow() {
   // read) both refs together — see runPayAttempt in ../lib/pay-attempt.ts.
   const paymentMethodIdRef = useRef<string | null>(null)
   const clientRequestIdRef = useRef<string | null>(null)
+  // Whether a try of this payment may already have gone through; same lifetime as the two above.
+  const unsureRef = useRef(false)
+  // The customer record was made while this page was open. The cached profile does not know it yet, and asking for it
+  // again on every retry is one more call that can fail.
+  const customerMadeRef = useRef(false)
   useEffect(() => {
     paymentMethodIdRef.current = null
     clientRequestIdRef.current = null
   }, [selected])
+  useEffect(() => { unsureRef.current = false }, [selected])
 
   const meQuery = useQuery({ queryKey: ['portal-me'], queryFn: portalApi.getMe })
   const { data: meData } = meQuery
@@ -77,7 +83,9 @@ export function PortalPayNow() {
     if (!leaseId) { setStep('error'); setErrorMsg('No lease found'); return }
 
     try {
-      const stripe = await prepareToPay(tenant, { api: portalApi, stripe: stripePromise })
+      const known = customerMadeRef.current ? { id: tenant.id, stripe_customer_id: 'made here' } : tenant
+      const stripe = await prepareToPay(known, { api: portalApi, stripe: stripePromise }, unsureRef.current)
+      customerMadeRef.current = true
       if (!clientRequestIdRef.current) clientRequestIdRef.current = crypto.randomUUID()
 
       const result = await runPayAttempt(
@@ -94,14 +102,17 @@ export function PortalPayNow() {
 
       if (!result.payment_intent_id) throw new Error('Payment intent creation failed')
 
+      unsureRef.current = false
       paymentMethodIdRef.current = null
       clientRequestIdRef.current = null // this attempt is done — the next payment gets a fresh id
       setStep('done')
       qc.invalidateQueries({ queryKey: ['portal-me'] })
       qc.invalidateQueries({ queryKey: ['portal-payments'] })
     } catch (err) {
+      const message = (err as Error).message
+      if (message.startsWith(PAYMENT_MAY_BE_PROCESSING_MSG)) unsureRef.current = true
       setStep('error')
-      setErrorMsg((err as Error).message)
+      setErrorMsg(message)
     }
   }
 
