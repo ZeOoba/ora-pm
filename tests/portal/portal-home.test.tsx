@@ -67,7 +67,7 @@ describe('Portal home', () => {
   it('leads with the balance and routes payment through the existing Pay Now page', () => {
     results.current = data(18412.51)
     const html = render(createElement(PortalDashboard))
-    expect(html).toContain('You owe <span class="text-status-danger">$18,412.51</span>.')
+    expect(html).toContain('You owe <span>$18,412.51</span>.')
     expect(html).toContain('href="/portal/pay"')
     expect(html).toContain('>Pay now<')
     expect(html).toContain('3–5 business days')

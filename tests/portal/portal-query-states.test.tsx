@@ -106,3 +106,20 @@ describe('PortalDocuments with a document', () => {
     expect(html).toMatch(/lease.{1,3}Uploaded 2026-12-01/)
   })
 })
+
+describe('My Lease in plain words', () => {
+  const lease = (over: object) => ({ id: 'l1', start_date: '2018-07-01', end_date: '2029-09-30', rent_type: 'modified_gross', base_rent_monthly: 1650, cam_estimate_monthly: 0, units: null, lease_amendments: [{ id: 'a1', effective_date: '2023-07-20', description: 'Amendment 3' }], ...over })
+  const show = (over: object = {}) => {
+    results.current = { 'portal-lease': { isPending: false, isLoading: false, isError: false, error: null, data: { data: [lease(over)] }, refetch: vi.fn() } }
+    return renderToStaticMarkup(createElement(QueryClientProvider, { client: new QueryClient() }, createElement(MemoryRouter, null, createElement(PortalMyLease))))
+  }
+  it.each([['nnn', 'Triple net (NNN)'], ['gross', 'Gross'], ['modified_gross', 'Modified gross'], ['something_new', 'something new']])('%s reads as %s', (type, words) => {
+    expect(show({ rent_type: type })).toContain(`>${words}</span>`)
+  })
+  it('dates read as dates, and a lease with no end says month to month', () => {
+    const html = show()
+    expect(html).toContain('Jul 1, 2018 – Sep 30, 2029')
+    expect(html).toContain('Jul 20, 2023')
+    expect(show({ end_date: '2099-12-31' })).toContain('Jul 1, 2018 – month to month')
+  })
+})

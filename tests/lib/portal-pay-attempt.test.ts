@@ -9,7 +9,10 @@ vi.mock('../../src/portal/lib/supabase-portal', () => ({
   portalSupabase: { auth: { getSession: vi.fn() } },
 }))
 
+import { readFileSync } from 'node:fs'
+import { join } from 'node:path'
 import {
+  prepareToPay,
   runPayAttempt,
   isIdempotencyError,
   isIndeterminateFailure,
@@ -202,5 +205,53 @@ describe('runPayAttempt', () => {
     await expect(runPayAttempt(deps, input, ref)).rejects.toThrow('Bank link failed')
     expect(ref.current).toBeNull()
     expect(deps.api.createPaymentIntent).not.toHaveBeenCalled()
+  })
+})
+
+describe('prepareToPay: what must work before a payment is tried', () => {
+  const ready = { id: 'stripe' } as never
+  const customer = (fail?: Error) => ({ ensureStripeCustomer: fail ? vi.fn().mockRejectedValue(fail) : vi.fn().mockResolvedValue({ customer_id: 'cus_1' }) })
+  const newTenant = { id: 't1', stripe_customer_id: null }
+  const GENERIC = 'The payment could not be started. This try made no charge. Please try again in a minute. If you tried before, check your payment history first.'
+
+  it('makes the customer record once, and not at all when there is one', async () => {
+    const api = customer()
+    expect(await prepareToPay(newTenant, { api, stripe: Promise.resolve(ready) })).toBe(ready)
+    expect(api.ensureStripeCustomer).toHaveBeenCalledExactlyOnceWith('t1')
+    const none = customer()
+    await prepareToPay({ id: 't1', stripe_customer_id: 'cus_1' }, { api: none, stripe: Promise.resolve(ready) })
+    expect(none.ensureStripeCustomer).not.toHaveBeenCalled()
+  })
+  it.each([
+    ['a dropped connection', new TypeError('Failed to fetch')],
+    ['a server error', new PortalApiError('Failed to create customer', 500)],
+    ['a refusal', new PortalApiError('Forbidden', 403)],
+    ['Stripe’s own wording, passed on as a 400', new PortalApiError('Invalid API Key provided', 400)],
+  ])('%s: a plain message, never the raw error', async (_n, fail) => {
+    await expect(prepareToPay(newTenant, { api: customer(fail), stripe: Promise.resolve(ready) })).rejects.toThrow(new Error(GENERIC))
+  })
+  it.each([
+    ['too many tries', new PortalApiError('Too many payment attempts', 429), 'Too many tries. Please wait a few minutes and try again.'],
+    ['an expired sign-in', new PortalApiError('Invalid or expired token', 401), 'Please sign in again.'],
+    ['no sign-in at all', new Error('Not authenticated'), 'Please sign in again.'],
+  ])('%s: says what to do', async (_n, fail, advice) => {
+    await expect(prepareToPay(newTenant, { api: customer(fail), stripe: Promise.resolve(ready) })).rejects.toThrow(new Error(`The payment could not be started. This try made no charge. ${advice} If you tried before, check your payment history first.`))
+  })
+  it('after a try that may have gone through, keeps saying so and never that no charge was made', async () => {
+    await expect(prepareToPay(newTenant, { api: customer(new TypeError('Failed to fetch')), stripe: Promise.resolve(ready) }, true)).rejects.toThrow(new Error(PAYMENT_MAY_BE_PROCESSING_MSG))
+    await expect(prepareToPay(newTenant, { api: customer(), stripe: Promise.resolve(null) }, true)).rejects.toThrow(new Error(PAYMENT_MAY_BE_PROCESSING_MSG))
+  })
+  it.each([['is blocked', () => Promise.reject(new Error('Failed to load Stripe.js'))], ['gives nothing', () => Promise.resolve(null)]])('Stripe’s script %s: says to reload', async (_n, load) => {
+    await expect(prepareToPay({ id: 't1', stripe_customer_id: 'cus_1' }, { api: customer(), stripe: load() })).rejects.toThrow('The payment service did not load. This try made no charge. Reload this page and try again. If you tried before, check your payment history first.')
+  })
+  it('runs inside the page’s try, so a failure always ends the "Processing…" state', () => {
+    const page = readFileSync(join(__dirname, '../../src/portal/pages/PortalPayNow.tsx'), 'utf8')
+    const pay = page.slice(page.indexOf('async function handlePay'), page.indexOf('chargesGate(step'))
+    const [before, inside] = [pay.slice(0, pay.indexOf('try {')), pay.slice(pay.indexOf('try {'))]
+    expect(before).not.toContain('await')
+    expect(inside).toContain('await prepareToPay(')
+    // The doubt about an earlier try is remembered until the payment is done or a different one is chosen.
+    expect(inside).toMatch(/startsWith\(PAYMENT_MAY_BE_PROCESSING_MSG\)\) unsureRef\.current = true/)
+    expect(inside).toContain('stripe: stripePromise }, unsureRef.current)')
   })
 })
