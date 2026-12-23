@@ -319,8 +319,11 @@ export function gaps(setup: Setup, r: RebuildResult, months: CoverageMonth[]): {
             return true
           }
           const h = date ? hole(date) : null
-          if (!h || e >= h.last) return false
-          if (e >= h.first) blurred = true
+          // A lender's payment clears the bank within days, so a statement missing later on does not hide it. A payoff may be the
+          // closing's, and never reach this bank at all: then nothing here says that it was on its way.
+          const loan = r.facts.get(id)?.type === 'loan_payment'
+          if (!h || e >= h.last || (loan && h.first > addDays(date!, 10))) return false
+          if (e >= h.first || (loan && r.unposted.some((u) => { const f = u.company === c.id ? r.facts.get(u.fact) : undefined; return f?.type === 'closing_line' && f.category === `loan.${b.subject}` }))) blurred = true
           return true
         }
         const onTheWay = lines.reduce((s, l) => { const on = r.postedOn.get(l.id); return s + (l.date <= e ? (on ? on > e : pending(l.id)) ? l.cents : 0 : on && on <= e ? -l.cents : 0) }, 0)

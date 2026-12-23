@@ -106,6 +106,13 @@ describe('called proved, and was not', () => {
     expect(x.gapList.map((g) => g.paper).join()).toMatch(/cpa schedule for 2023: the company owns a building and nothing read from it states its depreciation/)
     expect(damaged(w, 'cpa-22', /depreciation read twice/).r.conflicts.map((c) => c.kind)).toEqual(['possible_second_copy'])
   })
+  it('a loan paid off at a closing that was not posted, because a later bank statement could hide the payoff', () => {
+    const w = tansy(rng(1))
+    const [refi, bankLine] = [['refi', /r1 closing_line amount_cents misread/], ['res-2023-06', /r3 bank_transaction read twice/]].map(([id, re]) => ({ id: id as string, as: damages(w.papers.find((p) => p.id === id)!).find((x) => (re as RegExp).test(x.name))!.as }))
+    const x = claims(w, swap({ ...w, papers: swap(w, refi.id, refi.as) }, bankLine.id, bankLine.as))
+    expect(x.wrong).toEqual([])
+    expect(x.months.find((m) => m.month === '2023-05')!.accounts.find((a) => a.account === 'Note1')!.grade).toBe('not_proved')
+  })
   it('a rounded balance, by more than the rounding stated, while a rounded payment is still on its way', () => {
     for (const s of [1, 8, 9]) expect(claims(duo(rng(s), {})).wrong).toEqual([])
   })
