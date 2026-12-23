@@ -84,6 +84,13 @@ describe('at 7 pm in Chicago', () => {
     expect(await call(`/api/cam/${draft.body.data.id}/approve`, { body: {} })).toMatchObject({ status: 200 })
     expect(await rows(`SELECT charge_date::text c, due_date::text d FROM charges WHERE type = 'cam_true_up'`)).toEqual([{ c: TODAY, d: TODAY }])
   })
+  it('a lease whose last day is today is not yet a holdover in the CAM pool', async () => {
+    const warnings = async () => (await call(`/api/cam/pool?property_id=${P}&year=2026`)).body.data.warnings.filter((w: string) => /^Holdover/.test(w))
+    await sb.pg.exec(`UPDATE leases SET end_date = '${TODAY}'`)
+    expect(await warnings()).toEqual([])
+    vi.setSystemTime(new Date('2026-12-05T06:00:00Z'))
+    expect(await warnings()).toHaveLength(1)
+  })
   it('a balance is aged, and a promise judged, by today', async () => {
     await sb.pg.exec(`UPDATE charges SET due_date = '2026-12-04' WHERE idempotency_key = 'dec'; DELETE FROM charges WHERE idempotency_key = 'oct'`)
     const aging = await call('/api/reports/ar-aging')

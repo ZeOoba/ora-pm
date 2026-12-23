@@ -211,7 +211,7 @@ async function loadCamPool(db: Db, propertyId: string, year: number): Promise<
   // (REFUTE C4, 2026-11-10). A lease counts as holding over during `year` when its end_date is
   // before both today and the year's last day — which includes leases that ended before the year
   // began and so are not in the pool at all (they would otherwise vanish from the CAM page).
-  const today = new Date().toISOString().slice(0, 10)
+  const today = ledgerToday()
   const yearEnd = `${year}-12-31`
   const holdoverCutoff = today < yearEnd ? today : yearEnd
   const { data: heldOver, error: heldOverErr } = await fetchChunked<{ id: string; unit_id: string; end_date: string }>(
@@ -252,7 +252,7 @@ async function loadCamPool(db: Db, propertyId: string, year: number): Promise<
     // Runs after computeCamPool so a same-unit overlap (C4b) reports its more specific message.
     assertNoStaleClosedLeases(
       leases.filter((l) => pool.byLease[l.id] !== undefined).map((l) => ({ id: l.id, unit_id: unitLabel.get(l.unit_id) ?? l.unit_id, status: l.status, end_date: l.end_date })),
-      new Date().toISOString().slice(0, 10),
+      today,
     )
     // Ruling 2026-11-08: a denominator smaller than the SF leased on any day of the year means the
     // RSF (or a unit's SF) is wrong and every computed share is overstated — fail closed (422).
