@@ -346,7 +346,7 @@ describe('a deposit charge', () => {
     for (const posted of [false, true]) {
       if (posted) await post(co)
       const p = (await look([id])).data
-      expect(p.problems).toEqual([{ message: expect.stringContaining('owes that deposit back'), page: '/books/deposits' }])
+      expect(p.problems).toEqual([{ message: expect.stringContaining('the payment behind it came back'), page: '/books/deposits' }])
       expect((await confirm([id], p.token)).status).toBe(422)
     }
     expect(await owes(co.lease)).toBe(500)
@@ -400,16 +400,55 @@ describe('a deposit charge', () => {
     await sb.pg.exec(`UPDATE payments SET stripe_status = 'returned' WHERE id = '${ach}'`)
     expect((await look([id])).data.problems).toEqual(REFUNDED)
   })
-  it.each(['accrual', 'cash'] as const)('%s: two deposit charges voided one after the other cannot both use the money that is left', async (basis) => {
+  it.each(['accrual', 'cash'] as const)('%s: while a refund stands neither of two deposit charges comes off; once it is voided both do', async (basis) => {
     const co = await company(basis)
     const [first, second] = [await charge(co.lease, month(1), 300, { type: 'security_deposit' }), await charge(co.lease, month(1), 300, { type: 'security_deposit' })]
     await pay(co.lease, month(1), 600)
     await post(co)
-    await refund(co, 30000)
+    const id = uuid()
+    expect((await sb.client.rpc('deposit_record', { p_id: id, p_lease_id: co.lease, p_kind: 'refunded', p_event_date: day(1), p_cents: 30000, p_account_id: co.acct.Checking, p_to_lease_id: null, p_reference: null, p_memo: null, p_separate_reason: null, p_by: 't' })).error).toBeNull()
+    for (const one of [first, second]) {
+      const p = (await look([one])).data
+      expect(p.problems).toEqual(REFUNDED)
+      expect((await confirm([one], p.token)).status).toBe(422)
+    }
+    expect((await sb.client.rpc('deposit_void', { p_id: id, p_void_date: today, p_reason: 'Entered by mistake', p_by: 't' })).error).toBeNull()
     expect((await take([first])).status).toBe(200)
-    expect((await look([second])).data.problems).toEqual(REFUNDED)
+    expect((await take([second])).status).toBe(200)
     await post(co)
-    expect((await look([second])).data.problems).toEqual(REFUNDED)
+    expect(await bal(co, 'Deposits')).toBe(0)
+  })
+  it.each(['accrual', 'cash'] as const)('%s: refused while the online payment behind a refunded deposit is disputed', async (basis) => {
+    const co = await company(basis)
+    const id = await charge(co.lease, month(1), 500, { type: 'security_deposit' })
+    const ach = uuid()
+    await sb.pg.exec(`INSERT INTO payments (id, lease_id, payment_date, amount, method, stripe_status) VALUES ('${ach}', '${co.lease}', '${month(1)}', 500, 'ach_stripe', 'succeeded')`)
+    await post(co)
+    await refund(co, 50000)
+    await sb.pg.exec(`UPDATE payments SET stripe_status = 'disputed' WHERE id = '${ach}'`)
+    const p = (await look([id])).data
+    expect(p.problems).toEqual(REFUNDED)
+    expect((await confirm([id], p.token)).status).toBe(422)
+    await post(co)
+  })
+  it('cash: refused when an older charge entered after the refund makes the deposit look unpaid', async () => {
+    const co = await company('cash')
+    const id = await charge(co.lease, month(1), 500, { type: 'security_deposit' })
+    await pay(co.lease, month(1), 500)
+    await post(co)
+    await refund(co, 50000)
+    await charge(co.lease, month(2), 500)
+    expect((await look([id])).data.problems).toEqual(REFUNDED)
+  })
+  it.each(['accrual', 'cash'] as const)('%s: rent still comes off while a refund stands', async (basis) => {
+    const co = await company(basis)
+    await charge(co.lease, month(1), 500, { type: 'security_deposit' })
+    await pay(co.lease, month(1), 500)
+    await post(co)
+    await refund(co, 50000)
+    const rent = await charge(co.lease, today, 1000)
+    expect((await take([rent])).status).toBe(200)
+    await post(co)
   })
 })
 
