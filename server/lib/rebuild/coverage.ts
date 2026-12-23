@@ -118,7 +118,7 @@ function monthsAlone(setup: Setup, r: RebuildResult): CoverageMonth[] {
     const readable = usable.filter((p) => p.status === 'readable')
     const days = everyDay && usable.length ? dayGaps(usable.map((p) => ({ from: p.period_start, to: p.period_end })), from, to) : null
     // Papers that come one property at a time: every property needs its own.
-    const without = kind === 'manager_statement' && usable.length && !days ? liveProperties(c, from.slice(0, 7)).filter((x) => !covers(c, usable, from, to, x)) : []
+    const without = kind === 'manager_statement' && usable.length && !days ? liveProperties(c, from.slice(0, 7), subject ?? undefined).filter((x) => !covers(c, usable, from, to, x)) : []
     const gap = days ?? (kind === 'loan_statement' ? unseenLoanDays(c, r, subject!, usable, from, to) : null) ?? (without.length ? `property ${without.join(', ')}` : null)
     // Without its closing balance a statement cannot prove that every line was read.
     const closing = (p: (typeof usable)[number]) => p.facts.flatMap((f) => ('when' in f && f.when === 'closing' ? [f.date] : [])).sort().pop()

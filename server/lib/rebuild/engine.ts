@@ -359,7 +359,7 @@ export function rebuild(setup: Setup, input: Paper[], resolutions: Resolution[] 
       const states = (qs: Paper[]) => qs.every((q) => q.facts.some((f) => f.type === 'manager_balance' && f.when === 'closing'))
       const aside = (qs: Paper[], kept: string, why: string) => { for (const q of qs) { dropped.add(q.id); res.duplicates.push({ company: c.id, kept, dropped: q.id, why }) } }
       const have = new Set(parts.flatMap((p) => propertiesOf(p, c)!))
-      const without = liveProperties(c, monthOf(w.period_end)).filter((x) => !have.has(x))
+      const without = liveProperties(c, monthOf(w.period_end), w.subject).filter((x) => !have.has(x))
       if (!off.length) {
         // A property with nothing to report has no report of its own; only the one for all of them says so.
         if ((states([w]) && !states(parts)) || without.length) aside(parts, w.id, 'the report for all properties adds up to these')
@@ -450,7 +450,7 @@ export function rebuild(setup: Setup, input: Paper[], resolutions: Resolution[] 
   }
   const choice = (fact: string, ways: Bill[][]) => {
     res.mayPay.set(fact, [...new Set(ways.flat().map((b) => b.account))])
-    return `it could pay ${ways.map((w) => w.map((b) => `${b.f.vendor} ${b.f.invoice_no ?? b.f.date} (${b.f.category})`).join(' and ')).join(' or ')}, for the same amount`
+    return `it could pay ${ways.slice(0, 4).map((w) => w.map((b) => `${b.f.vendor} ${b.f.invoice_no ?? b.f.date} (${b.f.category})`).join(' and ')).join(' or ')}${ways.length > 4 ? ` or ${ways.length - 4} other sets` : ''}, for the same amount`
   }
   /** The open bill or bills a payment settles: exact amount, or a run of one vendor's bills that adds up to it. */
   const findBills = (c: Company, date: string, cents: number, text: string, invoiceNo?: string, slack = 0, category?: string): { bills: Bill[]; strong: boolean; /** Bills of one amount for different costs: on the cash basis the books would depend on which was paid. */ unsure?: Bill[][] } | null => {
@@ -461,14 +461,13 @@ export function rebuild(setup: Setup, input: Paper[], resolutions: Resolution[] 
       const hit = mine.filter((b) => b.f.invoice_no && invoiceKey(b.f.invoice_no) === invoiceKey(invoiceNo))
       return hit.length === 1 && is(hit[0]) ? { bills: hit, strong: true } : null
     }
-    // Every way this vendor's bills make up the amount: one of them, two, or several in a row.
+    // Every way this vendor's bills make up the amount: one of them, or several in a row.
     const ways = (fits: (bs: Bill[]) => boolean): Bill[][] => {
       const out = mine.filter((b) => fits([b])).map((b) => [b])
       for (const v of new Set(mine.map((b) => nameKey(b.f.vendor)))) {
         const own = mine.filter((b) => nameKey(b.f.vendor) === v)
         for (let i = 0; i < own.length; i++) for (let j = i + 1; j < own.length; j++) {
           if (fits(own.slice(i, j + 1))) out.push(own.slice(i, j + 1))
-          else if (j > i + 1 && c.basis === 'cash' && fits([own[i], own[j]])) out.push([own[i], own[j]])
         }
       }
       return out
@@ -477,6 +476,16 @@ export function rebuild(setup: Setup, input: Paper[], resolutions: Resolution[] 
     const exact = ways((bs) => total(bs) === cents)
     const all = exact.length ? exact : ways((bs) => (bs.length === 1 ? is(bs[0]) : Math.abs(total(bs) - cents) <= slack + roundingAllowance(bs.filter((b) => fuzz(b.f.id)).map((b) => b.open), 50)))
     if (all.length) {
+      // On the cash basis any other set of these bills that makes the amount counts too, in whatever order they came.
+      if (c.basis === 'cash') for (const v of new Set(mine.map((b) => nameKey(b.f.vendor)))) {
+        const own = mine.filter((b) => nameKey(b.f.vendor) === v && b.open <= cents)
+        const same = (w: Bill[]) => all.some((x) => x.length === w.length && w.every((b) => x.includes(b)))
+        const go = (i: number, w: Bill[], left: number) => {
+          if (left === 0) { if (!same(w)) all.push(w); return }
+          for (let k = i; k < own.length && all.length < 50; k++) if (own[k].open <= left) go(k + 1, [...w, own[k]], left - own[k].open)
+        }
+        if (own.length <= 16) go(0, [], cents)
+      }
       // On the cash basis the cost follows the bill that was paid, so it matters which. The payment may say it.
       const costs = (bs: Bill[]) => { const by = new Map<string, number>(); for (const b of bs) by.set(b.account, (by.get(b.account) ?? 0) + b.open); return JSON.stringify([...by].sort()) }
       const differ = c.basis === 'cash' && all.some((w) => costs(w) !== costs(all[0]))
@@ -802,7 +811,10 @@ export function rebuild(setup: Setup, input: Paper[], resolutions: Resolution[] 
       if (mine.length || lp.length === 1) add(mine.length > 0, 'loan', () => payLoan(c, t.date, mine[0] ?? lp[0], t.fact, t.account, 'loan statement'))
       if (!mine.length && !lp.length) expected(c, t, add)
       const hit = findBills(c, t.date, abs, t.text)
-      if (hit?.unsure) add(true, 'bill', () => skip(c.id, t.date, t.fact, t.cents, choice(t.fact, hit.unsure!), WHICH_BILL))
+      // As many payments of this amount in the month as bills they could be: whichever paid which, the month is the same.
+      const evenly = !!hit?.unsure?.every((w) => w.length === 1) && hit.unsure.length === txs.filter((x) => x.company === c.id && x.cents === t.cents && monthOf(x.date) === monthOf(t.date) && x.date >= t.date && hit.unsure!.every(([b]) => named(b.f.vendor, x.text) && within(x.date, b.f.date, 10, 180))).length
+      if (hit && evenly) add(true, 'bill', () => payBills(c, t.date, t.fact, 'amount_cents', hit.bills, t.account, 'vendor and amount; as many payments in the month as bills'))
+      else if (hit?.unsure) add(true, 'bill', () => skip(c.id, t.date, t.fact, t.cents, choice(t.fact, hit.unsure!), WHICH_BILL))
       else if (hit) add(hit.strong, 'bill', () => payBills(c, t.date, t.fact, 'amount_cents', hit.bills, t.account, hit.strong ? 'vendor and amount' : 'amount and date only'))
       const back = tenantDeposits.get(c.id)!.find((d) => !d.back && d.f.amount_cents === abs && named(d.f.tenant, t.text))
       if (back) add(true, 'deposit-refund', () => { back.back = post(c, t.date, 'deposit_refund', `Security deposit returned to ${back.f.tenant}`, 'lease deposit', [{ account: role(c, 'deposits_held'), side: 'credit', parts: [whole(t.fact)] }, cash(t)]); reopen.set(t.fact, () => { back.back = false }) })
@@ -1134,7 +1146,7 @@ export function rebuild(setup: Setup, input: Paper[], resolutions: Resolution[] 
       const [key, w, date] = k.split('|')
       const m = c.managers.find((x) => x.key === key)!
       const have = new Set(xs.flatMap((x) => (x.f.property ? [x.f.property] : propertiesOf(x.p, c)!)))
-      if (liveProperties(c, monthOf(date)).every((x) => have.has(x)) && c.properties.length) tie(c, date, m.key, `money held by the manager for ${have.size} properties`, xs[0].f, xs.reduce((s, x) => s + x.f.amount_cents, 0), m.account, managed(m), w === 'opening', roundingAllowance(xs.filter((x) => fuzz(x.f.id)).map((x) => x.f.amount_cents), Math.max(...xs.map((x) => fuzz(x.f.id)))))
+      if (liveProperties(c, monthOf(date), m.key).every((x) => have.has(x)) && c.properties.length) tie(c, date, m.key, `money held by the manager for ${have.size} properties`, xs[0].f, xs.reduce((s, x) => s + x.f.amount_cents, 0), m.account, managed(m), w === 'opening', roundingAllowance(xs.filter((x) => fuzz(x.f.id)).map((x) => x.f.amount_cents), Math.max(...xs.map((x) => fuzz(x.f.id)))))
       else for (const x of xs) res.notUsed.push({ company: c.id, fact: x.f.id, amount_cents: x.f.amount_cents, reason: 'another property states no balance on that day, so the total cannot be checked' })
     }
   }

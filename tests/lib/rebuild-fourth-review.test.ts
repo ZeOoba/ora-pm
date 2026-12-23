@@ -41,4 +41,65 @@ describe('called proved, and was not', () => {
     // One report alone does not say how often they come.
     expect(grade(run([h2], marlin(), '2023-01'))).toEqual(['not_proved'])
   })
+  it('a payment that is one bill, or three others that do not follow each other', () => {
+    const b = (id: string, d: string, n: number, k: string) => invoice(id, 'Orchid Roofing', `2023-01-${d}`, n, k)
+    const x = run([owner('2023-01-03', 900011), b('I101', '05', 10000, 'repairs'), b('I102', '06', 77700, 'fee'), b('I103', '07', 15000, 'repairs'), b('I104', '08', 66600, 'fee'), b('I105', '09', 25000, 'repairs'), b('I106', '10', 50000, 'water'), bank('2023-01', 0, [IN, ['2023-01-25', -50000, 'CHECK 7 ORCHID ROOFING']])], NO_MANAGER, '2023-01')
+    expect(grade(x)).toEqual(['not_proved'])
+  })
+  describe('on the accrual basis, rent the manager billed every month but one', () => {
+    const month = (m: string, billed: number, paid: number, before: number) => { const f = (type: string, amount_cents: number) => ({ type, date: `${m}-02`, category: 'rent', amount_cents, tenant: 'Lynx Tiles' }); return doc(`marlin-${m}`, 'manager_statement', `${m}-01`, new Date(Date.UTC(2023, +m.slice(5), 0)).toISOString().slice(0, 10), [held(m, before, 'opening'), ...(billed ? [f('manager_charge', billed)] : []), ...(paid ? [f('manager_receipt', paid)] : []), held(m, before + paid)], { subject: 'marlin' }) }
+    const three = (billed: number, paid: number) => run([month('2023-01', 90011, 90011, 0), month('2023-02', billed, paid, 90011), month('2023-03', 90011, 90011, 90011 + paid)], { ...marlin(), basis: 'accrual' }, '2023-03')
+    it.each([['skipped', 0], ['misread', 180011]])('%s, while the tenant paid as always', (_, billed) => {
+      const x = three(billed, 90011)
+      expect(grade(x)).toEqual(['cent', 'not_proved', 'not_proved'])
+      expect(x.gapList.map((g) => g.paper).join()).toMatch(/Lynx Tiles/)
+      expect(x.at('2023-02').corrections.map((k) => k.account)).toEqual(expect.arrayContaining(['AR', 'Rent']))
+    })
+    it('and says nothing when the bill is as always, or a changed bill was paid as billed', () => {
+      expect(grade(three(90011, 0))).toEqual(['cent', 'cent', 'cent'])
+      expect(grade(three(45005, 45005))).toEqual(['cent', 'cent', 'cent'])
+    })
+  })
+})
+
+describe('right, and called not proved', () => {
+  it('two payments of one amount in one month, for two bills: which paid which does not matter', () => {
+    const x = (second: string) => run([owner('2023-01-03', 900011), invoice('C101', 'Orchid Roofing', '2023-01-08', 20000, 'repairs'), invoice('C102', 'Orchid Roofing', '2023-01-09', 20000, 'water'),
+      bank('2023-01', 0, [IN, ['2023-01-20', -20000, 'CHECK 7 ORCHID ROOFING'], ...(second < '2023-02' ? [[second, -20000, 'CHECK 8 ORCHID ROOFING'] as [string, number, string]] : [])]), bank('2023-02', second < '2023-02' ? 860011 : 880011, second < '2023-02' ? [] : [[second, -20000, 'CHECK 8 ORCHID ROOFING']])], NO_MANAGER, '2023-02')
+    expect(grade(x('2023-01-25'))).toEqual(['cent', 'cent'])
+    expect(x('2023-01-25').tb('2023-01')).toMatchObject({ Repairs: 20000, Water: 20000 })
+    expect(grade(x('2023-02-05'))[0]).toBe('not_proved') // January holds one of the two costs, and nothing says which
+  })
+})
+
+describe('managers who each have their own buildings', () => {
+  const two = (over: { a?: object[]; b?: object[] } = {}) => ({
+    bank_accounts: [], properties: [{ key: 'north', name: 'North yard', from: '2023-01' }, { key: 'south', name: 'South yard', from: '2023-01' }],
+    managers: [{ key: 'marlin', name: 'Marlin Realty Mgmt', account: 'Held by Marlin', from: '2023-01', properties: over.a ?? [{ key: 'north' }] }, { key: 'pike', name: 'Pike Leasing', account: 'Escrow', from: '2023-01', properties: over.b ?? [{ key: 'south' }] }],
+  }) as never
+  const rep = (who: string, m: string, building: string | null, open: number, n: number) => pl(m, [['rent', n]], { id: `${who}-${m}-${building}`, subject: who, ...(building ? { properties: [building] } : {}) }, [held(m, open, 'opening'), held(m, open + n)])
+  it('are each complete with the reports for their own', () => {
+    const x = run([rep('marlin', '2023-01', 'north', 0, 100011), rep('pike', '2023-01', 'south', 0, 50011)], two(), '2023-01')
+    expect(grade(x)).toEqual(['cent'])
+    expect(x.at('2023-01').accounts.filter((a) => a.grade === 'cent').map((a) => a.account)).toEqual(expect.arrayContaining(['Held by Marlin', 'Escrow']))
+    // Without the setup field nothing says that a building is not missing.
+    expect(grade(run([rep('marlin', '2023-01', 'north', 0, 100011), rep('pike', '2023-01', 'south', 0, 50011)], { ...(two() as object), managers: (two() as { managers: object[] }).managers.map((m) => ({ ...m, properties: undefined })) } as never, '2023-01'))).toEqual(['not_proved'])
+  })
+  it('and a building one of them did not report is missing by name', () => {
+    const x = run([rep('marlin', '2023-01', 'north', 0, 100011), rep('pike', '2023-01', 'south', 0, 50011)], two({ a: [{ key: 'north' }, { key: 'south' }], b: [{ key: 'south' }] }), '2023-01')
+    expect(grade(x)).toEqual(['not_proved'])
+    expect(x.at('2023-01').needs.find((n) => n.subject === 'marlin')).toMatchObject({ status: 'partial', detail: 'nothing covers property south' })
+  })
+  it('a building that changes hands is asked of each one for its own months only', () => {
+    const over = two({ a: [{ key: 'north' }, { key: 'south', to: '2023-01' }], b: [{ key: 'south', from: '2023-02' }] }) as { managers: { from: string }[] }
+    over.managers[1].from = '2023-02'
+    const all = [rep('marlin', '2023-01', 'north', 0, 100011), rep('marlin', '2023-01', 'south', 0, 50011), rep('marlin', '2023-02', 'north', 100011, 100011), rep('pike', '2023-02', 'south', 0, 50011)]
+    const feb = pl('2023-02', [['rent', 100011]], { id: 'marlin-2023-02-north', properties: ['north'] }, [held('2023-02', 150022, 'opening'), held('2023-02', 250033)])
+    expect(grade(run([all[0], all[1], feb, all[3]], over as never, '2023-02'))).toEqual(['cent', 'cent'])
+    expect(grade(run([all[0], feb, all[3]], over as never, '2023-02'))[0]).toBe('not_proved')
+  })
+  it('a report for a building its manager does not have is refused, and so is a building the setup does not list', () => {
+    expect(run([rep('marlin', '2023-01', 'south', 0, 1011)], two(), '2023-01').rejected[0].problems[0]).toMatch(/marlin does not manage property "south" in these months/)
+    expect(() => run([], two({ a: [{ key: 'east' }] }), '2023-01')).toThrow(/manager marlin lists property "east", which is not one of the company's/)
+  })
 })

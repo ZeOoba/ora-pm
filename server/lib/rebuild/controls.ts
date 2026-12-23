@@ -2,7 +2,7 @@
 // papers already state, so it posts nothing. It is compared with them, account by account.
 // FINANCIAL-DECISION CODE. When months are missing, the difference is what those months must total together. That is
 // a printed total less printed amounts, so it may be stated; how it splits between the months is not known.
-import { amountOf, isControl, roundingAllowance, roundingOf, type Company, type Fact, type FactOf, type Paper, type Setup } from './facts'
+import { amountOf, handledBy, isControl, roundingAllowance, roundingOf, type Company, type Fact, type FactOf, type Paper, type Setup } from './facts'
 import { addDays, monthOf, monthRange, type RebuildResult } from './engine'
 import { lastDay } from './ledger'
 
@@ -31,12 +31,16 @@ const say = (s: string) => s.replace(/_/g, ' ')
 
 /** Do these properties make up the whole company? */
 export const isWhole = (c: Company, properties: readonly string[]) => c.properties.length > 0 && c.properties.every((x) => properties.includes(x.key))
-/** Which properties a paper speaks for: null means the whole company. */
+/** Which properties a paper speaks for: null means the whole company, or everything the manager who wrote it handles. */
 export function propertiesOf(p: Paper, c: Company): string[] | null {
   const said = p.properties ?? (p.facts.length && p.facts.every((f) => f.property) ? [...new Set(p.facts.map((f) => f.property!))] : null)
-  return said && isWhole(c, said) ? null : said
+  if (!said || isWhole(c, said)) return null
+  if (p.kind !== 'manager_statement' || !c.managers.find((m) => m.key === p.subject)?.properties) return said
+  const mine = new Set(monthRange(monthOf(p.period_start), monthOf(p.period_end)).flatMap((m) => handledBy(c, p.subject, m)))
+  return mine.size && [...mine].every((x) => said.includes(x)) ? null : said
 }
-export const liveProperties = (c: Company, month: string) => c.properties.filter((x) => x.from <= month && (!x.to || month <= x.to)).map((x) => x.key)
+/** The properties there are to report on in a month: the company's, or one manager's. */
+export const liveProperties = (c: Company, month: string, manager?: string) => handledBy(c, manager, month)
 
 /** Is every day here, for every property the question is about? Papers may come one property at a time. */
 export function covers(c: Company, papers: Paper[], from: string, to: string, property: string | null = null): boolean {
@@ -45,7 +49,7 @@ export function covers(c: Company, papers: Paper[], from: string, to: string, pr
     const parts = today.map((p) => propertiesOf(p, c))
     if (parts.includes(null)) continue
     const have = new Set(parts.flatMap((x) => x ?? []))
-    const want = property ? [property] : liveProperties(c, monthOf(d))
+    const want = property ? [property] : liveProperties(c, monthOf(d), papers[0]?.kind === 'manager_statement' ? papers[0].subject : undefined)
     if (!have.size || !want.every((x) => have.has(x))) return false
   }
   return true

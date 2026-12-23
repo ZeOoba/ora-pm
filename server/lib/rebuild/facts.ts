@@ -164,6 +164,8 @@ const CompanySchema = z.object({
     key, name: text, account: text, ...span,
     /** Set only when a document says every rent and every cost goes through this manager, none through the company's own bank. */
     handles_all: z.object({ document: text, reason: text }).strict().optional(),
+    /** The buildings this manager handles, each with its own months when they differ from the manager's. Left out: all of the company's. */
+    properties: z.array(z.object({ key, from: month.optional(), to: month.nullish() }).strict()).min(1).max(200).optional(),
   }).strict()).default([]),
   /**
    * Commissions for leases longer than a year: held in `asset` and expensed evenly over the lease once a lease_term
@@ -298,7 +300,10 @@ export function checkSetup(setup: Setup): string[] {
       for (const k of x.categories) if (c.categories[k] !== x.asset) say(`category ${k} is a leasing commission, so it must use "${x.asset}"`)
     }
     for (const b of c.bank_accounts) need(b.account, `bank account ${b.key}`, ['asset'])
-    for (const m of c.managers) need(m.account, `manager ${m.key}`, ['asset'])
+    for (const m of c.managers) {
+      need(m.account, `manager ${m.key}`, ['asset'])
+      for (const x of m.properties ?? []) if (!c.properties.some((q) => q.key === x.key)) say(`manager ${m.key} lists property "${x.key}", which is not one of the company's`)
+    }
     for (const l of c.loans) { need(l.principal_account, `loan ${l.key}`, ['liability']); if (l.escrow_account) need(l.escrow_account, `loan ${l.key} escrow`, ['asset']) }
     // A rule for every "CHECK" would book lines nobody has looked at.
     for (const r of c.bank_rules) if (namesNobody(r.contains)) say(`the bank rule for "${r.contains}" names nobody; a rule must say whose charge it is`)
@@ -309,6 +314,13 @@ export function checkSetup(setup: Setup): string[] {
     if (new Set(keys).size !== keys.length) say('bank account, manager and loan keys must differ from each other')
   }
   return out
+}
+
+/** Buildings a manager handles in a month; with no list of its own, every building of the company. */
+export function handledBy(c: Company, subject: string | undefined, month: string): string[] {
+  const m = c.managers.find((x) => x.key === subject)
+  const on = (x: { from?: string; to?: string | null }) => (!x.from || x.from <= month) && (!x.to || month <= x.to)
+  return c.properties.filter((x) => on(x) && (!m?.properties || m.properties.some((q) => q.key === x.key && on(q)))).map((x) => x.key)
 }
 
 /** Problems that stop a paper from being used: wrong place, wrong hash, or an amount not in its quote. */
@@ -323,6 +335,10 @@ export function checkPaper(p: Paper, setup: Setup): string[] {
   const chart = new Map(c.accounts.map((a) => [a.name, a.type]))
   const known = new Set(c.properties.map((x) => x.key))
   for (const x of p.properties ?? []) if (!known.has(x)) out.push(`property "${x}" is not in this company's setup`)
+  const manager = p.kind === 'manager_statement' ? c.managers.find((x) => x.key === p.subject) : undefined
+  if (manager?.properties) for (const x of new Set([...(p.properties ?? []), ...p.facts.flatMap((f) => (f.property ? [f.property] : []))])) {
+    if (known.has(x) && !manager.properties.some((q) => q.key === x && (q.from ?? '') <= p.period_end.slice(0, 7) && (!q.to || p.period_start.slice(0, 7) <= q.to))) out.push(`manager ${manager.key} does not manage property "${x}" in these months; check the paper or the setup`)
+  }
   const control = isControl(p)
   if (control && !['manager_statement', 'loan_statement', 'cpa_schedule', 'tax_return'].includes(p.kind)) out.push(`a ${p.kind.replace(/_/g, ' ')} cannot be a control paper`)
   if (p.adds_to && (p.kind !== 'manager_statement' || control)) out.push('only a manager statement that posts can add to another')
