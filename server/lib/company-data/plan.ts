@@ -25,6 +25,14 @@ export type RecordKind = 'company' | 'property' | 'unit' | 'tenant' | 'lease' | 
 export type RecordStatus = 'new' | 'same' | 'different' | 'cannot_match' | 'refused'
 export type FieldView = { field: string; label: string; app: string | null; file: string; status: 'same' | 'different' | 'new'; use: 'keep' | 'file'; /** Why it cannot be accepted here. */ blocked: string | null; note: string | null }
 export type LeaseBill = { month: string; before: number; after: number; lines: { description: string; cents: number }[]; why: string | null; this_month: { month: string; before: number; after: number } | null }
+export type EndingFacts = {
+  /** What the tenant owes on this lease now, and what was charged after its last day. */
+  balance_cents: number; after_cents: number; after: { charge_date: string; type: string; description: string | null; cents: number }[]
+  /** Null: the property has no company in the books, so none can be recorded. */
+  deposit_held_cents: number | null; deposit_uncollected_cents: number; stated_deposit_cents: number
+}
+/** `facts` are read from the tenant's account after the plan is made (routes/company-data.ts). */
+export type Ending = { lease_id: string; last_day: string; answered: boolean; facts: EndingFacts | null }
 export type PlanRecord = {
   key: string; kind: RecordKind; title: string; where: string; status: RecordStatus
   /** A new record that is added, or a matched one with at least one accepted change. */
@@ -44,6 +52,8 @@ export type PlanRecord = {
   can_be_new: boolean
   answer: string | null
   fields: FieldView[]; sources: Source[]; bill: LeaseBill | null
+  /** The app has this lease as active and the files say it ended: what a person needs to answer that. */
+  ending: Ending | null
 }
 export type Plan = {
   today: string; next_bill_month: string
@@ -108,21 +118,40 @@ const PORTAL = 'The tenant in the app has a portal login. Whoever uses it will s
 const MONTHLY = /month.?to.?month|month.?by.?month|\bmtm\b|\bm-t-m\b|\bm2m\b/i
 const mapWord = (list: [RegExp, string][], v: string | null) => (v === null ? null : list.find(([re]) => re.test(v))?.[1] ?? null)
 
+type Notes = { stuck: Map<string, string>; /** Leases that may not be ended here, and why. */ keep: Map<string, string>; /** A lease that could be ended, and the same tenant's current terms in the files. */ covers: Map<string, { key: string; from: string | null }[]> }
+
 export function planCompanyData(parsed: ParsedFiles, state: AppState, decisions: Decisions, today: string): Plan {
+  const covers: Notes['covers'] = new Map()
+  const first = planWith(parsed, state, decisions, today, new Map(), covers)
+  if (covers.size === 0) return first
+  // Ending one of these must leave the tenant with their current term. Tried here, before "ended" is offered.
+  const ended = { ...decisions }
+  for (const key of covers.keys()) ended[key] = { ...decisions[key], fields: { ...decisions[key]?.fields, status: 'file' } }
+  const trial = planWith(parsed, state, ended, today, new Map(), new Map())
+  const cut = `${nextMonth(today)}-01`
+  const keep = new Map<string, string>()
+  for (const [key, terms] of covers) {
+    const failed = terms.map((t) => ({ t, r: trial.records.find((x) => x.key === t.key)! })).find(({ t, r }) => !r.bill || (r.bill.after <= 0 && !(t.from && t.from > cut)))
+    if (failed) keep.set(key, failed.r.problems[0] ?? (failed.r.bill ? 'It would bill nothing.' : 'It was left out.'))
+  }
+  return keep.size ? planWith(parsed, state, decisions, today, keep, new Map()) : first
+}
+
+function planWith(parsed: ParsedFiles, state: AppState, decisions: Decisions, today: string, keep: Notes['keep'], covers: Notes['covers']): Plan {
   const stuck = new Map<string, string>()
-  const first = build(parsed, state, decisions, today, stuck)
+  const first = build(parsed, state, decisions, today, { stuck, keep, covers })
   if (stuck.size === 0) return first
   // Answers that would leave a lease billing cannot use are set aside, for the whole lease, and said so.
   const safe = { ...decisions }
   for (const key of stuck.keys()) safe[key] = { ...decisions[key], load: false, fields: {} }
   const again = new Map<string, string>()
-  const plan = build(parsed, state, safe, today, again)
+  const plan = build(parsed, state, safe, today, { stuck: again, keep, covers: new Map() })
   if (again.size) throw new Error(`company data: ${[...again.keys()][0]} cannot be planned`)
   for (const r of plan.records) { const why = stuck.get(r.key); if (why) r.problems.push(`With these answers billing could not bill this lease (${why}), so nothing on it changes.`) }
   return plan
 }
 
-function build(parsed: ParsedFiles, state: AppState, decisions: Decisions, today: string, stuckLeases: Map<string, string>): Plan {
+function build(parsed: ParsedFiles, state: AppState, decisions: Decisions, today: string, { stuck: stuckLeases, keep, covers }: Notes): Plan {
   const w = new Writer(state)
   const records: PlanRecord[] = []
   const notes = [...parsed.notes]
@@ -167,7 +196,7 @@ function build(parsed: ParsedFiles, state: AppState, decisions: Decisions, today
   const start = (g: Group, title: string, where: string): PlanRecord => {
     const r: PlanRecord = {
       key: g.key, kind: KINDS[g.kind]!, title, where, status: 'new', loads: false, ask: false, problems: [...g.errors], notes: [...g.notes], warnings: [], settled: g.settled, choices: [], needs_basis: false, disputes: g.disputes, candidates: [], can_be_new: true, answer: null,
-      fields: [], sources: g.sources, bill: null,
+      fields: [], sources: g.sources, bill: null, ending: null,
     }
     records.push(r)
     return r
@@ -563,6 +592,7 @@ function build(parsed: ParsedFiles, state: AppState, decisions: Decisions, today
   const leaseRefs = new Map<string, { id: string | null; record: PlanRecord }>()
   const leaseRecord = new Map<string, PlanRecord>()
   const matchedLeases = new Set<string>()
+  const coversBoth = new Set<string>()
   // What has ended first, so that a tenant who followed finds the unit free.
   for (const g of [...leases.filter((x) => termOf(x).ended), ...leases.filter((x) => !termOf(x).ended)]) {
     const cells = g.cells
@@ -664,6 +694,12 @@ function build(parsed: ParsedFiles, state: AppState, decisions: Decisions, today
       const lastDay = to !== null && to < l.end_date ? to : l.end_date
       const closed = l.status === 'expired' || l.status === 'terminated'
       const overBlocked = !term.ended || closed ? null : l.status !== 'active' ? 'The app has not started this lease. Change it on its own page.' : lastDay >= today ? 'Its end date has not passed.' : lastDay < (startOk ? from! : l.start_date) ? 'It would end before it starts.' : unpicked('end')
+        ?? (keep.has(g.key) ? `The files also have this tenant’s current term, and it would not load: ${keep.get(g.key)} Settle that first. Ending this lease now would leave the tenant without one.` : null)
+      // The same tenant's current term on this unit, where this one lease of the app stands for both.
+      const currents = term.ended && !closed ? spans.filter((x) => x.g !== g && x.u === unitAt(place, suite) && (x.e ?? '9999-12-31') >= today && sameName(nameKey(String(x.g.cells.tenant ?? '')), nameKey(who))) : []
+      if (currents.length) coversBoth.add(l.id)
+      if (currents.length && !overBlocked) covers.set(g.key, currents.map((x) => ({ key: x.g.key, from: x.s })))
+      if (term.ended && !closed && !overBlocked) r.ending = { lease_id: l.id, last_day: lastDay, answered: d.fields?.status !== undefined, facts: null }
       const isOver = term.ended && !closed && !overBlocked && wants('status')
       // Saying it ended is saying when.
       if (isOver && l.end_date >= today) decisions = { ...decisions, [g.key]: { ...d, fields: { ...d.fields, end_date: 'file' } } }
@@ -674,7 +710,7 @@ function build(parsed: ParsedFiles, state: AppState, decisions: Decisions, today
       const longer = endTo > l.end_date
       const clash = clashAt(newStart, endTo)
       let extension: Seg[] = []
-      let endBlocked: string | null = unpicked('end')
+      let endBlocked: string | null = unpicked('end') ?? (keep.has(g.key) ? overBlocked : null)
       if (longer && !endBlocked) {
         // The app's own schedule may already run past the lease's end; the files are needed only after it stops.
         const covered = app.scheduled ? app.live.map((x) => x.effective_end).reduce((a, b) => maxDate(a, b), l.end_date) : l.end_date
@@ -712,7 +748,7 @@ function build(parsed: ParsedFiles, state: AppState, decisions: Decisions, today
       const take = compare(r, g, [
         ...(l.unit_id !== unit.id ? [{ field: 'unit_id', label: 'Unit', file: suite, app: before, same: () => false, blocked: clash ? `${tenantName(clash.tenant_id)} has a lease on that unit.` : null, note: `Unit ${before} stays in the app. Mark it unavailable if it no longer exists.` } as Spec] : []),
         ...(term.ended ? [{ field: 'status', label: 'Status', file: 'ended', app: l.status, show: (v) => String(v).charAt(0).toUpperCase() + String(v).slice(1), same: () => closed, blocked: overBlocked,
-          note: `If it ended, billing stops after ${say(lastDay)} and the unit becomes vacant. Charges already posted stay.` } as Spec] : []),
+          note: `If it ended, billing stops after ${say(lastDay)}${currents.length ? `, and the tenant’s current term${currents[0].s ? `, from ${say(currents[0].s)},` : ''} loads as a lease of its own` : ' and the unit becomes vacant'}.` } as Spec] : []),
         { field: 'start_date', label: 'Start', file: from, app: l.start_date, ...day, same: (a, b) => a === b, blocked: unpicked('start') ?? (from && from > end ? 'It would start after it ends.' : from && from < l.start_date && clashAt(from, end) ? 'It would overlap another lease on this unit.' : null), note: 'No earlier month is billed because of it.' },
         { field: 'end_date', label: 'End', file: to, app: l.end_date, ...day, same: (a, b) => a === b, blocked: endBlocked, note: isOpenEnd(l.end_date) && !isOpenEnd(to) && to ? 'The app has this lease month to month. An end date stops billing after it.' : longer && l.end_date < addDays(cut, -1) && !endBlocked ? `Months between ${say(l.end_date)} and ${say(cut)} are not billed by this. Post them by hand if they are owed.` : null },
         ...(rentSpec ? [rentSpec] : []),
@@ -727,7 +763,7 @@ function build(parsed: ParsedFiles, state: AppState, decisions: Decisions, today
       ])
       for (const x of [read, reach]) if (x && !('problem' in x)) r.warnings.push(...x.warnings)
       r.warnings = [...new Set(r.warnings)]
-      if (isOver && l.autopay_enabled) r.notes.push('This tenant pays by autopay. Nothing is drawn for a lease that has ended.')
+      if (isOver && l.autopay_enabled) r.notes.push(`This lease pays by autopay. After it ends there is no new autopay draw; one already sent to the bank still goes through.${currents.length ? ' Autopay does not carry over: the tenant has to turn it on for the new lease.' : ''}`)
       if (l.status === 'active' && l.end_date < today && !isOver) r.notes.push('Past its end date in the app, so the app does not bill it until someone sets the terms.')
       if (statusText && /future/i.test(statusText) !== (l.start_date > today)) r.notes.push(`The files call this lease “${statusText}”; the app has it as ${l.status} from ${say(l.start_date)}.`)
       if (r.loads) {
@@ -795,6 +831,11 @@ function build(parsed: ParsedFiles, state: AppState, decisions: Decisions, today
     if (twin) { refuse(r, `The files have two leases on this unit at the same time: this one and ${String(twin.g.cells.tenant)} (${say(twin.s!)} to ${twin.e ? say(twin.e) : 'no end'}).`); continue }
     const onIt = w.after.leases.filter((o) => o.unit_id === unit.id && (o.status === 'active' || o.status === 'pending'))
     const inWay = onIt.find((o) => o.start_date <= to && o.end_date >= from)
+    if (inWay && inWay.tenant_id === tenant.id && coversBoth.has(inWay.id)) {
+      const why = [...keep].find(([k]) => placed.get(leases.find((x) => x.key === k)!)?.id === inWay.id)?.[1]
+      refuse(r, `The app has one lease for this tenant that covers both terms (${say(inWay.start_date)} to ${say(inWay.end_date)}). ${why ? `This term could not take its place: ${why}` : 'Answer on the earlier term that it ended, and this one loads with it.'}`)
+      continue
+    }
     if (inWay) { refuse(r, `${tenantName(inWay.tenant_id)} already has a lease on this unit from ${say(inWay.start_date)} to ${say(inWay.end_date)}. End that lease first, then load this one.`); continue }
     // One lease is open on a unit at a time, and a later one is already it.
     const ahead = onIt.find((o) => o.start_date > to)
@@ -1134,7 +1175,8 @@ function build(parsed: ParsedFiles, state: AppState, decisions: Decisions, today
     const [before, after, was, is] = [b1.get(ref.id) ?? none, a1.get(ref.id) ?? none, b0.get(ref.id) ?? none, a0.get(ref.id) ?? none]
     ref.record.bill = { month: next, before: before.cents, after: after.cents, lines: after.lines, why: after.cents === 0 ? after.why : null, this_month: was.cents === is.cents ? null : { month: today.slice(0, 7), before: was.cents, after: is.cents } }
   }
-  for (const l of state.leases) if (l.autopay_enabled) for (const ref of leaseRefs.values()) if (ref.id === l.id && ref.record.bill!.before !== ref.record.bill!.after) ref.record.notes.push('This tenant pays by autopay, so the next automatic draw follows the new bill. Tell them first.')
+  // A lease that ends has its own note.
+  for (const l of state.leases) if (l.autopay_enabled && w.after.leases.find((x) => x.id === l.id)?.status !== 'expired') for (const ref of leaseRefs.values()) if (ref.id === l.id && ref.record.bill!.before !== ref.record.bill!.after) ref.record.notes.push('This tenant pays by autopay, so the next automatic draw follows the new bill. Tell them first.')
   const labelLease = (l: Lease) => { const u = w.after.units.find((x) => x.id === l.unit_id); return `${tenantName(l.tenant_id)}, unit ${u?.suite ?? '?'}, ${w.after.properties.find((p) => p.id === u?.property_id)?.name ?? ''}` }
   const other = w.after.leases.filter((l) => !shown.has(l.id) && (b1.get(l.id)?.cents ?? 0) !== (a1.get(l.id)?.cents ?? 0)).map((l) => ({ label: labelLease(l), before: b1.get(l.id)?.cents ?? 0, after: a1.get(l.id)?.cents ?? 0 }))
   const sum = (m: Map<string, Bill>) => [...m.values()].reduce((n, x) => n + x.cents, 0)

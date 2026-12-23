@@ -1,6 +1,6 @@
 import { decodeIif } from '../books/iif-file'
 import { unzip } from '../../lib/unzip'
-import type { Plan, PlanRecord, RecordKind } from '../../../server/lib/company-data/plan'
+import type { EndingFacts, Plan, PlanRecord, RecordKind } from '../../../server/lib/company-data/plan'
 import type { Decision, Decisions } from '../../../server/lib/company-data/groups'
 
 export type Preview = Omit<Plan, 'ops' | 'items'> & { plan_hash: string; writes: number; loaded?: { load_id: string; added: number; changed: number } | null }
@@ -26,7 +26,7 @@ export const KIND_LABELS: Record<RecordKind, [string, string]> = {
 export const VIEWS = [['answer', 'Needs an answer'], ['different', 'Different'], ['new', 'New'], ['refused', 'Cannot load'], ['same', 'Same'], ['all', 'All']] as const
 export type ViewKey = (typeof VIEWS)[number][0]
 /** Waiting on a person. A record that only waits for another one is not: answering the other settles it. */
-export const needsAnswer = (r: PlanRecord) => r.answer !== 'skip' && ((r.status === 'cannot_match' && r.can_be_new) || (r.ask && !r.loads) || r.choices.some((c) => c.picked === null) || (r.status === 'cannot_match' && r.candidates.length > 0))
+export const needsAnswer = (r: PlanRecord) => r.answer !== 'skip' && ((r.status === 'cannot_match' && r.can_be_new) || (r.ask && !r.loads) || (r.ending !== null && !r.ending.answered) || r.choices.some((c) => c.picked === null) || (r.status === 'cannot_match' && r.candidates.length > 0))
 export const inView = (r: PlanRecord, v: ViewKey) => v === 'all' || (v === 'answer' ? needsAnswer(r) : v === 'new' ? r.status === 'new' : r.status === v)
 
 /** Takes the files' value wherever the app has none. Nothing the app already says is replaced. */
@@ -43,3 +43,13 @@ export const change = (d: Decisions, key: string, over: Decision): Decisions => 
 
 export const usd = (cents: number) => (cents / 100).toLocaleString('en-US', { style: 'currency', currency: 'USD' })
 export const monthName = (m: string) => new Date(`${m}-15T12:00:00Z`).toLocaleDateString('en-US', { month: 'long', year: 'numeric', timeZone: 'UTC' })
+
+// ── whether a lease has ended: the page and the local run say the same ──
+export const balanceText = (f: EndingFacts) => (f.balance_cents > 0 ? `The tenant owes ${usd(f.balance_cents)} on this lease.` : f.balance_cents < 0 ? `The tenant has ${usd(-f.balance_cents)} in credit on this lease.` : 'The tenant owes nothing on this lease.')
+export const depositText = (f: EndingFacts) => {
+  const stated = f.stated_deposit_cents ? ` The lease states ${usd(f.stated_deposit_cents)}.` : ''
+  if (f.deposit_held_cents === null) return `Deposit held: not known, because the property has no company in the books.${stated}`
+  if (f.deposit_held_cents === 0) return `Deposit held: none recorded in the books.${stated}`
+  return `Deposit held: ${usd(f.deposit_held_cents)}${f.deposit_uncollected_cents ? `, of which ${usd(f.deposit_uncollected_cents)} is billed but not collected` : ''}.`
+}
+export const HOW_TO_REMOVE = 'Ending the lease changes none of them. They stay on the tenant’s account until someone voids or credits them. The app has no button for either yet: an administrator voids one by setting voided_at and void_reason on it in the database.'

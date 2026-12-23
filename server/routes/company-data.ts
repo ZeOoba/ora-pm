@@ -9,7 +9,7 @@ import { dbError } from '../lib/api-error'
 import { containsConfidentialTerm, parseTerms } from '../lib/confidentiality'
 import { isUuid } from '../lib/gl'
 import { forbiddenNumber, MAX_CHARS, MAX_FILES, readFiles } from '../lib/company-data/files'
-import { BY, planCompanyData, type Plan } from '../lib/company-data/plan'
+import { BY, planCompanyData, type EndingFacts, type Plan } from '../lib/company-data/plan'
 import { readState } from '../lib/company-data/state'
 import { withRealIds } from '../lib/company-data/writer'
 
@@ -43,9 +43,15 @@ async function prepare(c: Ctx, body: z.infer<typeof PreviewSchema>): Promise<Pre
   const read = await readState(getDb(c.env))
   if ('error' in read) return dbError(c, read.error, 'Could not read what the app has. Nothing was loaded.')
   const plan = planCompanyData(parsed, read.state, body.decisions, easternToday())
+  const ending = plan.records.flatMap((r) => r.ending ?? [])
+  if (ending.length) {
+    const facts = await getDb(c.env).rpc('company_lease_endings', { p: ending.map(({ lease_id, last_day }) => ({ lease_id, last_day })) })
+    if (facts.error) return dbError(c, facts.error, 'Could not read what these tenants owe. Nothing was loaded.')
+    for (const e of ending) e.facts = (facts.data as Record<string, EndingFacts>)[e.lease_id] ?? null
+  }
   const files = await Promise.all(body.files.map(async (f) => ({ name: f.name, sha256: await sha256(f.text), rows: parsed.files.find((x) => x.name === f.name)?.rows ?? 0 })))
-  // Everything that would be written, and every bill it was shown to change.
-  const hash = await sha256(JSON.stringify([plan.ops, plan.items, plan.records.map((r) => [r.key, r.bill]), plan.totals, plan.other_effects, files]))
+  // Everything that would be written, every bill it was shown to change, and what an answer that a lease ended was given on.
+  const hash = await sha256(JSON.stringify([plan.ops, plan.items, plan.records.map((r) => [r.key, r.bill, r.ending?.answered ? r.ending : null]), plan.totals, plan.other_effects, files]))
   return { plan, hash, state: read.state.fingerprint, files }
 }
 

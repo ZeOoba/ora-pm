@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { requireLocalFolder, run } from '../../scripts/company-data/load'
-import { paperFiles, PROPERTIES, tenantName, uid, upload } from '../fixtures/company-data'
+import { monthEnd, paperFiles, PROPERTIES, tenantName, uid, upload } from '../fixtures/company-data'
 
 let dir: string
 beforeAll(() => { dir = mkdtempSync(join(tmpdir(), 'company-data-')) })
@@ -38,5 +38,11 @@ describe('loading on this computer', () => {
     await run([...args, '--fill-blanks', '--load', '--report', join(dir, 'report.json')], (s) => said.push(s))
     expect(said.join('\n')).toMatch(/Loaded: \d+ rows added/)
     expect(said.join('\n')).toMatch(/would write 0 rows/)
+    // A lease now loaded, that a later file calls ended.
+    const ended = mine.leases.map((l, i) => (i === 0 ? { ...l, end: monthEnd(-2), status: 'ended' } : l))
+    writeFileSync(join(papers, 'north', 'leases.csv'), upload({ leases: ended })[0].text)
+    said.length = 0
+    await run(args, (x) => said.push(x))
+    expect(said.join('\n')).toMatch(/Has this lease ended\?[^]*The tenant owes nothing on this lease\. Deposit held: [^]*Charged after that day: \$0\.00/)
   }, 90_000)
 })

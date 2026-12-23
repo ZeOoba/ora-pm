@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from 'vitest'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { createElement } from 'react'
+import { MemoryRouter } from 'react-router'
 
 vi.mock('../../src/lib/supabase', () => ({ supabase: { auth: { getSession: vi.fn() } } }))
 import { RecordCard } from '../../src/pages/company-data/RecordCard'
@@ -8,14 +9,14 @@ import { blanksIn, change, fillBlanks, inView, needsAnswer, readDropped } from '
 import type { PlanRecord } from '../../server/lib/company-data/plan'
 
 const rec = (over: Partial<PlanRecord>): PlanRecord => ({
-  key: 'lease:x', kind: 'lease', title: 'Example Tenant', where: '101, 1 Example St', status: 'different', loads: false, ask: false, problems: [], notes: [], disputes: [], warnings: [], settled: [], choices: [], needs_basis: false, candidates: [], can_be_new: true, answer: 'id', sources: [], bill: null,
+  key: 'lease:x', kind: 'lease', title: 'Example Tenant', where: '101, 1 Example St', status: 'different', loads: false, ask: false, problems: [], notes: [], disputes: [], warnings: [], settled: [], choices: [], needs_basis: false, candidates: [], can_be_new: true, answer: 'id', sources: [], bill: null, ending: null,
   fields: [
     { field: 'rent', label: 'Rent', app: '$1.00', file: '$2.00', status: 'different', use: 'keep', blocked: null, note: null },
     { field: 'legal_name', label: 'Legal name', app: null, file: 'Example LLC', status: 'different', use: 'keep', blocked: null, note: null },
     { field: 'late', label: 'Basis', app: null, file: 'x', status: 'different', use: 'keep', blocked: 'Not here', note: null },
   ], ...over,
 })
-const html = (r: PlanRecord, given?: Parameters<typeof RecordCard>[0]['given']) => renderToStaticMarkup(createElement(RecordCard, { r, given, onChange: () => {} }))
+const html = (r: PlanRecord, given?: Parameters<typeof RecordCard>[0]['given']) => renderToStaticMarkup(createElement(MemoryRouter, null, createElement(RecordCard, { r, given, onChange: () => {} })))
 
 describe('company data records', () => {
   it('filling blanks never replaces what the app says, nor what is blocked', () => {
@@ -46,6 +47,25 @@ describe('company data records', () => {
     const out = html(rec({ kind: 'company', status: 'new', ask: true, needs_basis: true, fields: [] }))
     expect(out).toMatch(/Accrual.*Cash/)
     expect(out).not.toMatch(/type="radio"[^>]*checked/)
+  })
+  it('asks whether a lease has ended beside what it rests on, and says the charges stay and how one is taken off', () => {
+    const status = { field: 'status', label: 'Status', app: 'Active', file: 'Ended', status: 'different' as const, use: 'keep' as const, blocked: null, note: null }
+    const facts = { balance_cents: 262500, after_cents: 180000, after: [{ charge_date: '2026-11-01', type: 'rent', description: 'Rent', cents: 150000 }, { charge_date: '2026-11-01', type: 'cam_estimate', description: null, cents: 30000 }], deposit_held_cents: 150000, deposit_uncollected_cents: 50000, stated_deposit_cents: 150000 }
+    const asked = rec({ fields: [status], ending: { lease_id: 'x', last_day: '2026-10-31', answered: false, facts } })
+    const out = html(asked).replace(/<[^>]+>/g, '')
+    expect(out).toMatch(/Has this lease ended\?/)
+    expect(out).toMatch(/The tenant owes \$2,625\.00/)
+    expect(out).toMatch(/2 charges dated after Oct 31, 2026, \$1,800\.00 in all.*Nov 1, 2026.*Rent.*\$1,500\.00.*CAM estimate.*\$300\.00/)
+    expect(out).toMatch(/stay on the tenant.s account until someone voids or credits them.*no button.*voided_at.*database/)
+    expect(out).toMatch(/Deposit held: \$1,500\.00, of which \$500\.00 is billed but not collected/)
+    expect(html(asked)).toMatch(/href="[^"]*\/billing"/)
+    expect(needsAnswer(asked)).toBe(true)
+    expect(needsAnswer({ ...asked, ending: { ...asked.ending!, answered: true } })).toBe(false)
+    const text = (over: object) => html(rec({ fields: [status], ending: { lease_id: 'x', last_day: '2026-10-31', answered: false, facts: { ...facts, ...over } } })).replace(/<[^>]+>/g, '')
+    expect(text({ after: [], after_cents: 0 })).toMatch(/No charge is dated after Oct 31, 2026/)
+    expect(text({ balance_cents: -5000 })).toMatch(/The tenant has \$50\.00 in credit/)
+    expect(text({ deposit_held_cents: null })).toMatch(/Deposit held: not known.*no company in the books.*The lease states \$1,500\.00/)
+    expect(text({ deposit_held_cents: 0 })).toMatch(/Deposit held: none recorded in the books.*The lease states \$1,500\.00/)
   })
   it('a record that only waits for another does not ask twice', () => {
     expect(needsAnswer(rec({ status: 'cannot_match', can_be_new: false, answer: null }))).toBe(false)

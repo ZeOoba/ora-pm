@@ -26,7 +26,8 @@ import { createApp, type Env } from '../../server/index'
 import { applyMigrations, createLocalSupabase, localToken } from '../../demo/adapter/supabase'
 import { unzip } from '../../src/lib/unzip'
 import { decodeIif } from '../../src/pages/books/iif-file'
-import { fillBlanks, needsAnswer, type LoadFile, type Preview } from '../../src/pages/company-data/company-data-helpers'
+import { chargeLabel } from '../../server/lib/statement'
+import { balanceText, depositText, fillBlanks, HOW_TO_REMOVE, needsAnswer, type LoadFile, type Preview } from '../../src/pages/company-data/company-data-helpers'
 import type { Decisions } from '../../server/lib/company-data/groups'
 import { isInside, option, realLocation, requireOutsideRepository } from '../rebuild/private-paths'
 
@@ -161,7 +162,13 @@ function summarize(p: Preview, print: (s: string) => void): void {
   list('New companies with no accounting basis (answer with --decisions)', p.records.filter((r) => r.needs_basis && !r.loads).map((r) => r.key))
   list('Loads, but look at it', p.records.flatMap((r) => r.warnings.map((x) => `${r.title}, ${r.where}: ${x}`)))
   list('Loads unconfirmed, for the owner', p.records.flatMap((r) => r.settled.filter((q) => q.question && q.state === 'open').map((q) => `${r.title}, ${r.where}: ${q.question} Used: ${q.used}`)))
-  list('Needs an answer', p.records.filter((r) => needsAnswer(r) && !r.needs_basis).map((r) => `${r.key}  ${r.problems.join(' ')}`))
+  const ends = p.records.filter((r) => r.ending)
+  list('Has this lease ended? (answer with --decisions, {"<key>": {"fields": {"status": "file"}}} for yes, "keep" for no)', ends.map(({ key, ending }) => {
+    const f = ending!.facts
+    return `${key}  Last day ${ending!.last_day}. ${f ? `${balanceText(f)} ${depositText(f)} Charged after that day: ${usd(f.after_cents)}${f.after.map((c) => `\n      ${c.charge_date} ${chargeLabel(c)} ${usd(c.cents)}`).join('')}` : 'What the tenant owes could not be read.'}`
+  }))
+  if (ends.some((r) => r.ending!.facts?.after.length)) print(`  ${HOW_TO_REMOVE}`)
+  list('Needs an answer', p.records.filter((r) => needsAnswer(r) && !r.ending && !r.needs_basis).map((r) => `${r.key}  ${r.problems.join(' ')}`))
   list('Cannot load', p.records.filter((r) => r.status === 'refused').map((r) => `${r.key}  ${r.problems.join(' ')}`))
   list('Rows left out', p.refused.map((r) => `${r.file} row ${r.row}: ${r.problem}`))
   list('Papers that disagree, matched to no record', p.loose_conflicts.map((c) => c.text))

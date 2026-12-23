@@ -327,6 +327,25 @@ BEGIN
 END;
 $$;
 
+-- What a person needs to say whether leases ended: p is [{"lease_id", "last_day"}]. Reads only.
+CREATE OR REPLACE FUNCTION company_lease_endings(p JSONB) RETURNS JSONB
+LANGUAGE sql STABLE
+SET search_path = public, pg_temp
+AS $$
+  SELECT coalesce(jsonb_object_agg(l.id, jsonb_build_object(
+    'balance_cents', coalesce((SELECT round(a.balance * 100)::bigint FROM ar_ledger a WHERE a.lease_id = l.id), 0),
+    'after_cents', coalesce((SELECT sum(round(c.amount * 100))::bigint FROM charges c WHERE c.lease_id = l.id AND c.voided_at IS NULL AND c.charge_date > x.last_day), 0),
+    'after', coalesce((SELECT jsonb_agg(jsonb_build_object('charge_date', c.charge_date, 'type', c.type, 'description', c.description, 'cents', round(c.amount * 100)::bigint) ORDER BY c.charge_date, c.amount DESC, c.id)
+                         FROM charges c WHERE c.lease_id = l.id AND c.voided_at IS NULL AND c.charge_date > x.last_day), '[]'::jsonb),
+    -- As the Deposits page works it out (0047).
+    'deposit_held_cents', CASE WHEN e.id IS NOT NULL THEN coalesce((SELECT sum(m.cents)::bigint FROM deposit_movements(e.id, l.id) m WHERE m.moved_on <= gl_today()), 0) END,
+    'deposit_uncollected_cents', CASE WHEN e.id IS NOT NULL THEN (SELECT d.in_books FROM deposit_unpaid(l.id, gl_today(), NULL) d) ELSE 0 END,
+    'stated_deposit_cents', round(coalesce(l.security_deposit, 0) * 100)::bigint)), '{}'::jsonb)
+  FROM jsonb_to_recordset(p) AS x(lease_id UUID, last_day DATE)
+  JOIN leases l ON l.id = x.lease_id
+  CROSS JOIN LATERAL (SELECT gl_lease_entity(l.id) AS id) e
+$$;
+
 -- The properties a record covers, by name: its own one, or each it is linked to.
 CREATE OR REPLACE FUNCTION property_record_names(p_property UUID, p_policy UUID, p_loan UUID, p_tax UUID) RETURNS TEXT
 LANGUAGE sql STABLE
@@ -474,7 +493,7 @@ BEGIN
   -- A question is answered, never reworded or removed.
   REVOKE UPDATE, DELETE ON record_questions FROM service_role;
   GRANT UPDATE (confirmed_at, confirmed_by, answer) ON record_questions TO service_role;
-  FOREACH f IN ARRAY ARRAY['property_record_names(uuid, uuid, uuid, uuid)', 'company_load_columns(text, boolean)', 'company_load_state()', 'apply_company_load(jsonb)'] LOOP
+  FOREACH f IN ARRAY ARRAY['property_record_names(uuid, uuid, uuid, uuid)', 'company_load_columns(text, boolean)', 'company_load_state()', 'apply_company_load(jsonb)', 'company_lease_endings(jsonb)'] LOOP
     EXECUTE 'REVOKE EXECUTE ON FUNCTION ' || f || ' FROM PUBLIC, anon, authenticated';
     EXECUTE 'GRANT EXECUTE ON FUNCTION ' || f || ' TO service_role';
   END LOOP;

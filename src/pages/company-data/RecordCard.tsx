@@ -5,6 +5,7 @@ import type { Tone } from '../../components/ui/badge-tone'
 import type { Decision } from '../../../server/lib/company-data/groups'
 import type { LeaseBill, PlanRecord } from '../../../server/lib/company-data/plan'
 import { KIND_LABELS, monthName, usd } from './company-data-helpers'
+import { LeaseEnding } from './LeaseEnding'
 
 const STATUS: Record<PlanRecord['status'], [string, Tone]> = {
   new: ['New', 'info'], same: ['Same', 'active'], different: ['Different', 'warning'], cannot_match: ['Not matched', 'pending'], refused: ['Cannot load', 'danger'],
@@ -92,9 +93,11 @@ export function RecordCard({ r, given, onChange }: { r: PlanRecord; given: Decis
         <ul className="divide-y divide-border rounded-md border border-border" aria-label="Differences">
           {different.map((f) => {
             const use = f.blocked ? 'keep' : given?.fields?.[f.field] ?? f.use
+            const ending = f.field === 'status' ? r.ending : null
             return (
             <li key={f.field} className="px-3 py-2.5 text-sm">
-              <p className="font-medium text-foreground">{f.label}</p>
+              <p className="font-medium text-foreground">{ending ? 'Has this lease ended?' : f.label}</p>
+              {ending && <LeaseEnding ending={ending} />}
               <div className="mt-1 grid gap-x-4 gap-y-1.5 sm:grid-cols-2" role="radiogroup" aria-label={f.label}>
                 <label className="flex min-w-0 cursor-pointer items-start gap-2"><input type="radio" className="mt-0.5 h-4 w-4 shrink-0" name={`${id}-${f.field}`} checked={use === 'keep'} onChange={() => onChange({ fields: { [f.field]: 'keep' } })} />
                   <span className="min-w-0 break-words"><span className="text-muted-foreground">Keep the app: </span>{f.app ?? <em className="text-muted-foreground">blank</em>}</span></label>

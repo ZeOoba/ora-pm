@@ -141,6 +141,108 @@ describe('a lease the app has as active and the file calls ended', () => {
     expect(field(p, 0, 'status')).toMatchObject({ use: 'keep', blocked: 'It would end before it starts.' })
     expect(lease(p, 0).loads).toBe(false)
   })
+  describe('shows what the answer rests on', () => {
+    const ending = async (f = endedFile(0), d: Decisions = {}) => lease(await preview(f, d), 0).ending!
+    it('the balance, each charge dated after the last day with the total, and that no company’s books hold a deposit', async () => {
+      await sb.pg.exec(`INSERT INTO payments (lease_id, payment_date, amount, method) VALUES ('${uid(5, 0)}', '${monthStart(-1)}', 1000, 'check'); UPDATE leases SET security_deposit = 1500 WHERE id = '${uid(5, 0)}';
+        INSERT INTO charges (lease_id, charge_date, due_date, period_start, period_end, type, amount, description, source, idempotency_key) VALUES ('${uid(5, 0)}', '${monthEnd(-2)}', '${monthEnd(-2)}', '${monthEnd(-2)}', '${monthEnd(-2)}', 'other', 25, 'Key', 'manual', 'last-day')`)
+      const e = await ending()
+      expect(e).toMatchObject({ last_day: monthEnd(-2), answered: false, facts: { balance_cents: 262500, after_cents: 360000, stated_deposit_cents: 150000, deposit_held_cents: 0 } })
+      expect(e.facts!.after.map((c) => [c.charge_date, c.type, c.cents])).toEqual([[monthStart(-1), 'rent', 150000], [monthStart(-1), 'cam_estimate', 30000], [monthStart(0), 'rent', 150000], [monthStart(0), 'cam_estimate', 30000]])
+    })
+    it('the deposit the books hold, and the part billed but not collected', async () => {
+      const A = (n: number) => uid(8, n)
+      await sb.pg.exec(`INSERT INTO gl_accounts (id, entity_id, qb_name, account_type) VALUES ('${A(1)}', '${uid(1, 0)}', 'Bank', 'asset'), ('${A(4)}', '${uid(1, 0)}', 'Deposits', 'liability'), ('${A(6)}', '${uid(1, 0)}', 'Equity', 'equity');
+        INSERT INTO gl_account_roles (entity_id, role, account_id, updated_by) VALUES ('${uid(1, 0)}', 'deposits_held', '${A(4)}', 't');
+        SELECT gl_post_opening_balance('${uid(1, 0)}', '2026-10-01', '[{"account_id":"${A(1)}","debit_cents":100},{"account_id":"${A(6)}","credit_cents":100}]', 't');
+        SELECT deposit_record(gen_random_uuid(), '${uid(5, 0)}', 'received', '2026-10-05', 150000, '${A(1)}', NULL, NULL, NULL, NULL, 't')`)
+      expect((await ending()).facts).toMatchObject({ deposit_held_cents: 150000, deposit_uncollected_cents: 0 })
+    })
+    it('a property with no company in the books says so instead of zero', async () => {
+      await sb.pg.exec(`UPDATE properties SET gl_entity_id = NULL WHERE id = '${uid(2, 0)}'`)
+      expect((await ending(endedFile(0))).facts).toMatchObject({ deposit_held_cents: null })
+    })
+    it('once answered, a charge posted since the preview stops the load, and posted charges never change', async () => {
+      const f = endedFile(0)
+      const d: Decisions = { [lease(await preview(f), 0).key]: { fields: { status: 'file' } } }
+      const p = await preview(f, d)
+      expect(lease(p, 0).ending!.answered).toBe(true)
+      await sb.pg.exec(`INSERT INTO charges (lease_id, charge_date, due_date, period_start, period_end, type, amount, description, source, idempotency_key) VALUES ('${uid(5, 0)}', '${monthStart(0)}', '${monthStart(0)}', '${monthStart(0)}', '${monthStart(0)}', 'other', 40, 'Lock change', 'manual', 'since')`)
+      expect((await send('load', { files: upload(f), decisions: d, plan_hash: p.plan_hash })).status).toBe(409)
+      expect(await now()).toEqual([{ status: 'active', e: LEASES[0].end, unit: 'occupied' }])
+    })
+    it('only where the question is asked', async () => {
+      const p = await preview(endedFile(FRESH))
+      expect(p.records.filter((r) => r.ending)).toEqual([])
+    })
+  })
+
+  describe('that covers both an ended term and the current one in the file', () => {
+    const terms = (over: Record<string, string> = {}) => {
+      const f = only(0)
+      const current: Record<string, unknown> = { ...f.leases[0], lease_key: 'current', start: monthStart(-1), end: monthEnd(24), base_rent_monthly: '1900.00', ...over }
+      f.leases = [{ ...f.leases[0], end: monthEnd(-2), status: 'ended' }, current as (typeof f.leases)[number]]
+      return f
+    }
+    const old = (p: Preview) => p.records.find((r) => r.kind === 'lease' && r.fields.some((x) => x.field === 'status'))!
+    const current = (p: Preview) => p.records.find((r) => r.key === 'lease:current')!
+    it('answered yes and loaded: the old term ends, the current one exists and bills from next month, and nothing earlier', async () => {
+      const f = terms()
+      const p0 = await preview(f)
+      expect(old(p0).fields.find((x) => x.field === 'status')).toMatchObject({ blocked: null, note: expect.stringMatching(/current term.*loads/i) })
+      expect(current(p0)).toMatchObject({ loads: false, problems: [expect.stringMatching(/covers both terms/)] })
+      const d: Decisions = { [old(p0).key]: { fields: { status: 'file' } } }
+      expect(current(await preview(f, d))).toMatchObject({ loads: true, bill: { before: 0, after: 220000 } })
+      await load(f, d)
+      const held = await rows<{ id: string; status: string; s: string; e: string }>(`SELECT id, status, start_date::text s, end_date::text e FROM leases WHERE unit_id = '${uid(3, 0)}' ORDER BY start_date`)
+      expect(held.map(({ status, s, e }) => [status, s, e])).toEqual([['expired', LEASES[0].start, monthEnd(-2)], ['active', monthStart(-1), monthEnd(24)]])
+      expect(await rows(`SELECT status FROM units WHERE id = '${uid(3, 0)}'`)).toEqual([{ status: 'occupied' }])
+      const bill = await nextBill()
+      expect(bill).toContain(held[1].id)
+      expect(bill).not.toContain(held[0].id)
+      // A real run for next month, then every earlier month again with the catch-up switch.
+      const run = (y: string, on: string) => { vi.useFakeTimers({ now: new Date(`${on}T17:40:00Z`), toFake: ['Date'] }); return sb.request(`/api/cron/monthly-billing?year=${y.slice(0, 4)}&month=${Number(y.slice(5, 7))}&allow_backfill=1`, { method: 'POST', admin: null, headers: { Authorization: `Bearer ${sb.env.CRON_SECRET}` } }).finally(() => vi.useRealTimers()) }
+      expect((await run(NEXT, NEXT)).status).toBe(200)
+      expect((await run(monthStart(0), NEXT)).status).toBe(200)
+      expect((await run(monthStart(-1), NEXT)).status).toBe(200)
+      expect(await rows(`SELECT period_start::text p, type, amount::float a FROM charges WHERE lease_id = '${held[1].id}' ORDER BY amount DESC`)).toEqual([{ p: NEXT, type: 'rent', a: 1900 }, { p: NEXT, type: 'cam_estimate', a: 300 }])
+      expect((await preview(f)).writes).toBe(0)
+    })
+    it.each([['no rent', { base_rent_monthly: '' }], ['two rents nobody settled', { base_rent_monthly: '1900.00' }]])('the current term cannot load (%s): ended is not offered, and an old yes does nothing', async (why, over) => {
+      const f = terms(over)
+      if (why !== 'no rent') f.leases.push({ ...f.leases[1], base_rent_monthly: '2000.00', source_name: 'Rent roll' })
+      const p = await preview(f)
+      expect(old(p).fields.find((x) => x.field === 'status')).toMatchObject({ use: 'keep', blocked: expect.stringMatching(/current term.*would not load/i) })
+      expect(old(p).ending).toBeNull()
+      const d: Decisions = { [old(p).key]: { fields: { status: 'file' } } }
+      const again = await preview(f, d)
+      expect([again.writes, old(again).loads, old(again).bill!.after]).toEqual([0, false, 180000])
+      if (why !== 'no rent') expect(old(await preview(f, { 'lease:current': { picks: { base_rent_monthly: 1 } } })).fields.find((x) => x.field === 'status')).toMatchObject({ blocked: null })
+    })
+    it('left out by the person: ended is not offered', async () => {
+      expect(old(await preview(terms(), { 'lease:current': { load: false } })).fields.find((x) => x.field === 'status')!.blocked).toMatch(/would not load/i)
+    })
+    it('the end date alone cannot cut the current tenant off either', async () => {
+      const f = terms({ base_rent_monthly: '' })
+      const key = old(await preview(f)).key
+      const p = await preview(f, { [key]: { fields: { end_date: 'file' } } })
+      expect(old(p).bill!.after).toBe(180000)
+    })
+  })
+
+  it('with autopay: one note, and it is true', async () => {
+    await sb.pg.exec(`UPDATE leases SET autopay_enabled = TRUE, autopay_payment_method_id = 'pm_sample' WHERE id = '${uid(5, 0)}'`)
+    const f = endedFile(0)
+    const key = lease(await preview(f), 0).key
+    expect(lease(await preview(f, { [key]: { fields: { status: 'file' } } }), 0).notes.filter((x) => /autopay|draw/i.test(x))).toEqual([expect.stringMatching(/no new autopay draw/i)])
+  })
+  it('its renewal row moves to the last day and keeps its status, as every other way of ending a lease leaves it', async () => {
+    await sb.pg.exec(`INSERT INTO renewals (lease_id, expiration_date, status) VALUES ('${uid(5, 0)}', '${LEASES[0].end}', 'tracking')`)
+    const f = endedFile(0)
+    await load(f, { [lease(await preview(f), 0).key]: { fields: { status: 'file' } } })
+    expect(await rows(`SELECT expiration_date::text e, status FROM renewals`)).toEqual([{ e: monthEnd(-2), status: 'tracking' }])
+    expect(await rows(`SELECT 1 FROM critical_dates WHERE lease_id = '${uid(5, 0)}'`)).toEqual([])
+  })
   it('the database lets a load end a lease only after its last day, and set no other status', async () => {
     const call = async (id: string, row: object) => (await sb.pg.query<{ s: string }>('SELECT company_load_state() s').then(async ({ rows: [{ s }] }) => sb.pg.query('SELECT apply_company_load($1::jsonb)', [JSON.stringify({ state: s, loaded_by: 'x@example.com', plan_hash: 'a'.repeat(64), files: [], items: [], ops: [{ op: 'update', table: 'leases', id, row }] })]).then(() => 'ok', (e: Error) => e.message)))
     expect(await call(uid(5, 0), { status: 'expired' })).toMatch(/may not write leases.status/)
