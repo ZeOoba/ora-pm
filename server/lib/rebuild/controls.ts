@@ -176,14 +176,20 @@ export function checkControls(setup: Setup, r: RebuildResult): ControlCheck[] {
         const { account, side, period } = fs[0]
         const props = p.properties ?? fs.flatMap((f) => (f.property ? [f.property] : []))
         const blind = props.length > 0 && !isWhole(c, props)
-        const ls = r.entries.filter((e) => e.company === c.id && e.date >= period.from && e.date <= period.to).flatMap((e) => e.lines).filter((l) => l.account === account)
-        const found = ls.reduce((s, l) => s + l.debit_cents - l.credit_cents, 0) * (side === 'debit' ? 1 : -1)
+        let ls = r.entries.filter((e) => e.company === c.id && e.date >= period.from && e.date <= period.to).flatMap((e) => e.lines).filter((l) => l.account === account)
+        const sumOf = (xs: typeof ls) => xs.reduce((s, l) => s + l.debit_cents - l.credit_cents, 0) * (side === 'debit' ? 1 : -1)
         const all = fs.reduce((s, f) => s + (f.side === side ? f.amount_cents : -f.amount_cents), 0)
         // The same total printed twice is one total, unless the books have both.
-        const twice = fs.length > 1 && fs.every((f) => f.side === side && f.amount_cents === fs[0].amount_cents && f.property === fs[0].property) && Math.abs(found - all) > Math.abs(found - fs[0].amount_cents)
+        const twice = fs.length > 1 && fs.every((f) => f.side === side && f.amount_cents === fs[0].amount_cents && f.property === fs[0].property) && Math.abs(sumOf(ls) - all) > Math.abs(sumOf(ls) - fs[0].amount_cents)
+        // A manager's report totals what went through the manager. What the company paid or received itself is no difference.
+        const held = p.kind === 'manager_statement' ? c.managers.find((m) => m.key === p.subject)?.account : undefined
+        const through = held ? r.entries.filter((e) => e.company === c.id && e.date >= period.from && e.date <= period.to && e.lines.some((l) => l.account === held)).flatMap((e) => e.lines).filter((l) => l.account === account) : null
+        const stated_cents = twice ? fs[0].amount_cents : all
+        if (through && sumOf(ls) !== stated_cents && Math.abs(sumOf(through) - stated_cents) < Math.abs(sumOf(ls) - stated_cents)) ls = through
+        const found = sumOf(ls)
         const rounded = ls.map((l) => ({ cents: l.debit_cents + l.credit_cents, each: Math.max(0, ...l.parts.map((x) => r.rounding.get(x.fact) ?? 0)) })).filter((x) => x.each > 0)
         finish({
-          facts: fs.map((f) => f.id), against: 'books', type: side, category: null, account, property: fs.length === 1 ? fs[0].property ?? null : null, from: period.from, to: period.to, stated_cents: twice ? fs[0].amount_cents : all, found_cents: found,
+          facts: fs.map((f) => f.id), against: 'books', type: side, category: null, account, property: fs.length === 1 ? fs[0].property ?? null : null, from: period.from, to: period.to, stated_cents, found_cents: found,
           rounding_cents: roundingAllowance([...(each ? (twice ? fs.slice(0, 1) : fs).map((f) => f.amount_cents) : []), ...rounded.map((x) => x.cents)], Math.max(each, ...rounded.map((x) => x.each))), missing_months: monthRange(monthOf(period.from < start ? start : period.from), monthOf(period.to)).filter(short), sure: false,
         }, account, blind)
       }

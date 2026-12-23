@@ -7,7 +7,7 @@
 //   * The other side of an unknown amount is never worked out as "whatever is left".
 import { isControl, placeOf, roundingAllowance, type Company, type Fact, type Setup } from './facts'
 import type { CoverageMonth } from './coverage'
-import { ALREADY_STATED, addDays, monthOf, monthRange, type RebuildResult } from './engine'
+import { ALREADY_STATED, LENDER_RETURNED, addDays, monthOf, monthRange, type RebuildResult } from './engine'
 import { covers, propertiesOf } from './controls'
 import { lastDay } from './ledger'
 import { nameKey, named, sayNobody } from './names'
@@ -235,7 +235,7 @@ export function gaps(setup: Setup, r: RebuildResult, months: CoverageMonth[]): {
       return !!f && 'date' in f && f.date >= addDays(from, -7) && f.date <= to
         && (f.type === 'loan_payment' ? cents === -f.total_cents : f.type === 'manager_remittance' ? cents === f.amount_cents : f.type === 'owner_record' && cents === (f.kind === 'contribution' ? f.amount_cents : -f.amount_cents))
     })
-    const viaBank = new Map(r.unposted.filter((u) => u.company === c.id).flatMap((u) => { const f = r.facts.get(u.fact)!; return f.type === 'manager_remittance' || f.type === 'loan_payment' ? [[f.id, f.date] as const] : [] }))
+    const viaBank = new Map(r.unposted.filter((u) => u.company === c.id).flatMap((u) => { const f = r.facts.get(u.fact)!; return f.type === 'manager_remittance' || f.type === 'loan_payment' || (f.type === 'escrow_payment' && u.reason.startsWith(LENDER_RETURNED)) ? [[f.id, f.date] as const] : [] }))
     /** A bank line that names this manager or lender, about then, and that nothing explains. */
     const unclear = (fact: string, date: string) => {
       const subject = mine.find((p) => fact.startsWith(`${p.id}:`))?.subject
@@ -299,7 +299,8 @@ export function gaps(setup: Setup, r: RebuildResult, months: CoverageMonth[]): {
         const books = entries.reduce((s, x) => s + (x.date <= e ? x.lines.reduce((n, l) => n + (l.account === b.account ? l.debit_cents - l.credit_cents : 0), 0) : 0), 0)
         // A payment its sender reports and the bank has not shown yet: on its way until the statement that hides it.
         // With no report for the month end, a payment the bank shows (or may hide) soon after may already have left. Only the report says when.
-        let blurred = b.kind === 'manager_statement' && !days.has(e) && (Array.from({ length: 10 }, (_, n) => addDays(e, n + 1)).some((d) => d <= lastDay(setup.through) && !bankDay(d)) || unreported(b.account, b.subject, e))
+        const nearHole = Array.from({ length: 10 }, (_, n) => addDays(e, n + 1)).some((d) => d <= lastDay(setup.through) && !bankDay(d))
+        let blurred = b.kind === 'manager_statement' && !days.has(e) && (nearHole || unreported(b.account, b.subject, e))
         const pending = (id: string) => {
           const date = viaBank.get(id)
           if (!waitingForever.has(id)) {
@@ -317,9 +318,14 @@ export function gaps(setup: Setup, r: RebuildResult, months: CoverageMonth[]): {
         const left = paper - books - onTheWay
         // The balance itself was already compared with the books; only the lines between it and month end can add to that.
         const t = r.tieouts.find((x) => x.fact === p.fact)
+        const sent = rounds.reduce((s, l) => { const on = r.postedOn.get(l.id); return s + ((l.date <= e) !== (!!on && on <= e) && (l.date <= e || on) ? l.rounding! : 0) }, 0)
         const slack = t ? (t.unexplained_cents ? p.rounding : t.rounding_cents) + allowed([e, p.date].sort()[0], [e, p.date].sort()[1]) : allowed('0000-01-01', e, p)
         const fits = Math.abs(left) <= slack
-        return blurred ? null : { carried: !after, once: !near(p).some((q) => meets(p, q)), cents: fits ? 0 : left, fact: p.fact, rounding: fits ? Math.max(slack, p.rounding && Math.abs(left) + p.rounding) : slack }
+        // The report does not add up, and money left this manager soon after: a payment may be the line not read, and then it was still on its way.
+        if (!fits && b.kind === 'manager_statement' && (nearHole || unreported(b.account, b.subject, e))) blurred = true
+        // Counted back from the first balance there is: a line skipped on that very paper would be in the amount.
+        const alone = !!after && p.date !== e && !printed.some((q) => q.date <= e)
+        return blurred ? null : { carried: !after, once: alone || !near(p).some((q) => meets(p, q)), cents: fits ? 0 : left, fact: p.fact, rounding: fits ? Math.max(slack, (p.rounding || sent) && Math.abs(left) + p.rounding + sent) : slack }
       })
     }
 
@@ -355,7 +361,8 @@ export function gaps(setup: Setup, r: RebuildResult, months: CoverageMonth[]): {
         const during = (a: string | undefined, n: number | null) => (turn && a && n !== null && ['income', 'expense'].includes(type.get(a) ?? '')
           ? [...effect(a, null, h!.first, turn, h!.last), ...effect(a, n, addDays(turn, -1))] : effect(a, n, h ? h.last : date, null, f.type === 'bill' && f.service_to ? f.service_to : undefined))
         // A closing has several lines for one account, so the one not read may belong with one that was.
-        const about = f.type === 'closing_line' && / do not balance/.test(u.reason) ? { about: true as const } : {}
+        // The lines of an opening sheet or a CPA entry that do not add up may each be the misread one.
+        const about = (f.type === 'closing_line' || f.type === 'cpa_line' || f.type === 'opening_line') && / do not balance/.test(u.reason) ? { about: true as const } : {}
         together(`${s.document}|${u.reason}`, { month: u.month, status: /different|copy|already states/.test(u.reason) ? 'conflicting' : 'not_posted', paper: `${cited}: ${u.reason}; needs ${u.needs}`, document: s.document, effects: wouldPost(c, r, f).map(([a, n]) => [a, u.reason === ALREADY_STATED ? null : n] as const).flatMap(([a, n]) => during(a, n)).map((e) => (e.amount_cents === null ? e : { ...e, ...about })).concat(h && monthOf(h.first) < monthOf(h.last) ? unknown(wouldPost(c, r, f).map(([a]) => a), h.first, h.last) : []), unplaced: [] }, u.amount_cents)
         continue
       }
@@ -370,10 +377,12 @@ export function gaps(setup: Setup, r: RebuildResult, months: CoverageMonth[]): {
       let accounts: (string | undefined)[] = []
       let needs = u.needs
       let early = false
+      /** An invoice of the same payee that nothing paid. It stays in payables by its own amount, not by this one. */
+      let owing: Fact | undefined
       if (affiliate) accounts = [c.roles.due_from_affiliates, c.roles.due_to_affiliates]
       else if (manager) { accounts = [manager.account]; needs = `the ${manager.name} statement for ${monthOf(date)}` }
       else if (lender.length && out) { accounts = lender.flatMap((l) => [l.principal_account, l.escrow_account, c.roles.loan_interest, c.roles.loan_fees]); needs = `the ${lender[0].lender} statement for ${monthOf(date)}` }
-      else if (vendors.length && out) { accounts = vendors.flatMap((v) => wouldPost(c, r, v).map(([a]) => a)).filter((a) => a !== c.roles.payable && !c.managers.some((m) => m.account === a)); early = true; needs = `the ${vendors[0].vendor} invoice behind it` }
+      else if (vendors.length && out) { accounts = vendors.flatMap((v) => wouldPost(c, r, v).map(([a]) => a)).filter((a) => a !== c.roles.payable && !c.managers.some((m) => m.account === a)); early = true; needs = `the ${vendors[0].vendor} invoice behind it`; owing = c.basis === 'accrual' ? vendors.find((v) => v.type === 'bill' && r.unpaid.includes(v.id) && r.postedOn.has(v.id) && v.date <= addDays(date, 10) && v.date >= addDays(date, -180)) : undefined; if (owing) needs += `: one for ${usd(owing.amount_cents)} is in the books unpaid, and one of the two amounts may be misread` }
       else if (tenants.length) accounts = tenants.flatMap((x) => wouldPost(c, r, x).map(([a]) => a)).filter((a) => !c.managers.some((m) => m.account === a))
       else if (/\b(title|settlement|closing|earnest)\b/i.test(text)) { accounts = accountsOf('closing_statement', null); needs = 'the closing statement behind it' }
       else if (out && /insur|\bins\b|mutual|assurance|indemnity/i.test(text)) { accounts = accountsOf('insurance_bill', null).filter((a) => a !== c.roles.payable); early = true; needs = 'the insurance bill behind it' }
@@ -392,7 +401,7 @@ export function gaps(setup: Setup, r: RebuildResult, months: CoverageMonth[]): {
       const feeEarlier = c.basis === 'accrual' && lender.length > 0 && out && !affiliate && !manager && !facts.some((x) => x.type === 'loan_payment' && x.total_cents === -f.amount_cents) ? unknown([c.roles.loan_fees, c.roles.payable], addDays(date, -60), date) : []
       const bank = c.bank_accounts.find((b) => mine.some((p) => p.subject === b.key && u.fact.startsWith(`${p.id}:`)))?.account
       together(`${sayNobody(text) || u.fact}|${out}|${needs}`, { month: u.month, status: 'not_posted', paper: `${cited} ("${text}"): ${u.reason}; needs ${needs}`, document: s.document,
-        effects: [...feeEarlier, ...effect(bank, f.amount_cents, date), ...unknown(accounts, since, null, rule && accounts.includes(rule.expense) ? lastDay(setup.through) : early && accounts.includes(c.roles.prepaid) ? addDays(date, 366) : date), ...(early && since < date ? unknown([c.roles.payable], since, date) : [])], unplaced: [{ amount_cents: -f.amount_cents, from: since < start ? start : since, to: null }] }, u.amount_cents)
+        effects: [...feeEarlier, ...effect(bank, f.amount_cents, date), ...unknown(accounts, since, null, rule && accounts.includes(rule.expense) ? lastDay(setup.through) : early && accounts.includes(c.roles.prepaid) ? addDays(date, 366) : date), ...(owing ? unknown([c.roles.payable], since) : early && since < date ? unknown([c.roles.payable], since, date) : [])], unplaced: [{ amount_cents: -f.amount_cents, from: since < start ? start : since, to: null }] }, u.amount_cents)
     }
     // An opening sheet, a CPA entry or a closing balances on paper. When the lines read do not, one was skipped or misread, and by how much is known.
     for (const p of mine) {
@@ -426,9 +435,12 @@ export function gaps(setup: Setup, r: RebuildResult, months: CoverageMonth[]): {
     // ── Papers nobody listed as expected, but whose absence shows ────────────────────────────
     // A building is depreciated every year, and only the CPA says how much.
     for (const y of new Set(monthRange(c.books_from, setup.through).map((m) => m.slice(0, 4)))) {
-      if (`${y}-12` > setup.through || seen.has(`cpa_schedule|null|${y}`) || mine.some((p) => p.kind === 'cpa_schedule' && p.period_start <= `${y}-12-31` && p.period_end >= `${y}-01-01`)) continue
+      if (`${y}-12` > setup.through || seen.has(`cpa_schedule|null|${y}`) ) continue
+      const has = mine.some((p) => p.kind === 'cpa_schedule' && p.period_start <= `${y}-12-31` && p.period_end >= `${y}-01-01`)
+      // A schedule that is here and shows no depreciation: the line may not have been read.
+      if (has && entries.some((e) => e.kind !== 'opening' && e.date.startsWith(y) && e.lines.some((l) => l.account === c.roles.accumulated_depreciation || l.account === c.roles.depreciation))) continue
       const holds = [c.categories.building, c.roles.accumulated_depreciation].some((a) => a && entries.reduce((s, e) => s + (e.date <= `${y}-12-31` ? e.lines.reduce((n, l) => n + (l.account === a ? l.debit_cents - l.credit_cents : 0), 0) : 0), 0) !== 0)
-      if (holds) add({ month: `${y}-12`, status: 'missing', paper: `cpa schedule for ${y}: the company owns a building and nothing states its depreciation or the year-end entries`, document: null,
+      if (holds) add({ month: `${y}-12`, status: 'missing', paper: `cpa schedule for ${y}: the company owns a building and nothing ${has ? 'read from it states its depreciation' : 'states its depreciation or the year-end entries'}`, document: null,
         effects: unknown([...accountsOf('cpa_schedule', null), ...Object.values(c.categories), ...c.accounts.filter((a) => a.type === 'expense').map((a) => a.name)], `${y}-12-01`, null, `${y}-12-31`), unplaced: [] })
     }
     // Cash basis: a tenant paid something else than its lease charges, and all of it was put to the one charge the lease shows.
@@ -546,7 +558,7 @@ export function gaps(setup: Setup, r: RebuildResult, months: CoverageMonth[]): {
     }
 
     // What a commission not in the books would have been spread to is missing with it.
-    if (rule && commissionOpen) for (const g of list) for (const e of g.effects.filter((x) => x.account === rule.asset && x.amount_cents === null)) if (!g.effects.some((x) => x.account === rule.expense && x.from <= e.from)) g.effects.push({ ...e, account: rule.expense, lasts: lastDay(setup.through) })
+    if (rule) for (const g of list) for (const e of g.effects.filter((x) => x.account === rule.asset && x.amount_cents === null)) if (!g.effects.some((x) => x.account === rule.expense && x.from <= e.from)) g.effects.push({ ...e, account: rule.expense, lasts: lastDay(setup.through) })
     for (const x of spoken) { const g = list.find((y) => y.status !== 'does_not_agree' && y.paper.startsWith('manager statement') && x.months.some((k) => y.months.includes(k))) ?? list.find((y) => x.months.some((k) => y.months.includes(k))); if (g && !g.paper.includes(x.note)) g.paper += `; ${x.note}` }
     for (const { gap, count, total } of groups.values()) if (count > 1) gap.paper += ` (${count} lines like it, ${usd(total)} in all)`
 
@@ -555,6 +567,11 @@ export function gaps(setup: Setup, r: RebuildResult, months: CoverageMonth[]): {
     const odd = new Map<string, string>()
     /** The first rounded amount in each account. */
     const roundedFrom = [...entries.filter((x) => x.lines.some((l) => l.parts.some((p) => r.rounding.has(p.fact)))).reduce((s, x) => { for (const l of x.lines) if (l.parts.some((p) => r.rounding.has(p.fact)) && !(s.get(l.account)! <= x.date)) s.set(l.account, x.date); return s }, new Map<string, string>())].map(([account, date]) => ({ account, date }))
+    /** A loan's first balance that the opening one does not lead to: how the payment was split may be what was misread. */
+    const splitWrong = (account: string, month: string) => {
+      const l = c.loans.find((x) => x.principal_account === account || x.escrow_account === account)
+      return l && opened.has(account) && entries.some((e) => e.kind === 'loan_payment' && e.lines.some((x) => x.account === account)) ? unknown(accountsOf('loan_statement', l.key).filter((a) => a !== account && a !== c.roles.payable), `${month}-01`) : []
+    }
     const opened = new Set(entries.filter((e) => e.kind === 'opening' || e.kind === 'closing').flatMap((e) => e.lines.map((l) => l.account)))
     for (const month of monthRange(c.books_from, setup.through)) {
       const e = lastDay(month)
@@ -586,9 +603,10 @@ export function gaps(setup: Setup, r: RebuildResult, months: CoverageMonth[]): {
           if (!by.size) {
             // Nothing else says why, so the statement itself is the paper that disagrees.
             const src = r.facts.get(v.fact)!.source
-            const id = odd.get(account) ?? (add({ month, status: 'does_not_agree', paper: `${src.document} ${placeOf(src)}: it states a balance the books do not reach, ${v.rounding || v.once || v.carried ? 'about ' : ''}${usd(v.cents)} apart on ${account}, ${opened.has(account) ? 'and no paper says why' : 'and the books have no opening balance for it; an opening entry is probably missing'}`, document: src.document, effects: v.rounding || v.once || v.carried ? unknown([account], `${month}-01`, null, lastDay(setup.through)) : effect(account, v.cents, `${month}-01`), unplaced: [] }), list[list.length - 1].id)
+            const id = odd.get(account) ?? (add({ month, status: 'does_not_agree', paper: `${src.document} ${placeOf(src)}: it states a balance the books do not reach, ${v.rounding || v.once || v.carried ? 'about ' : ''}${usd(v.cents)} apart on ${account}, ${opened.has(account) ? 'and no paper says why' : 'and the books have no opening balance for it; an opening entry is probably missing'}`, document: src.document, effects: [...(v.rounding || v.once || v.carried ? unknown([account], `${month}-01`, null, lastDay(setup.through)) : effect(account, v.cents, `${month}-01`)), ...splitWrong(account, month)], unplaced: [] }), list[list.length - 1].id)
             odd.set(account, id)
             by.add(id)
+            for (const x of splitWrong(account, month)) if (!checked.has(x.account) && !sums.has(x.account)) sums.set(x.account, { amount: null, gaps: new Set([id]) })
           }
           sums.set(account, v.rounding || v.once || v.carried ? { amount: null, about: v.cents, gaps: by } : { amount: v.cents, gaps: by })
         }

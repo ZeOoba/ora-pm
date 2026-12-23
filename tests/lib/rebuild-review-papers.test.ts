@@ -98,12 +98,12 @@ describe('never called proved when it is not', () => {
     expect(x.at('2023-02').accounts.find((a) => a.account === 'Held by Marlin')!.grade).toBe('not_proved')
   })
   it('an exact amount on an account that also holds rounded ones', () => {
-    // The loan payment has no statement, so its interest is unknown; the skipped deposit of rent paid to the bank is known.
+    // The entry waits because its two lines carry different dates. What it would do to an exact account is exact.
     const x = run([pl('2023-12', [['rent', 200000]], WHOLE, [held('2023-12', 0, 'opening'), held('2023-12', 200000)]), pl('2024-01', [['rent', 200000]], WHOLE, [held('2024-01', 400000)]),
-      doc('cpa', 'cpa_schedule', '2023-12-31', '2023-12-31', [{ type: 'cpa_line', entry: 'a', date: '2023-12-31', account: 'Interest', side: 'debit', amount_cents: 12345, description: 'Accrued interest' }, { type: 'cpa_line', entry: 'a', date: '2023-12-31', account: 'AP', side: 'credit', amount_cents: 12344, description: 'Accrued interest' }])],
+      doc('cpa', 'cpa_schedule', '2023-12-31', '2023-12-31', [{ type: 'cpa_line', entry: 'a', date: '2023-12-31', account: 'Interest', side: 'debit', amount_cents: 12345, description: 'Accrued interest' }, { type: 'cpa_line', entry: 'a', date: '2023-12-30', account: 'AP', side: 'credit', amount_cents: 12345, description: 'Accrued interest' }])],
     { ...noBank, books_from: '2023-12', managers: [{ key: 'marlin', name: 'Marlin Realty Mgmt', account: 'Held by Marlin', from: '2023-12' }] }, '2024-01')
     expect(x.at('2024-01').corrections.find((c) => c.account === 'RE')).toMatchObject({ amount_cents: null, about_cents: 12345 })
-    expect(x.at('2024-01').corrections.find((c) => c.account === 'AP')).toMatchObject({ amount_cents: -12344 })
+    expect(x.at('2024-01').corrections.find((c) => c.account === 'AP')).toMatchObject({ amount_cents: -12345 })
     expect(x.at('2024-01').accounts.find((a) => a.account === 'RE')!.why).toMatch(/about \$123\.45 debit is missing/)
   })
 })

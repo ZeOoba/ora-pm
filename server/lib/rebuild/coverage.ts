@@ -1,5 +1,5 @@
 // Source-paper rebuild: which papers each company-month has, and what a missing one prevents.
-import { isControl, placeOf, type Company, type Setup } from './facts'
+import { isControl, placeOf, type Company, type Paper, type Setup } from './facts'
 import { covers, liveProperties, readInFull } from './controls'
 import { ASSUMED_BANK, addDays, monthOf, monthRange, type RebuildResult } from './engine'
 import { gaps, type MonthGaps } from './gaps'
@@ -65,6 +65,30 @@ function dayGaps(spans: { from: string; to: string }[], from: string, to: string
   return open.length ? (open[0] === open[open.length - 1] ? open[0] : `${open[0]} to ${open[open.length - 1]}`) : null
 }
 
+/** An account that held nothing on its last day, in the last month the setup lists it: nothing comes after. */
+const ended = (c: Company, p: Paper, on: string) => [...c.bank_accounts, ...c.managers].some((x) => x.key === p.subject && x.to === monthOf(on) && p.period_end === lastDay(x.to)) && p.facts.every((f) => (!('when' in f) || f.when !== 'closing' || f.amount_cents === 0) && (!('date' in f) || f.date <= on))
+
+/**
+ * A lender's statement can run from the 21st to the 20th, so one in the folder does not mean the whole month is. Days no
+ * statement covers are fine only where the next balance the lender prints is the one the books reach.
+ */
+function unseenLoanDays(c: Company, r: RebuildResult, subject: string, usable: Paper[], from: string, to: string): string | null {
+  const days = usable.length ? dayGaps(usable.map((p) => ({ from: p.period_start, to: p.period_end })), from, to) : null
+  if (!days) return null
+  const l = c.loans.find((x) => x.key === subject)!
+  const last = days.slice(-10)
+  const agrees = (account: string | undefined) => {
+    const ties = r.tieouts.filter((t) => t.company === c.id && t.subject === subject && !t.stated && t.accounts[0] === account)
+    const next = ties.filter((t) => t.date >= last).sort((a, b) => (a.date < b.date ? -1 : 1))[0]
+    return !account || (!!next && !next.unexplained_cents)
+  }
+  // The first statement of a loan may begin after the first of its month.
+  const begins = monthOf(from) === l.from && days.startsWith(from) && !usable.some((p) => p.period_start < from) && usable.some((p) => p.period_end >= to)
+  // And its last one may stop at the payoff.
+  const ends = monthOf(from) === l.to && days.endsWith(to) && usable.some((p) => p.period_start <= from)
+  return begins || ends || (agrees(l.principal_account) && agrees(l.escrow_account)) ? null : days
+}
+
 export function coverage(setup: Setup, r: RebuildResult): CoverageMonth[] {
   const months = monthsAlone(setup, r)
   const g = gaps(setup, r, months)
@@ -95,14 +119,14 @@ function monthsAlone(setup: Setup, r: RebuildResult): CoverageMonth[] {
     const days = everyDay && usable.length ? dayGaps(usable.map((p) => ({ from: p.period_start, to: p.period_end })), from, to) : null
     // Papers that come one property at a time: every property needs its own.
     const without = kind === 'manager_statement' && usable.length && !days ? liveProperties(c, from.slice(0, 7)).filter((x) => !covers(c, usable, from, to, x)) : []
-    const gap = days ?? (without.length ? `property ${without.join(', ')}` : null)
+    const gap = days ?? (kind === 'loan_statement' ? unseenLoanDays(c, r, subject!, usable, from, to) : null) ?? (without.length ? `property ${without.join(', ')}` : null)
     // Without its closing balance a statement cannot prove that every line was read.
     const closing = (p: (typeof usable)[number]) => p.facts.flatMap((f) => ('when' in f && f.when === 'closing' ? [f.date] : [])).sort().pop()
     // It does not matter which paper prints it: a later one, or the year report, shows the same.
     const shown = kind === 'manager_statement' && inFull(c, subject!).has(from.slice(0, 7))
     const unproved = everyDay && !shown && usable.some((p) => !closing(p))
     // Lines after the last balance could be missing and nothing would show it.
-    const early = everyDay && !shown ? usable.find((p) => (closing(p) ?? p.period_end) < p.period_end) : undefined
+    const early = everyDay && !shown ? usable.find((p) => (closing(p) ?? p.period_end) < p.period_end && !ended(c, p, closing(p)!)) : undefined
     const escrowOnly = kind === 'loan_statement' && usable.length > 0 && !usable.some((p) => p.facts.some((f) => f.type === 'loan_payment' || (f.type === 'loan_balance' && f.principal_cents !== undefined)))
     const status = !ps.length ? 'missing' : !usable.length ? 'unreadable' : gap || unproved || early || escrowOnly || (everyDay ? readable.length < usable.length : !readable.length) ? 'partial' : 'present'
     const detail = status === 'missing' ? 'not in the folder'
