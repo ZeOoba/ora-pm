@@ -17,12 +17,12 @@ paymentsRouter.get('/', async (c) => {
     defaultDir: 'desc',
   })
   const base = db.from('payments').select('*, leases(tenant_id, tenants(name))', { count: 'exact' })
-  const { data, error, count } = await (leaseId ? base.eq('lease_id', leaseId) : base)
+  const { data, error, count, status: httpStatus } = await (leaseId ? base.eq('lease_id', leaseId) : base)
     .order(lq.sort, { ascending: lq.ascending })
     .order('id')
     .range(...lq.range!)
   if (error) {
-    return listErrorResponse(c, error, 'Failed to load payments', () => {
+    return listErrorResponse(c, error, httpStatus, 'Failed to load payments', () => {
       const head = db.from('payments').select('id', { count: 'exact', head: true })
       return leaseId ? head.eq('lease_id', leaseId) : head
     })

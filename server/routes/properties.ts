@@ -16,12 +16,12 @@ propertiesRouter.get('/', async (c) => {
     searchColumns: ['name', 'city', 'entity_llc'],
   })
   const applyFilters = <Q extends { or(f: string): Q }>(q: Q): Q => (lq.searchFilter ? q.or(lq.searchFilter) : q)
-  const { data, error, count } = await applyFilters(db.from('properties').select('*', { count: 'exact' }))
+  const { data, error, count, status: httpStatus } = await applyFilters(db.from('properties').select('*', { count: 'exact' }))
     .order(lq.sort, { ascending: lq.ascending })
     .order('id')
     .range(...lq.range!)
   if (error) {
-    return listErrorResponse(c, error, 'Failed to load properties', () =>
+    return listErrorResponse(c, error, httpStatus, 'Failed to load properties', () =>
       applyFilters(db.from('properties').select('id', { count: 'exact', head: true })))
   }
   return c.json({ data, total: count ?? 0 })
