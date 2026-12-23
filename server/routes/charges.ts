@@ -67,6 +67,8 @@ chargesRouter.post('/', async (c) => {
     .insert({ ...parsed.data, idempotency_key: idempotencyKey })
     .select()
     .single()
+  // Each key is taken once: a retry after a lost answer, or a second correction of one voided charge (0058).
+  if (error?.code === '23505' && parsed.data.idempotency_key) return c.json({ error: 'This charge was already added. Nothing was added twice.' }, 409)
   if (error) return dbError(c, error, 'Failed to create charge')
   return c.json({ data }, 201)
 })

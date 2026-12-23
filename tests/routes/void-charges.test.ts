@@ -2,6 +2,7 @@
 // Voiding charges through the real app on the real schema (every migration, PGlite).
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import { ledgerToday } from '../../server/lib/gl'
+import { correctionKey } from '../../src/pages/billing/void-helpers'
 import { startPgliteSupabase, type PgliteSupabase } from '../fixtures/pglite-supabase'
 
 vi.mock('../../server/lib/rate-limit', () => ({ checkRateLimit: async () => ({ allowed: true, retryAfterMs: 0 }) }))
@@ -405,6 +406,21 @@ describe('billing', () => {
     expect(await bill(month(0))).toMatchObject({ posted: 0 })
     expect(await owes(co.lease)).toBe(400)
   })
+  it('the corrected amount cannot be billed twice for one voided charge, even from two windows; a locked month stays as it was', async () => {
+    const co = await company()
+    const id = await charge(co.lease, month(1), 1000)
+    await post(co)
+    await lockMonth(co, month(1))
+    await sb.pg.exec(`UPDATE leases SET status = 'expired', end_date = '${monthEnd(month(1))}' WHERE id = '${co.lease}'`)
+    await take([id])
+    const again = (amount: number) => call('/api/charges', { body: { lease_id: co.lease, charge_date: month(1), due_date: month(1), period_start: month(1), period_end: monthEnd(month(1)), type: 'rent', amount, idempotency_key: correctionKey(id) } })
+    expect((await again(850)).status).toBe(201)
+    expect(await again(850)).toMatchObject({ status: 409, error: expect.stringContaining('already added') })
+    expect((await again(900)).status).toBe(409)
+    expect(await owes(co.lease)).toBe(850)
+    await post(co)
+    expect([await bal(co, 'Rent', monthEnd(month(1))), await bal(co, 'Rent'), await bal(co, 'Receivable')]).toEqual([-100000, -85000, 85000])
+  })
   it('autopay does not collect a voided month', async () => {
     const co = await company()
     await bill(month(0))
@@ -416,6 +432,20 @@ describe('billing', () => {
 })
 
 describe('everywhere else', () => {
+  it('no signed-in tenant can read the reason, even if the row rules let them read the charge', async () => {
+    const co = await company()
+    await take([await charge(co.lease, today, 10)])
+    const uid = uuid()
+    // Today a tenant's own login reads no charge at all, only because leases and tenants have no row rule for them.
+    await sb.pg.exec(`INSERT INTO auth.users (id, email) VALUES ('${uid}', 'tenant@example.com'); UPDATE tenants SET auth_user_id = '${uid}' WHERE id = (SELECT tenant_id FROM leases WHERE id = '${co.lease}');
+      CREATE POLICY t_leases ON leases FOR SELECT USING (true); CREATE POLICY t_tenants ON tenants FOR SELECT USING (true);`)
+    const asTenant = (cols: string) => sb.pg.transaction(async (tx) => { await tx.exec(`SET LOCAL ROLE authenticated; SET LOCAL request.jwt.claim.sub = '${uid}'`); return (await tx.query(`SELECT ${cols} FROM charges`)).rows })
+    try {
+      expect(await asTenant('type, amount::float AS amount')).toEqual([{ type: 'rent', amount: 10 }])
+      await expect(asTenant('void_reason')).rejects.toThrow(/permission denied/)
+      await expect(asTenant('*')).rejects.toThrow(/permission denied/)
+    } finally { await sb.pg.exec('DROP POLICY t_leases ON leases; DROP POLICY t_tenants ON tenants') }
+  })
   it('leaves the statement, the aging and the tenant\'s own list', async () => {
     const co = await company()
     const id = await charge(co.lease, day(40), 1000)

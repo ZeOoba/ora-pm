@@ -33,7 +33,8 @@ export function booksWords(p: VoidPreview): string[] {
     const later = on.some((d) => d > p.today) ? ', the first day that is not in a closed month' : ''
     const it = inBooks.length === 1 ? 'It comes' : 'They come'
     const what = p.accounting_basis === 'cash' ? `What the tenant paid of ${inBooks.length === 1 ? 'it' : 'them'} moves to what else they owe, or to prepaid rent,` : `${it} off`
-    out.push(`${some(inBooks.length)} already in the books. ${what} on ${on.map((d) => formatDate(d)).join(' and ')}${later}, the next time tenant activity is posted. Earlier months do not change.`)
+    if (p.accounting_basis === 'cash' && inBooks.every((c) => c.paid_cents === 0)) out.push(`${some(inBooks.length)} already in the books, but nothing of ${inBooks.length === 1 ? 'it' : 'them'} was paid, so on a cash basis no figure changes there.`)
+    else out.push(`${some(inBooks.length)} already in the books. ${what} on ${on.map((d) => formatDate(d)).join(' and ')}${later}, the next time tenant activity is posted. Earlier months do not change.`)
   }
   const waiting = p.charges.filter((c) => c.books === 'not_posted').length
   if (waiting) out.push(`${some(waiting)} not in the books yet. If a month that ended before today is still to be posted, that month shows ${waiting === 1 ? 'it, and it comes' : 'them, and they come'} off on ${formatDate(p.today)}.`)
@@ -62,3 +63,5 @@ export const canPick = (c: Charge) => c.voided_at === null
 export const chargedAfter = (rows: Charge[], day: string) => rows.filter((c) => canPick(c) && !!day && c.charge_date > day)
 /** charge_voids is one row per charge; PostgREST gives it as an object. */
 export const voidedBy = (c: Charge) => (Array.isArray(c.charge_voids) ? c.charge_voids[0] : c.charge_voids)?.voided_by ?? null
+/** One correction per voided charge, ever: the database takes each key once, so a second window or a retry cannot bill it twice. */
+export const correctionKey = (chargeId: string) => `corrected:${chargeId}`

@@ -11,7 +11,7 @@ import { Field } from '../../components/form/Field'
 import { TextInput } from '../../components/form/inputs'
 import { cleanAmount } from '../deposits/deposit-helpers'
 import { chargeTypeLabel } from './charge-columns'
-import { balanceWords, booksWords, chargeWords, PAGE_NAMES, paidWords, type VoidPreview, type VoidPreviewCharge, type VoidProblem } from './void-helpers'
+import { balanceWords, booksWords, chargeWords, correctionKey, PAGE_NAMES, paidWords, type VoidPreview, type VoidPreviewCharge, type VoidProblem } from './void-helpers'
 
 const usd = (cents: number) => formatCurrency(cents / 100)
 const alertBox = 'rounded border border-status-danger/30 bg-status-danger/10 p-2 text-sm text-status-danger'
@@ -114,17 +114,29 @@ export function VoidCharges({ chargeIds, onClose }: { chargeIds: string[]; onClo
   )
 }
 
-function Done({ p, onClose }: { p: VoidPreview; onClose: () => void }) {
+export function Done({ p, onClose }: { p: VoidPreview; onClose: () => void }) {
   const [again, setAgain] = useState<VoidPreviewCharge | null>(null)
-  const one = p.charges.length === 1 ? p.charges[0] : null
-  if (again) return <Corrected charge={again} leaseId={p.lease_id} onClose={onClose} />
+  const [added, setAdded] = useState<string[]>([])
+  const chosen = p.charges.filter((c) => !c.late_fee_offered)
+  if (again) return <Corrected charge={again} leaseId={p.lease_id} onBack={() => setAgain(null)} onAdded={() => { if (chosen.length === 1) onClose(); else { setAdded([...added, again.id]); setAgain(null) } }} />
+  const left = chosen.filter((c) => !added.includes(c.id))
   return (
     <div className="space-y-3 text-sm text-foreground">
-      <p>Voided. {p.lease} now {balanceWords(p.balance_after_cents)}.</p>
-      {p.entity_id && p.charges.some((c) => c.comes_off) && <p>Next, <Link className="text-navy underline" to={`/books/ar-posting?entity=${p.entity_id}`}>post tenant activity</Link> to take {one ? 'it' : 'them'} off the books.</p>}
-      {!one && <p>To bill a corrected amount for one of these, void charges one at a time: that offers it.</p>}
+      <p>Voided. {p.lease} {added.length ? 'now has the new charge too' : `now ${balanceWords(p.balance_after_cents)}`}.</p>
+      {p.entity_id && p.charges.some((c) => c.comes_off) && <p>Next, <Link className="text-navy underline" to={`/books/ar-posting?entity=${p.entity_id}`}>post tenant activity</Link> to take {p.charges.length === 1 ? 'it' : 'them'} off the books.</p>}
+      {left.length > 0 && <p>If an amount was wrong, bill the right one now. It is not offered again after you close this.</p>}
+      {chosen.length > 1 && (
+        <ul className="max-h-44 divide-y divide-border overflow-y-auto rounded-md border border-border" aria-label="Voided charges">
+          {left.map((c) => (
+            <li key={c.id} className="flex flex-wrap items-center justify-between gap-2 px-3 py-1.5">
+              <span className="min-w-0 break-words"><span className="text-muted-foreground">{formatDate(c.charge_date)} </span>{chargeWords(chargeTypeLabel(c.type), c.description)}</span>
+              <Button type="button" variant="ghost" onClick={() => setAgain(c)}>Bill a corrected amount</Button>
+            </li>
+          ))}
+        </ul>
+      )}
       <DialogFooter>
-        {one && <Button type="button" variant="ghost" onClick={() => setAgain(one)}>Bill a corrected amount</Button>}
+        {chosen.length === 1 && <Button type="button" variant="ghost" onClick={() => setAgain(chosen[0])}>Bill a corrected amount</Button>}
         <Button type="button" onClick={onClose}>Done</Button>
       </DialogFooter>
     </div>
@@ -132,15 +144,13 @@ function Done({ p, onClose }: { p: VoidPreview; onClose: () => void }) {
 }
 
 /** The same charge with another amount, as a new manual charge. */
-function Corrected({ charge: c, leaseId, onClose }: { charge: VoidPreviewCharge; leaseId: string; onClose: () => void }) {
+function Corrected({ charge: c, leaseId, onBack, onAdded }: { charge: VoidPreviewCharge; leaseId: string; onBack: () => void; onAdded: () => void }) {
   const qc = useQueryClient()
   const [amount, setAmount] = useState('')
-  // One key per form, so a retry after a lost answer cannot bill twice.
-  const [key] = useState(() => `manual:${crypto.randomUUID()}`)
   const clean = amount.trim() ? cleanAmount(amount) : null
   const save = useMutation<unknown, Error>({
-    mutationFn: () => api.post('/charges', { lease_id: leaseId, type: c.type, charge_date: c.charge_date, due_date: c.due_date, period_start: c.period_start, period_end: c.period_end, amount: Number(clean), ...(c.description ? { description: c.description } : {}), idempotency_key: key }),
-    onSuccess: () => { toast.success('Charge added'); void qc.invalidateQueries({ predicate: (x) => x.queryKey[0] !== 'void-preview' }); onClose() },
+    mutationFn: () => api.post('/charges', { lease_id: leaseId, type: c.type, charge_date: c.charge_date, due_date: c.due_date, period_start: c.period_start, period_end: c.period_end, amount: Number(clean), ...(c.description ? { description: c.description } : {}), idempotency_key: correctionKey(c.id) }),
+    onSuccess: () => { toast.success('Charge added'); void qc.invalidateQueries({ predicate: (x) => x.queryKey[0] !== 'void-preview' }); onAdded() },
   })
   const ok = !!clean && Number(clean) > 0
   return (
@@ -151,7 +161,7 @@ function Corrected({ charge: c, leaseId, onClose }: { charge: VoidPreviewCharge;
       </Field>
       {save.isError && <p role="alert" className={alertBox}>{save.error.message}</p>}
       <DialogFooter>
-        <Button type="button" variant="ghost" disabled={save.isPending} onClick={onClose}>Not now</Button>
+        <Button type="button" variant="ghost" disabled={save.isPending} onClick={onBack}>Back</Button>
         <Button type="submit" disabled={!ok || save.isPending}>{save.isPending ? 'Adding…' : 'Add charge'}</Button>
       </DialogFooter>
     </form>

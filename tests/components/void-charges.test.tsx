@@ -16,7 +16,7 @@ vi.mock('../../src/components/ui/dialog', async (orig) => {
 })
 
 import { LeaseCharges } from '../../src/pages/leases/LeaseCharges'
-import { VoidCharges } from '../../src/pages/billing/VoidCharges'
+import { Done, VoidCharges } from '../../src/pages/billing/VoidCharges'
 import { booksWords, centralDay, chargedAfter, chargeWords, paidWords, type VoidPreview, type VoidPreviewCharge } from '../../src/pages/billing/void-helpers'
 import type { Charge } from '../../src/types'
 
@@ -47,6 +47,20 @@ describe('the dialog', () => {
   })
 })
 
+describe('after the void', () => {
+  const done = (charges: VoidPreviewCharge[]) => wrap(createElement(Done, { p: pv({ charges }), onClose: () => {} }))
+  const offers = (out: string) => (out.match(/Bill a corrected amount/g) ?? []).length
+  it('offers a corrected amount for each charge the person chose, also when a late fee went with it', () => {
+    const fee = ch({ id: 'f1', type: 'late_fee', description: 'Late fee', late_fee_offered: true })
+    expect(offers(done([ch()]))).toBe(1)
+    expect(offers(done([ch(), fee]))).toBe(1)
+    const two = done([ch(), ch({ id: 'c2', charge_date: '2026-12-01', description: 'Rent – December 2026' }), fee])
+    expect(offers(two)).toBe(2)
+    expect(two).toContain('Rent – December 2026')
+    expect(two).not.toContain('one at a time') // they are void already, and that is final
+  })
+})
+
 describe('the words', () => {
   it('says where money that had paid it goes', () => {
     expect(paidWords(pv())).toBe('No payment had gone to it.')
@@ -56,7 +70,9 @@ describe('the words', () => {
   })
   it('says how it leaves the books', () => {
     expect(booksWords(pv({ charges: [ch({ comes_off: '2027-01-01' })] }))[0]).toContain('Jan 1, 2027, the first day that is not in a closed month')
-    expect(booksWords(pv({ accounting_basis: 'cash' }))[0]).toContain('prepaid rent')
+    expect(booksWords(pv({ accounting_basis: 'cash', charges: [ch({ paid_cents: 100 })] }))[0]).toContain('prepaid rent')
+    expect(booksWords(pv({ accounting_basis: 'cash' }))[0]).toContain('nothing of it was paid')
+    expect(booksWords(pv({ accounting_basis: 'cash' }))[0]).not.toContain('What the tenant paid')
     expect(booksWords(pv({ charges: [ch({ books: 'not_posted', comes_off: null })] }))[0]).toContain('not in the books yet')
     expect(booksWords(pv({ charges: [ch(), ch({ id: 'c2', books: 'no_company', comes_off: null })] }))).toEqual([expect.stringContaining('One of them is already'), expect.stringContaining('One of them is not in the books')])
   })

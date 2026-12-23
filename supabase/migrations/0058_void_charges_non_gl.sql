@@ -9,8 +9,9 @@
 --   V1. charge_void_preview says what would happen and void_charges does it, from the same function. void_charges
 --       takes its locks first, then compares the token the person saw with the state now: anything different refuses.
 --   V2. One lease at a time, all or nothing.
---   V3. The void is dated now. Who, when and why are kept in charge_voids, one row per charge, insert-only. (Tenants may
---       read their own charges row (0004), so the staff email is not on it. The reason is, as before: 0028 prints it.)
+--   V3. The void is dated now. Who, when and why are kept in charge_voids, one row per charge, insert-only. (0004
+--       means tenants to read their own charges row, so the staff email is not on it. The reason stays there, because
+--       0028 prints it, but no tenant's login may read that column.)
 --   V4. It is final. The ledger already makes it so once the charge is posted (0028); a void made here is final at once,
 --       so that charge_voids and the charge never disagree. A corrected amount is a new charge.
 --   V5. Refused: already voided; a repair charged from a work order; a shared-cost (CAM) true-up; dated on or before a
@@ -24,7 +25,7 @@
 --       made up of it. It looks at automatic fees and at the payments dated before that day.
 --
 -- Locks: the lease's payment lock (0014), lease, company, charges by id: the order 0038 and 0053 use.
--- ORDERING: after 0053 and 0055. Re-runnable. Undo: drop the three functions, the triggers and the table; voids made stay.
+-- ORDERING: after 0053 and 0055. Re-runnable. Undo: drop the functions, the triggers and the table, and GRANT SELECT ON charges TO anon, authenticated; voids made stay.
 
 CREATE TABLE IF NOT EXISTS charge_voids (
   charge_id UUID PRIMARY KEY REFERENCES charges(id),
@@ -277,6 +278,14 @@ END;
 $$;
 
 -- ── Access (0044's pattern) ────────────────────────────────────────────────────────────────────
+-- V3: the page tells staff the tenant is not told why. The app reads as service_role; anyone else signed in may read
+-- every column of charges but void_reason (and only the rows 0004 allows). A column added later is not readable until granted.
+DO $$ BEGIN
+  REVOKE SELECT ON charges FROM PUBLIC, anon, authenticated;
+  EXECUTE 'GRANT SELECT (' || (SELECT string_agg(quote_ident(attname), ', ' ORDER BY attnum) FROM pg_attribute
+    WHERE attrelid = 'public.charges'::regclass AND attnum > 0 AND NOT attisdropped AND attname <> 'void_reason') || ') ON charges TO authenticated';
+END $$;
+
 ALTER TABLE charge_voids ENABLE ROW LEVEL SECURITY;
 REVOKE ALL ON charge_voids FROM PUBLIC, anon, authenticated;
 GRANT SELECT, INSERT ON charge_voids TO service_role;
