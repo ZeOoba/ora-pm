@@ -273,7 +273,7 @@ Expect real papers, with stranger names and layouts, to do worse. Expect the fir
 - A misread of $1 to $3 on a whole-dollar report cannot be seen. It fits inside the rounding.
 - `amounts: "spreadsheet"` is taken on trust. `coverage.md` and `spreadsheet-papers.json` list every paper marked that way.
 - On the accrual basis, a bill nobody has, paid on a bank statement nobody has, is named from the month of the payment. The month of the bill itself may show nothing.
-- After one missing loan statement the balance on the next one gives the missing month's amount as exact. If a line of that next statement was skipped too, the amount is wrong.
+- After one missing loan statement the balance on the next one gives the missing month's amount as exact. If a line of that next statement was skipped too, and no bank line shows it, the amount is wrong.
 - An amount only one paper states, such as a year's depreciation, can be misread and nothing will show it. The month is still tied; the account itself is marked NOT PROVED.
 - Two managers at once, each with its own property: leave `properties` off their reports. With it, each manager's report is said to lack the other's property, and no month is proved.
 - A loan known only by its schedule is never proved, even when a balance the lender prints later agrees with it.

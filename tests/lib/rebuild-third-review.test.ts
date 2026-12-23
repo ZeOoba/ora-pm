@@ -130,6 +130,11 @@ describe('an amount called exact that was wrong', () => {
   it('a new loan before its first statement, when that statement\'s payment was skipped', () => {
     expect(damaged(tansy(rng(1)), 'ridge-2023-06', /loan_payment skipped/).wrong).toEqual([])
   })
+  it('a loan after a missing statement, when the payment on the next statement was skipped too', () => {
+    const w = duo(rng(1), { whole: false })
+    const d = damages(w.papers.find((p) => p.id === 'la-2023-09')!).find((x) => /loan_payment skipped/.test(x.name))!
+    expect(claims(w, swap(w, 'la-2023-09', d.as).filter((p) => p.id !== 'la-2023-08')).wrong).toEqual([])
+  })
   it('escrow money the lender sent back, in the month before the missing bank statement that shows it', () => {
     expect(damaged(tansy(rng(1)), 'op-2023-06', /gone/).wrong).toEqual([])
   })
@@ -142,6 +147,14 @@ describe('a wrong balance nothing named', () => {
     expect(x.gapList.map((g) => g.paper).join()).toMatch(/is in the books unpaid, and one of the two amounts may be misread/)
   })
   it('the cost of a commission whose invoice is missing', () => expect(damaged(tansy(rng(1)), 'lc-1', /gone/).wrong).toEqual([]))
+  it('what only the lost papers held: a payment to a member, a tax the lender paid, an income in no other month', () => {
+    const w = duo(rng(1), { whole: false })
+    const lose = (subject: string, from: string, to: string) => claims(w, w.papers.filter((p) => p.subject !== subject || p.use === 'control' || p.period_start < from || p.period_start > to)).wrong
+    expect(lose('crake', '2023-07-01', '2024-03-31')).toEqual([])
+    expect(lose('lb', '2023-08-01', '2024-04-30')).toEqual([])
+    const late = w.papers.filter((p) => p.id !== 'crake-add-2023-10' && p.id !== 'crake-2024-03' && p.id !== 'crake-add-2024-03')
+    expect(claims(w, late).wrong).toEqual([])
+  })
   it('interest, when the first payment of a loan was split wrongly', () => expect(damaged(tansy(rng(1)), 'harrow-2022-10', /split misread/).wrong).toEqual([]))
 })
 
