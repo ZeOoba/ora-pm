@@ -28,6 +28,84 @@ const conflict = (n: number, over: Record<string, string>) => ({
 })
 const confirmAll = async () => { for (const q of await rows<{ id: string }>('SELECT id FROM record_questions WHERE confirmed_at IS NULL')) expect((await sb.request(`/api/company-data/questions/${q.id}/confirm`, { body: {} })).status).toBe(200) }
 
+describe('an answer in words', () => {
+  it.each(['the newer one', 'not clear', ''])('over a blank charge that two papers give differently waits, instead of billing nothing (%s)', async (value_used) => {
+    const f = only(5)
+    f.leases[0].cam_monthly = ''
+    f.conflicts = [conflict(5, { field: 'cam_monthly', value_a: '300.00', value_b: '400.00', value_used })]
+    const p = await preview(f)
+    expect(lease(p, 5)).toMatchObject({ loads: false, ask: true, disputes: [{ column: 'cam_monthly', picked: null }] })
+    expect(lease(await preview(f, { [lease(p, 5).key]: { picks: { cam_monthly: 1 } } }), 5)).toMatchObject({ loads: true, bill: { after: (LEASES[5].rent + 400) * 100 } })
+  })
+  it.each(['none', 'None: it is part of the rent', 'not billed', '0.00', 'no charge'])('that means nothing is charged (%s) does not wait', async (value_used) => {
+    const f = only(5)
+    f.leases[0].cam_monthly = ''
+    f.conflicts = [conflict(5, { field: 'cam_monthly', value_a: '300.00', value_b: '400.00', value_used })]
+    expect(lease(await preview(f), 5)).toMatchObject({ loads: true, bill: { after: LEASES[5].rent * 100 } })
+  })
+  it('beside a figure on the row uses the row and repeats the words', async () => {
+    const f = only(5)
+    f.leases[0].base_rent_monthly = '1685.00'
+    f.conflicts = [conflict(5, { value_used: 'the newer one' })]
+    const r = lease(await preview(f), 5)
+    expect(r).toMatchObject({ loads: true, bill: { after: 168500 + LEASES[5].cam * 100 } })
+    expect(r.notes.join(' ')).toMatch(/the newer one.*1685\.00/)
+  })
+})
+
+describe('a disagreement that names only a unit', () => {
+  it('called by the other word is not put on the lease of the bay with that number', async () => {
+    const f = only(4, 5)
+    f.units[0].unit = 'Bay 1'; f.leases[0].unit = 'Bay 1'
+    f.units[1].unit = 'Suite 1'; f.leases = [f.leases[0]]
+    f.conflicts = [conflict(4, { record: 'Rent of the suite', property: PROPERTIES[0].paper, unit: 'Suite 1', value_used: '1700.00', owner_must_answer: 'yes', question: 'Which?' })]
+    const p = await preview(f)
+    expect(lease(p, 4).settled).toEqual([])
+    expect(find(p, 'unit', 'Suite 1').settled).toMatchObject([{ question: 'Which?' }])
+  })
+  it.each([['settled', {}], ['not settled', { owner_must_answer: undefined }]])('with two leases, %s: both leases say so', async (_, over) => {
+    const f = only(5)
+    f.leases[0].end = monthEnd(3)
+    f.tenants.push({ ...f.tenants[0], tenant: 'Next Door Pottery', email: '' })
+    f.leases.push({ ...f.leases[0], lease_key: 'later', tenant: 'Next Door Pottery', start: monthStart(4), end: monthEnd(30), base_rent_monthly: '2000.00' })
+    const c = { ...conflict(5, { record: 'Rent of the suite', property: PROPERTIES[0].paper, unit: '106', value_a: '2000.00', value_b: '2100.00', value_used: '2000.00' }), ...over }
+    if (c.owner_must_answer === undefined) delete (c as Record<string, unknown>).owner_must_answer
+    f.conflicts = [c]
+    const p = await preview(f)
+    for (const r of [lease(p, 5), find(p, 'lease', 'Next Door Pottery')]) expect(r.notes.join(' ')).toMatch(/2 leases.*2000\.00.*2100\.00/)
+  })
+})
+
+describe('a question already confirmed', () => {
+  const asked = (over: Record<string, string> = {}) => conflict(5, { value_a: '1685.00', value_b: '1700.00', value_used: '1700.00', owner_must_answer: 'yes', question: 'Did the rent go up?', ...over })
+  it.each([['the question', { question: 'Has the monthly rent gone up?' }], ['the field', { field: 'monthly rent' }], ['the figures', { value_a: '$1,685', value_b: '1,700.00' }], ['the order', { value_a: '1700.00', source_a: 'Rent roll', value_b: '1685.00', source_b: 'Lease' }]])('is not asked again when a later list words %s differently', async (_, over) => {
+    const f = only(5)
+    f.conflicts = [asked()]
+    await load(f)
+    await confirmAll()
+    f.conflicts = [asked(over)]
+    expect((await preview(f)).writes).toBe(0)
+  })
+  it('does not hide another figure that has the same digits', async () => {
+    const f = only(5)
+    f.conflicts = [asked({ field: 'deposit', value_a: '1500.00', value_b: '1600.00', value_used: '1500.00' })]
+    await load(f)
+    await confirmAll()
+    f.conflicts = [asked({ field: 'deposit', value_a: '150000', value_b: '160000', value_used: '150000' })]
+    expect((await preview(f)).writes).toBe(1)
+  })
+  it('does not hide another question about something the app has no column for', async () => {
+    const f = only(5)
+    const open = (question: string) => asked({ field: 'other', value_a: '', value_b: '', value_used: 'as is', question })
+    f.conflicts = [open('Who pays for water?'), open('Is Pat still the guarantor?')]
+    await load(f)
+    expect(await rows('SELECT question FROM record_questions ORDER BY 1')).toEqual([{ question: 'Is Pat still the guarantor?' }, { question: 'Who pays for water?' }])
+    await confirmAll()
+    f.conflicts = [open('Is the sign theirs?')]
+    expect((await preview(f)).writes).toBe(1)
+  })
+})
+
 describe('the names of papers', () => {
   it.each(['Bank account statement 2025-12-31.pdf', 'Escrow_account_2025_12_31.pdf', 'Savings 12-31-2025.pdf', 'EIN letter 2019-05-01.pdf'])('%s: a date is not an account number', async (name) => {
     const f = only(5)

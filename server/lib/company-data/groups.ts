@@ -1,7 +1,7 @@
 // Rows about one thing, brought together: several people read the papers, so one tenant can be in two files.
 // Where they disagree, neither figure is chosen here. PURE.
 import { columnLabel, COLUMNS, readCell, type CellType, type FileKind, type FileRow, type Source, type Value } from './files'
-import { compact, nameKey, placeKey, unitKey } from './match'
+import { compact, nameKey, placeKey, sameUnit, unitKey } from './match'
 
 export type Decision = { /** The company's books, when no paper says. */ basis?: 'accrual' | 'cash'; as?: string; load?: boolean; picks?: Record<string, number>; fields?: Record<string, 'file' | 'keep'> }
 export type Decisions = Record<string, Decision>
@@ -24,6 +24,11 @@ const BILLED = new Set(['start', 'end', 'base_rent_monthly', 'cam_monthly', 'tax
 
 const same = (type: CellType | undefined, a: Value, b: Value) => a === b || (typeof a === 'string' && typeof b === 'string' && type !== 'date' && compact(a) === compact(b))
 const from = (s: Source) => [s.name ?? s.file, s.place].filter(Boolean).join(', ')
+
+/** Billed on top of rent. Blank, they are simply not billed. */
+const CHARGES = new Set(['cam_monthly', 'tax_monthly', 'insurance_monthly', 'other_monthly'])
+/** An answer that says there is no such charge. */
+const NOTHING = /^(?:none|nothing|zero|nil|n\/a|no(?:t)? (?:separate )?(?:charges?|charged|billed|due|cam|tax|insurance))\b/i
 
 /** Columns whose spelling is the thing matched on: differences in it are never a disagreement. */
 const SPELLED: Partial<Record<FileKind, string[]>> = {
@@ -82,12 +87,14 @@ export function attachConflicts(rows: FileRow[], groups: Group[], decisions: Dec
   }
   const loose: LooseConflict[] = []
   const weighed: { g: Group; column: string | null; rows: FileRow[] }[] = []
+  /** Leases on the unit a row spells out. */
+  const placedOn = (c: FileRow['cells']) => groups.filter((g) => g.kind === 'leases' && c.unit && g.cells.unit && sameUnit(String(c.unit), String(g.cells.unit)) && c.property && placeKey(String(c.property)) === placeKey(String(g.cells.property ?? ''))
+    && (!c.tenant || nameKey(String(c.tenant)).core === nameKey(String(g.cells.tenant ?? '')).core))
   const lookup = (r: FileRow): Group[] => {
     const c = r.cells
     const at = (...parts: Value[]) => (parts.every((x) => x !== null && x !== undefined && x !== '') ? index.get(compact(parts.join(' '))) ?? [] : [])
     // The record as named; else the lease, unit, tenant or property the row spells out.
-    const placed = groups.filter((g) => g.kind === 'leases' && c.unit && g.cells.unit && unitKey(String(c.unit)) === unitKey(String(g.cells.unit)) && c.property && placeKey(String(c.property)) === placeKey(String(g.cells.property ?? ''))
-      && (!c.tenant || nameKey(String(c.tenant)).core === nameKey(String(g.cells.tenant ?? '')).core))
+    const placed = placedOn(c)
     // A unit can have two leases, one after the other: with no tenant named, neither is guessed.
     return [...new Set([...at(c.record), ...(placed.length === 1 ? placed : []), ...at(c.property, c.unit), ...at(c.tenant), ...(c.unit || c.tenant ? [] : at(c.property))])]
   }
@@ -98,6 +105,10 @@ export function attachConflicts(rows: FileRow[], groups: Group[], decisions: Dec
     const near = lookup(r)
     const target = near.find((g) => columnFor(g.kind, String(c.field ?? ''))) ?? near[0]
     if (!target) { loose.push({ text: `${text}${c.question ? ` ${c.question}` : ''}`, source: r.source }); continue }
+    if (target.kind !== 'leases' && columnFor('leases', String(c.field ?? ''))) {
+      const either = placedOn(c)
+      if (either.length > 1) for (const g of either) g.notes.push(`The papers disagree about something on this unit, and the list does not say which of its ${either.length} leases it is about: ${text}`)
+    }
     const column = columnFor(target.kind, String(c.field ?? ''))
     const type = column ? COLUMNS[target.kind][column] : null
     const spelled = column ? SPELLED[target.kind]?.includes(column) : false
@@ -140,9 +151,13 @@ export function attachConflicts(rows: FileRow[], groups: Group[], decisions: Dec
   return loose
 }
 
-/** A short name for what a question is about, from its content: a list made again may number its rows differently. */
-function questionKey(c: Record<string, Value>): string {
-  const s = [c.field, c.value_a, c.value_b].map((x) => compact(String(x ?? ''))).join('|')
+/**
+ * A short name for what a question is about, from its content: a list made again may number its rows, spell its figures or
+ * word its question differently. Only the question says what it is about where the app has no such column.
+ */
+function questionKey(c: Record<string, Value>, column: string | null, read: (v: Value) => Value): string {
+  const values = [c.value_a, c.value_b].map((v) => String(read(v) ?? compact(String(v ?? '')))).sort()
+  const s = [column ?? compact(String(c.field ?? '')), ...values, ...(column ? [] : [compact(String(c.question ?? ''))])].join('|')
   if (s.length <= 200) return s
   let h = 0
   for (const ch of s) h = (Math.imul(h, 31) + ch.codePointAt(0)!) | 0
@@ -173,7 +188,9 @@ function settle(g: Group, rows: FileRow[], column: string | null, decisions: Dec
   for (const r of rows) { const used = read(r.cells.value_used); const v = !asks(r.cells) && row !== null ? row : used ?? row; if (v !== null && type && !starts.some((x) => same(type, x, v))) starts.push(v) }
   const given = column ? decisions[g.key]?.picks?.[column] : undefined
   const picked = given !== undefined && options[given] ? given : null
-  const open = starts.length > 1 || (starts.length === 0 && !!dispute)
+  // A charge left blank where two papers each give one is not billed: that needs an answer, unless the answer is "none".
+  const unanswered = column !== null && CHARGES.has(column) && row === null && options.length > 1 && !rows.some((r) => NOTHING.test(String(r.cells.value_used ?? '').trim()))
+  const open = starts.length > 1 || (starts.length === 0 && (!!dispute || unanswered))
   const at = picked ?? (open || !type ? -1 : options.findIndex((o) => same(type, o.value, starts[0] ?? null)))
   if (column) {
     if (dispute) g.disputes.splice(g.disputes.indexOf(dispute), 1)
@@ -186,9 +203,10 @@ function settle(g: Group, rows: FileRow[], column: string | null, decisions: Dec
     const used = read(c.value_used)
     const question = asks(c) ? String(c.question ?? '') || `Which is right for the ${column ? columnLabel(column) : String(c.field ?? 'value')}?` : null
     if (question === null && !open && used !== null && row !== null && type && !same(type, used, row)) g.notes.push(`The list of disagreements used ${String(c.value_used)} for the ${columnLabel(column!)}, but the row says ${rowText}. The row is used.`)
+    if (question === null && !open && used === null && c.value_used !== null && row !== null && type && options.length > 1) g.notes.push(`The list of disagreements says “${String(c.value_used)}” was used for the ${columnLabel(column!)}. The row's own figure, ${rowText}, is used. Check that it is the one meant.`)
     const text = (k: string) => (c[k] === null ? null : String(c[k]))
     g.settled.push({
-      key: questionKey(c), column, label: column ? columnLabel(column) : String(c.field ?? 'a figure'), values: valuesOf(c),
+      key: questionKey(c, column, read), column, label: column ? columnLabel(column) : String(c.field ?? 'a figure'), values: valuesOf(c),
       options: question !== null && !open && options.length > 1 ? options.map(({ text: t, from: f }) => ({ text: t, from: f })) : [], picked: at,
       used: at >= 0 ? options[at].text : String(c.value_used ?? row ?? ''), why: text('why_used'), question, stake: text('money_at_stake'), key_date: text('key_date'), state: question === null ? null : picked !== null ? 'confirmed' : 'new',
     })
