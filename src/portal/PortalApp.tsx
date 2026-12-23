@@ -1,7 +1,7 @@
-import { useState, useEffect } from 'react'
+import { useState, useEffect, useReducer } from 'react'
 import { PortalRouter } from './PortalRouter'
 import { portalSupabase } from './lib/supabase-portal'
-import { checkAal2Guard, guardStatus, type GuardAnswer } from './lib/mfa-guard'
+import { checkAal2Guard, guardReducer, guardStatus } from './lib/mfa-guard'
 import { PortalMfaChallenge } from './components/PortalMfaChallenge'
 import type { Session } from '@supabase/supabase-js'
 import { Button } from '../components/ui/Button'
@@ -29,13 +29,13 @@ export function PortalApp() {
   // through to <PortalRouter, so the guard fails closed on error.
   // Kept with the user it is about (guardStatus): a refreshed session of the same tenant does not
   // take the page away while it is checked again; any other session starts at 'checking'.
-  const [answer, setAnswer] = useState<GuardAnswer | null>(null)
+  const [answer, tell] = useReducer(guardReducer, null)
   const [aalRetryKey, setAalRetryKey] = useState(0)
 
   useEffect(() => {
     portalSupabase.auth.getSession().then(({ data: { session } }) => setSession(session))
     const { data: { subscription } } = portalSupabase.auth.onAuthStateChange((_event, session) => {
-      if (!session) setAnswer(null) // signed out: whoever signs in next is checked from the start
+      tell({ is: 'session', userId: session?.user.id ?? null })
       setSession(session)
     })
     return () => subscription.unsubscribe()
@@ -46,10 +46,7 @@ export function PortalApp() {
   // hasn't cleared an MFA challenge gets routed to PortalMfaChallenge instead of the
   // app; a tenant with no verified factor is unaffected.
   useEffect(() => {
-    if (!session) {
-      setAnswer(null)
-      return
-    }
+    if (!session) return
     const userId = session.user.id
     let cancelled = false
     async function checkAal() {
@@ -60,8 +57,8 @@ export function PortalApp() {
         // Supabase types currentLevel/nextLevel as an open string (room for future AAL
         // values); today it only ever emits 'aal1' | 'aal2' | null, which is what the
         // pure guard's narrower type expects.
-        setAnswer({
-          userId,
+        tell({
+          is: 'checked', userId,
           result: checkAal2Guard({
             currentLevel: (data?.currentLevel ?? null) as 'aal1' | 'aal2' | null,
             nextLevel: (data?.nextLevel ?? null) as 'aal1' | 'aal2' | null,
@@ -72,7 +69,7 @@ export function PortalApp() {
         // it blocks access with an actionable message + retry (below), same as
         // 'checking' blocks it while pending. Never falls through to <PortalRouter.
         if (cancelled) return
-        setAnswer({ userId, result: 'error' })
+        tell({ is: 'checked', userId, result: 'error' })
       }
     }
     checkAal()
@@ -91,7 +88,7 @@ export function PortalApp() {
     return (
       <div className="flex flex-col items-center justify-center min-h-screen text-status-neutral gap-3">
         <p role="alert" className="text-status-danger text-sm">Unable to verify your account's security status. Please try again.</p>
-        <Button variant="ghost" className="border border-border" onClick={() => { setAnswer(null); setAalRetryKey(k => k + 1) }}>
+        <Button variant="ghost" className="border border-border" onClick={() => { tell({ is: 'retry' }); setAalRetryKey(k => k + 1) }}>
           Try again
         </Button>
       </div>
@@ -99,7 +96,7 @@ export function PortalApp() {
   }
 
   if (session && aalStatus === 'challenge required') {
-    return <PortalMfaChallenge onVerified={() => setAnswer({ userId: session.user.id, result: 'session OK' })} />
+    return <PortalMfaChallenge onVerified={() => tell({ is: 'checked', userId: session.user.id, result: 'session OK' })} />
   }
 
   return <PortalRouter session={session} />

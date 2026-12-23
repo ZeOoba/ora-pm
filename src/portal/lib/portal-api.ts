@@ -12,12 +12,15 @@ export class PortalApiError extends Error {
   readonly ended: boolean
   /** The server knows of this try and cannot say yet how it ended. */
   readonly inDoubt: boolean
-  constructor(message: string, status: number, body: { failed?: boolean; in_progress?: boolean; needs_reconciliation?: boolean } = {}) {
+  /** Another payment on the lease is on its way, and this one was not started. */
+  readonly second: boolean
+  constructor(message: string, status: number, body: { failed?: boolean; in_progress?: boolean; needs_reconciliation?: boolean; second_payment?: boolean } = {}) {
     super(message)
     this.name = 'PortalApiError'
     this.status = status
     this.ended = body.failed === true
     this.inDoubt = body.in_progress === true || body.needs_reconciliation === true
+    this.second = body.second_payment === true
   }
 }
 
@@ -66,7 +69,7 @@ async function stripeFetch<T>(path: string, init: RequestInit, ms: number): Prom
 
   const res = await fetchWithin(ms, `/api/stripe${path}`, { ...init, headers: { Authorization: `Bearer ${jwt}`, ...init.headers } })
   if (!res.ok) {
-    const body = (res.body ?? {}) as { error?: string; failed?: boolean; in_progress?: boolean; needs_reconciliation?: boolean }
+    const body = (res.body ?? {}) as { error?: string; failed?: boolean; in_progress?: boolean; needs_reconciliation?: boolean; second_payment?: boolean }
     throw new PortalApiError(typeof body.error === 'string' ? body.error : `HTTP ${res.status}`, res.status, body)
   }
   return res.body as T
@@ -164,6 +167,7 @@ export const portalApi = {
     payment_method_id: string
     description?: string
     client_request_id: string
+    confirm_second?: boolean
   }) =>
     stripeFetch<{ payment_intent_id: string; status: string; deduped?: boolean }>('/payment-intent', {
       method: 'POST',

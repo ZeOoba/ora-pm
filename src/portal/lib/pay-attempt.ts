@@ -1,6 +1,6 @@
 import type { Stripe } from '@stripe/stripe-js'
 import { PortalApiError, type portalApi } from './portal-api'
-import { payMemory, type PayAttempt, type PayMemory, type PaySelection } from './pay-memory'
+import { payMemory, type PaySelection } from './pay-memory'
 
 export const PAYMENT_MAY_BE_PROCESSING_MSG =
   'This payment may already be processing — check your payment history before retrying.'
@@ -35,6 +35,8 @@ export interface PayAttemptInput {
   amountCents: number
   description: string
   clientRequestId: string
+  /** The tenant was told that another payment is still processing, and wants this one too. */
+  alsoPay?: boolean
 }
 
 export interface PayAttemptDeps {
@@ -57,16 +59,14 @@ function startAdvice(err: unknown): string {
  * charge, and a failure always comes back as an error the page can show. Before this, a failure here was caught by
  * nobody and the Pay button stayed on "Processing…" for good.
  *
- * `earlierTryUnsure`: an earlier try of the same payment may have gone through. Then that is what the tenant must
- * read: they may otherwise pay again some other way. This page forgets when it is left or reloaded, so every message
- * speaks of this try only and points to the payment history.
+ * Every message speaks of this try only and points to the payment history: a tenant who reads "no charge" about a
+ * payment that did go through some other time or place would pay it again.
  */
 export async function prepareToPay(
   tenant: { id: string; stripe_customer_id: string | null },
   deps: { api: Pick<typeof portalApi, 'ensureStripeCustomer'>; stripe: Promise<Stripe | null> },
-  earlierTryUnsure = false,
 ): Promise<Stripe> {
-  const fail = (what: string, advice: string) => new Error(earlierTryUnsure ? PAYMENT_MAY_BE_PROCESSING_MSG : `${what} This try made no charge. ${advice} If you tried before, check your payment history first.`)
+  const fail = (what: string, advice: string) => new Error(`${what} This try made no charge. ${advice} If you tried before, check your payment history first.`)
   if (!tenant.stripe_customer_id) {
     try {
       await deps.api.ensureStripeCustomer(tenant.id)
@@ -125,6 +125,7 @@ export async function runPayAttempt(
       payment_method_id: paymentMethodIdRef.current,
       description: input.description,
       client_request_id: input.clientRequestId,
+      ...(input.alsoPay ? { confirm_second: true } : {}),
     })
   } catch (err) {
     // Soften only when we genuinely cannot tell whether the charge went through: an idempotency-
@@ -147,45 +148,59 @@ export interface PayInput extends PaySelection {
 export interface PayDeps {
   api: Pick<typeof portalApi, 'ensureStripeCustomer' | 'createSetupIntent' | 'createPaymentIntent'>
   stripe: Promise<Stripe | null>
-  memory?: PayMemory
 }
+
+/** Another payment on this lease is still on its way. Nothing was sent: the tenant decides. */
+export class SecondPaymentError extends Error {}
 
 /**
  * One press of Pay, from start to answer. The try is kept in this browser (pay-memory.ts) before anything can go
  * wrong, and is dropped only when the server has said how it ended. So whatever happens in between (a reload, a
  * sign-in that refreshes, another tab), pressing Pay for the same charges again asks about the same payment.
+ *
+ * What a browser cannot know (another device, storage that was cleared, other charges that overlap), the server asks
+ * about: while a payment on the lease is on its way, a new one needs `alsoPay`.
  */
-export async function pay(input: PayInput, deps: PayDeps): Promise<{ payment_intent_id: string; deduped: boolean }> {
-  const memory = deps.memory ?? payMemory
-  let attempt: PayAttempt = memory.open(input)
-  const keep = (over: Partial<PayAttempt>) => { attempt = { ...attempt, ...over }; memory.save(input, attempt) }
-  const unsure = attempt.sentAt !== null
-
+export async function pay(input: PayInput, deps: PayDeps, alsoPay = false): Promise<{ payment_intent_id: string; deduped: boolean; status: string }> {
+  let attempt = payMemory.open(input)
   if (!attempt.paymentMethodId) {
-    const stripe = await prepareToPay(input.tenant, deps, unsure)
-    keep({ paymentMethodId: await linkBankAccount({ stripe, api: deps.api }, input.tenant) })
+    const stripe = await prepareToPay(input.tenant, deps)
+    const paymentMethodId = await linkBankAccount({ stripe, api: deps.api }, input.tenant)
+    // The bank's window can be open for minutes. Go on with what is kept NOW: another tab may have sent this payment,
+    // or finished it and begun the next one.
+    attempt = payMemory.open(input)
+    if (!attempt.paymentMethodId) {
+      attempt = { ...attempt, paymentMethodId, linkedAt: Date.now() }
+      payMemory.update(input, attempt.requestId, { paymentMethodId, linkedAt: attempt.linkedAt })
+    }
   }
+  const { requestId } = attempt
+  const unsure = attempt.sentAt !== null
   // Before the call, not after it: a page that is closed while waiting must not forget that it asked.
-  if (!unsure) keep({ sentAt: Date.now() })
+  const sentAt = attempt.sentAt ?? Date.now()
+  payMemory.update(input, requestId, { sentAt })
+  /** It was not taken up, so there is no doubt about it, unless another try of it was sent meanwhile. */
+  const notSent = () => { if (payMemory.open(input).sentAt === sentAt) payMemory.update(input, requestId, { sentAt: null }) }
 
   try {
     const result = await runPayAttempt(
       { stripe: undefined as never, api: deps.api }, // the bank account is linked: nothing of Stripe's is used here
-      { tenant: input.tenant, leaseId: input.leaseId, amountCents: input.amountCents, description: input.description, clientRequestId: attempt.requestId },
+      { tenant: input.tenant, leaseId: input.leaseId, amountCents: input.amountCents, description: input.description, clientRequestId: requestId, alsoPay },
       { current: attempt.paymentMethodId },
     )
     if (!result.payment_intent_id) throw new Error(PAYMENT_MAY_BE_PROCESSING_MSG)
-    memory.close(input)
-    return { payment_intent_id: result.payment_intent_id, deduped: result.deduped === true }
+    payMemory.close(input, requestId)
+    return { payment_intent_id: result.payment_intent_id, deduped: result.deduped === true, status: result.status ?? 'processing' }
   } catch (err) {
     if (!(err instanceof PortalApiError)) throw err // no clear answer: runPayAttempt has said so, and the try stays
     if (err.ended) {
-      memory.close(input)
+      payMemory.close(input, requestId)
       throw err.status === 409 ? new Error('The earlier try of this payment did not go through. Press Pay to start again.') : err
     }
+    if (err.second) { notSent(); throw new SecondPaymentError(err.message) } // the server looked: this id is not known to it
     if (err.inDoubt) throw err
     // Refused before it was taken up. If this was the first time it was sent, no payment exists.
-    if (!unsure) { keep({ sentAt: null }); throw err }
+    if (!unsure) { notSent(); throw err }
     throw new Error(`${err.message.replace(/\.$/, '')}. An earlier try of this payment may still be processing: check your payment history first.`)
   }
 }

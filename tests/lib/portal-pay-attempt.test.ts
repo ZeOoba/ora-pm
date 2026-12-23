@@ -237,10 +237,6 @@ describe('prepareToPay: what must work before a payment is tried', () => {
   ])('%s: says what to do', async (_n, fail, advice) => {
     await expect(prepareToPay(newTenant, { api: customer(fail), stripe: Promise.resolve(ready) })).rejects.toThrow(new Error(`The payment could not be started. This try made no charge. ${advice} If you tried before, check your payment history first.`))
   })
-  it('after a try that may have gone through, keeps saying so and never that no charge was made', async () => {
-    await expect(prepareToPay(newTenant, { api: customer(new TypeError('Failed to fetch')), stripe: Promise.resolve(ready) }, true)).rejects.toThrow(new Error(PAYMENT_MAY_BE_PROCESSING_MSG))
-    await expect(prepareToPay(newTenant, { api: customer(), stripe: Promise.resolve(null) }, true)).rejects.toThrow(new Error(PAYMENT_MAY_BE_PROCESSING_MSG))
-  })
   it.each([['is blocked', () => Promise.reject(new Error('Failed to load Stripe.js'))], ['gives nothing', () => Promise.resolve(null)]])('Stripe’s script %s: says to reload', async (_n, load) => {
     await expect(prepareToPay({ id: 't1', stripe_customer_id: 'cus_1' }, { api: customer(), stripe: load() })).rejects.toThrow('The payment service did not load. This try made no charge. Reload this page and try again. If you tried before, check your payment history first.')
   })

@@ -1,7 +1,7 @@
 import { describe, it, expect } from 'vitest'
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { checkAal2Guard, guardStatus } from '../../src/portal/lib/mfa-guard'
+import { checkAal2Guard, guardReducer, guardStatus, type GuardAnswer, type GuardEvent } from '../../src/portal/lib/mfa-guard'
 
 // OI-045: PortalAccount's "Set up two-factor authentication" button previously called
 // `mfa.enroll()` and discarded the result -- no `mfa.challenge`/`mfa.verify` call existed
@@ -150,7 +150,7 @@ describe('PortalApp — AAL2 guard call site (OI-045)', () => {
     // the error path must set a status distinct from 'checking' (not just leave it
     // hanging), and that status must NOT be 'session OK' or 'challenge required'
     // literals reused to mean "error" -- it must be its own state.
-    expect(source).toMatch(/setAnswer\(\{ userId, result: 'error' \}\)/)
+    expect(source).toMatch(/tell\(\{ is: 'checked', userId, result: 'error' \}\)/)
   })
 
   it('FIX 1: the error state renders an actionable message and blocks the router (fails closed)', () => {
@@ -193,11 +193,36 @@ describe('guardStatus: what may be shown while a session is checked', () => {
     expect(guardStatus('u1', { userId: 'u1', result: 'challenge required' })).toBe('challenge required')
     expect(guardStatus('u1', { userId: 'u1', result: 'error' })).toBe('error')
   })
-  it('PortalApp drops the answer at sign-out and before a retry, and checks every new session', () => {
+  /** What the tenant sees after each event, for the session the portal then holds. */
+  const see = (...events: GuardEvent[]) => {
+    let answer: GuardAnswer | null = null, user: string | null = null
+    return events.map((e) => { answer = guardReducer(answer, e); if (e.is === 'session') user = e.userId; return user === null ? 'signed out' : guardStatus(user, answer) })
+  }
+  const session = (userId: string | null): GuardEvent => ({ is: 'session', userId })
+  const checked = (userId: string, result: GuardAnswer['result']): GuardEvent => ({ is: 'checked', userId, result })
+  it('coming back to the tab (a new session of the same sign-in) never shows the loading screen', () => {
+    expect(see(session('u1'), checked('u1', 'session OK'), session('u1'), checked('u1', 'session OK'))).toEqual(['checking', 'session OK', 'session OK', 'session OK'])
+  })
+  it('that check can still close the page: a challenge or a failure takes effect at once', () => {
+    expect(see(session('u1'), checked('u1', 'session OK'), session('u1'), checked('u1', 'challenge required')).at(-1)).toBe('challenge required')
+    expect(see(session('u1'), checked('u1', 'session OK'), session('u1'), checked('u1', 'error'), session('u1')).at(-1)).toBe('error')
+  })
+  it('after signing out the same tenant waits for a new check, and so does another user', () => {
+    expect(see(session('u1'), checked('u1', 'session OK'), session(null), session('u1'))).toEqual(['checking', 'session OK', 'signed out', 'checking'])
+    expect(see(session('u1'), checked('u1', 'session OK'), session('u2')).at(-1)).toBe('checking')
+    // An answer that comes late, about whoever was signed in before.
+    expect(see(session('u1'), session('u2'), checked('u1', 'session OK')).at(-1)).toBe('checking')
+  })
+  it('Try again starts from the loading screen', () => {
+    expect(see(session('u1'), checked('u1', 'error'), { is: 'retry' }).at(-1)).toBe('checking')
+  })
+  it('PortalApp changes the answer only through guardReducer, and checks every new session', () => {
     const source = readFileSync(join(__dirname, '../../src/portal/PortalApp.tsx'), 'utf-8')
-    expect(source).toMatch(/onAuthStateChange\(\(_event, session\) => \{\s*if \(!session\) setAnswer\(null\)/)
-    expect(source).toMatch(/if \(!session\) \{\s*setAnswer\(null\)\s*return/)
-    expect(source).toMatch(/onClick=\{\(\) => \{ setAnswer\(null\); setAalRetryKey/)
+    expect(source).toContain('const [answer, tell] = useReducer(guardReducer, null)')
+    expect(source.match(/tell\(\{ is: '(\w+)'|tell\(\{\s*is: '(\w+)'/g)).toHaveLength(5)
+    expect(source.match(/is: 'retry'/g)).toHaveLength(1) // the button, and nowhere else: it would bring the loading screen back
+    expect(source).toMatch(/onClick=\{\(\) => \{ tell\(\{ is: 'retry' \}\)/)
+    expect(source).toMatch(/onAuthStateChange\(\(_event, session\) => \{\s*tell\(\{ is: 'session', userId: session\?\.user\.id \?\? null \}\)/)
     expect(source).toMatch(/\}, \[session, aalRetryKey\]\)/)
   })
 })

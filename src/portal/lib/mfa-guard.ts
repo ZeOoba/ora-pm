@@ -41,3 +41,14 @@ export interface GuardAnswer { userId: string; result: AalGuardResult | 'error' 
 export function guardStatus(userId: string, last: GuardAnswer | null): GuardAnswer['result'] | 'checking' {
   return last?.userId === userId ? last.result : 'checking'
 }
+
+export type GuardEvent =
+  | { is: 'session'; userId: string | null }
+  | { is: 'checked'; userId: string; result: GuardAnswer['result'] }
+  | { is: 'retry' }
+/** Every change of the answer. The same tenant's refreshed session changes nothing until its check has answered. */
+export function guardReducer(last: GuardAnswer | null, e: GuardEvent): GuardAnswer | null {
+  if (e.is === 'checked') return { userId: e.userId, result: e.result }
+  if (e.is === 'session' && e.userId !== null && last?.userId === e.userId) return last
+  return null
+}

@@ -99,6 +99,11 @@ function armDbHappyPath() {
       const written = { data: [{ id: 'pay_1' }], error: null }
       return {
         insert: vi.fn().mockResolvedValue({ error: null }),
+        // No payment known by this id, and none on its way.
+        select: vi.fn().mockReturnValue({ eq: vi.fn().mockReturnValue({
+          limit: vi.fn().mockResolvedValue({ data: [], error: null }),
+          eq: vi.fn().mockReturnValue({ in: vi.fn().mockReturnValue({ order: vi.fn().mockReturnValue({ limit: vi.fn().mockResolvedValue({ data: [], error: null }) }) }) }),
+        }) }),
         update: vi.fn().mockReturnValue({
           eq: vi.fn().mockReturnValue({
             in: vi.fn().mockReturnValue({ select: vi.fn().mockResolvedValue(written) }),
