@@ -73,6 +73,13 @@ describe('from papers to a score', () => {
     const withGaps = score(['tb', '--rebuilt', join(s, 'rebuilt/trial-balances'), '--hidden', join(s, 'answers'), '--gaps', join(s, 'rebuilt/gaps.json')]).join('\n')
     expect(withGaps).toMatch(/not tied and not explained: 0 of 0/)
     expect(() => score(['tb', '--rebuilt', join(s, 'answers'), '--hidden', join(s, 'answers')])).toThrow(/folder of their own/)
+    // A link inside the output folder, for one company or one file, must not carry results into the repository.
+    for (const [name, to] of [['trial-balances/c0', 'docs'], ['coverage.md', 'docs/leaked.md']]) {
+      const linked = join(s, `linked-${name.length}`)
+      mkdirSync(join(linked, 'trial-balances'), { recursive: true }); symlinkSync(join(ROOT, to), join(linked, name))
+      await expect(run(['rebuild', '--data', join(s, 'data'), '--out', linked])).rejects.toThrow(/inside this public repository|broken link/)
+    }
+    expect(readdirSync(join(ROOT, 'docs')).filter((f) => /\.csv$|leaked/.test(f))).toEqual([])
     expect(() => score(['tb', '--rebuilt', join(s, 'rebuilt/trial-balances'), '--hidden', s])).toThrow(/folder of their own/)
 
     await run(['detect', '--data', join(s, 'data'), '--books', join(s, 'books'), '--out', join(s, 'found')])

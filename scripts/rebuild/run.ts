@@ -64,7 +64,8 @@ export function provedTrialBalanceCsv(rows: Proof[]): string {
   return `${['Account,Debit,Credit,Proof', ...rows.map((r) => `${cell(r.account)},${amount(r.net_cents)},${amount(-r.net_cents)},${cell(r.why)}`), `TOTAL,${amount(total)},${amount(total)},${open ? `${open} of ${rows.length} accounts NOT PROVED` : 'every account checked'}`].join('\n')}\n`
 }
 
-const write = (out: string, name: string, content: unknown) => writeFileSync(join(out, name), typeof content === 'string' ? content : `${JSON.stringify(content, null, 2)}\n`)
+/** A link left in the output folder could lead back into the repository, so every file is checked where it really lands. */
+const write = (out: string, name: string, content: unknown) => writeFileSync(requireOutsideRepository(join(out, name), 'output'), typeof content === 'string' ? content : `${JSON.stringify(content, null, 2)}\n`)
 
 export function runRebuild(data: string, out: string): string[] {
   const setup = loadSetup(data)
