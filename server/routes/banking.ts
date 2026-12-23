@@ -194,7 +194,11 @@ bankingRouter.post('/accounts/:id/import', async (c) => {
   const file = readStatement(b.data.text, { last4: a.last4, mapping: b.data.mapping, saved: a.csv_layout })
   file.lines = await hashRefs(a.id, file.lines)
 
-  const rows = await rpcAll<ExistingLine & Record<string, unknown>>(db, 'bank_lines', { p_bank_account_id: a.id, p_from: null, p_to: null }, 'id')
+  const rows = await fetchAllPages<ExistingLine>((after) => {
+    let q = db.from('bank_transactions').select('id, posted_date, amount_cents, description, check_number, bank_ref').eq('bank_account_id', a.id).is('removed_at', null)
+    if (after !== null) q = q.gt('id', after)
+    return q.order('id').limit(POSTGREST_MAX_ROWS)
+  }, (r) => r.id)
   if (rows.error) return dbError(c, rows.error, 'Failed to load the bank lines')
   const frozen = await db.rpc('bank_frozen_through', { p_bank_account_id: a.id })
   if (frozen.error) return dbError(c, frozen.error, 'Failed to load reconciliations')
@@ -241,18 +245,41 @@ bankingRouter.post('/imports/:importId/remove', async (c) => {
 type LineRow = BankLine & { import_id: string; match_id: string | null; match_kind: string | null; match_reason: string | null; automatic: boolean | null; matched_by: string | null; matched_to: string | null }
 type ItemRow = { item_id: string; source: OpenItem['source']; item_date: string; amount_cents: number; description: string; party: string | null; method: string | null; check_number: string | null; can_split: boolean }
 
-async function loadOpen(db: Db, accountId: string): Promise<{ lines: BankLine[]; items: OpenItem[]; months: string[] } | { error: DbErr }> {
+/** The unmatched lines and the open ledger entries. The database leaves out matched lines: years of them would not fit Cloudflare's Free plan. */
+async function loadOpen(db: Db, accountId: string): Promise<{ lines: BankLine[]; items: OpenItem[] } | { error: DbErr }> {
   const [l, i] = await Promise.all([
-    rpcAll<LineRow & Record<string, unknown>>(db, 'bank_lines', { p_bank_account_id: accountId, p_from: null, p_to: null }, 'id'),
+    fetchAllPages<BankLine>((after) => {
+      let q = db.rpc('bank_lines', { p_bank_account_id: accountId, p_from: null, p_to: null }).select('id, posted_date, amount_cents, description, check_number').is('match_id', null)
+      if (after !== null) q = q.gt('id', after)
+      return q.order('id').limit(POSTGREST_MAX_ROWS) as unknown as Page<BankLine>
+    }, (r) => r.id),
     rpcAll<ItemRow>(db, 'bank_open_items', { p_bank_account_id: accountId }, 'item_id'),
   ])
   const failed = l.error ?? i.error
   if (failed) return { error: failed }
-  return {
-    months: [...new Set(l.data.map((x) => x.posted_date.slice(0, 7)))].sort(),
-    lines: l.data.filter((x) => x.match_id === null).map(({ id, posted_date, amount_cents, description, check_number }) => ({ id, posted_date, amount_cents, description, check_number })),
-    items: i.data.map(({ item_id, item_date, ...x }) => ({ ...x, id: item_id, date: item_date })),
-  }
+  return { lines: l.data, items: i.data.map(({ item_id, item_date, ...x }) => ({ ...x, id: item_id, date: item_date })) }
+}
+
+/** Every month with a bank line, matched or not. */
+async function lineMonths(db: Db, accountId: string): Promise<{ data: string[]; error: null } | { data: null; error: DbErr }> {
+  const { data, error } = await fetchAllPages<{ id: string; posted_date: string }>((after) => {
+    let q = db.from('bank_transactions').select('id, posted_date').eq('bank_account_id', accountId).is('removed_at', null)
+    if (after !== null) q = q.gt('id', after)
+    return q.order('id').limit(POSTGREST_MAX_ROWS)
+  }, (r) => r.id)
+  return error ? { data: null, error } : { data: [...new Set(data.map((x) => x.posted_date.slice(0, 7)))].sort(), error: null }
+}
+
+/** What each loan account owed at the end of the day before a date: gl_account_balance with the sign turned, from one read instead of one per loan payment. */
+async function loanBalances(db: Db, entityId: string, accountIds: string[]): Promise<{ owedBefore: (accountId: string, date: string) => number } | { error: DbErr }> {
+  type Line = { id: string; account_id: string; debit_cents: number; credit_cents: number; gl_journal_entries: { entry_date: string } }
+  const lines = await fetchChunked<Line>(accountIds, 100, (ids) => fetchAllPages<Line>((after) => {
+    let q = db.from('gl_journal_lines').select('id, account_id, debit_cents, credit_cents, gl_journal_entries!inner(entry_date)').eq('entity_id', entityId).in('account_id', ids)
+    if (after !== null) q = q.gt('id', after)
+    return q.order('id').limit(POSTGREST_MAX_ROWS) as unknown as Page<Line>
+  }, (r) => r.id), { maxRows: Infinity })
+  if (lines.error) return { error: lines.error }
+  return { owedBefore: (accountId, date) => lines.data.reduce((n, l) => (l.account_id === accountId && l.gl_journal_entries.entry_date < date ? n + l.credit_cents - l.debit_cents : n), 0) }
 }
 
 bankingRouter.get('/accounts/:id/lines', async (c) => {
@@ -271,36 +298,28 @@ bankingRouter.get('/accounts/:id/lines', async (c) => {
 bankingRouter.get('/accounts/:id/suggestions', async (c) => {
   const db = getDb(c.env)
   const acc = await account(c, db); if ('res' in acc) return acc.res
-  const open = await loadOpen(db, acc.a.id)
+  const [open, months, rules] = await Promise.all([
+    loadOpen(db, acc.a.id), lineMonths(db, acc.a.id),
+    db.from('bank_rules').select('id, name, match_text, direction, memo, lines, is_active').eq('bank_account_id', acc.a.id).order('id').limit(POSTGREST_MAX_ROWS),
+  ])
   if ('error' in open) return dbError(c, open.error, 'Failed to load the bank lines')
-  const rules = await db.from('bank_rules').select('id, name, match_text, direction, memo, lines, is_active').eq('bank_account_id', acc.a.id).order('id').limit(POSTGREST_MAX_ROWS)
+  if (months.error) return dbError(c, months.error, 'Failed to load the bank lines')
   if (rules.error) return dbError(c, rules.error, 'Failed to load the saved splits')
   const found = matchBank(open.lines, open.items)
   const byLine = new Map([...found.suggestions, ...found.certain].flatMap((s) => s.transaction_ids.map((t) => [t, s] as const)))
-  const owedOn = new Map<string, number>()
-  const lines: (BankLine & { suggestion: unknown; hint: string | null; rule: RuleSuggestion | null })[] = []
-  for (const l of [...open.lines].sort((a, b) => (a.posted_date < b.posted_date ? -1 : a.posted_date > b.posted_date ? 1 : a.id < b.id ? -1 : 1))) {
-    const suggestion = byLine.get(l.id) ?? null
-    const rule = suggestion && suggestion.confidence >= 60 ? null : matchingRule(l, (rules.data ?? []) as BankRule[])
-    let split: RuleSuggestion | null = null
-    if (rule) {
-      const owed: Record<string, number> = {}
-      for (const r of rule.lines) {
-        if (r.method !== 'interest') continue
-        const key = `${r.loan_account_id}:${l.posted_date}`
-        if (!owedOn.has(key)) {
-          const day = new Date(`${l.posted_date}T00:00:00Z`); day.setUTCDate(day.getUTCDate() - 1)
-          const bal = await db.rpc('gl_account_balance', { p_entity_id: acc.a.entity_id, p_account_id: r.loan_account_id, p_as_of: day.toISOString().slice(0, 10) })
-          if (bal.error) return dbError(c, bal.error, 'Failed to load the loan balance')
-          owedOn.set(key, -(bal.data as number))
-        }
-        owed[r.loan_account_id] = owedOn.get(key) as number
-      }
-      split = applyRule(rule, l, owed)
-    }
-    lines.push({ ...l, suggestion, hint: found.hints[l.id] ?? null, rule: split })
-  }
-  return c.json({ data: { lines, open_items: open.items.sort((a, b) => (a.date < b.date ? -1 : a.date > b.date ? 1 : a.id < b.id ? -1 : 1)), certain_count: found.certain.length, months: open.months } })
+  const work = [...open.lines].sort((a, b) => (a.posted_date < b.posted_date ? -1 : a.posted_date > b.posted_date ? 1 : a.id < b.id ? -1 : 1)).map((line) => {
+    const suggestion = byLine.get(line.id) ?? null
+    return { line, suggestion, rule: suggestion && suggestion.confidence >= 60 ? null : matchingRule(line, (rules.data ?? []) as BankRule[]) }
+  })
+  const loans = (rule: BankRule | null) => (rule?.lines ?? []).flatMap((r) => (r.method === 'interest' ? [r.loan_account_id] : []))
+  const loanIds = [...new Set(work.flatMap((w) => loans(w.rule)))]
+  const owing = await loanBalances(db, acc.a.entity_id, loanIds)
+  if ('error' in owing) return dbError(c, owing.error, 'Failed to load the loan balance')
+  const lines: (BankLine & { suggestion: unknown; hint: string | null; rule: RuleSuggestion | null })[] = work.map(({ line, suggestion, rule }) => ({
+    ...line, suggestion, hint: found.hints[line.id] ?? null,
+    rule: rule ? applyRule(rule, line, Object.fromEntries(loans(rule).map((id) => [id, owing.owedBefore(id, line.posted_date)]))) : null,
+  }))
+  return c.json({ data: { lines, open_items: open.items.sort((a, b) => (a.date < b.date ? -1 : a.date > b.date ? 1 : a.id < b.id ? -1 : 1)), certain_count: found.certain.length, months: months.data } })
 })
 
 type MatchInput = { transaction_ids: string[]; journal_line_ids?: string[]; opening_item_ids?: string[]; sources?: { journal_line_id: string; amount_cents: number }[]; lines?: PostingLine[]; memo?: string; reason?: string; confidence?: number }
