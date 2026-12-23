@@ -204,6 +204,8 @@ The endpoint first activates pending leases that have started, then bills each l
 
 Tenant ACH payments and autopay are built but not launched: tenants cannot yet enroll in autopay from the portal.
 
+**A tenant's own payment is one payment.** The portal keeps each try in the browser (`src/portal/lib/pay-memory.ts`) before it is sent, and drops it only when the server says how it ended, so a retry after a reload or a lost answer carries the same `client_request_id`. While a payment on the lease is on its way, the server answers a new one with 409 `second_payment`, and the tenant has to say yes (`confirm_second`). `tests/portal/portal-pay-once.test.ts` runs the whole path.
+
 Status transitions: [payment status](docs/diagrams.md#payment-status). Triggers and schedules: [Scheduled jobs](#scheduled-jobs).
 
 ### Lease intake

@@ -25,3 +25,30 @@ export function checkAal2Guard({ currentLevel, nextLevel }: AalStatus): AalGuard
   }
   return 'session OK'
 }
+
+/** The last answer of the guard, and whose sign-in it was about. */
+export interface GuardAnswer { userId: string; result: AalGuardResult | 'error' }
+
+/**
+ * What the portal may show for the session it holds now.
+ *
+ * Supabase sends a new session object for the same sign-in every time the browser tab comes back to the front
+ * (SIGNED_IN from its visibility handler) and at every token refresh. Going back to 'checking' for those rebuilt the
+ * whole portal under the tenant: coming back from the bank's tab in the middle of a payment threw the payment away.
+ * So the last answer stands while the same person's new session is checked. An answer about anyone else counts for
+ * nothing, and PortalApp drops the answer at sign-out, so a fresh sign-in always waits for its own check.
+ */
+export function guardStatus(userId: string, last: GuardAnswer | null): GuardAnswer['result'] | 'checking' {
+  return last?.userId === userId ? last.result : 'checking'
+}
+
+export type GuardEvent =
+  | { is: 'session'; userId: string | null }
+  | { is: 'checked'; userId: string; result: GuardAnswer['result'] }
+  | { is: 'retry' }
+/** Every change of the answer. The same tenant's refreshed session changes nothing until its check has answered. */
+export function guardReducer(last: GuardAnswer | null, e: GuardEvent): GuardAnswer | null {
+  if (e.is === 'checked') return { userId: e.userId, result: e.result }
+  if (e.is === 'session' && e.userId !== null && last?.userId === e.userId) return last
+  return null
+}

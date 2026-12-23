@@ -49,23 +49,39 @@ stripeRouter.post('/customer', async (c) => {
     return c.json({ customer_id: tenant.stripe_customer_id })
   }
 
+  // Two tabs, or a retry while the first request is still running, both arrive here with no customer saved. The key
+  // makes Stripe answer both with ONE customer. It covers the details sent, because Stripe refuses a key that comes
+  // back with other parameters (a contact email corrected in between), and ten minutes at most, because Stripe also
+  // repeats a failure of its own (a 500) for a key: the tenant could not pay for a day. The guarded save below is
+  // what keeps a second customer out when two requests still fall on either side.
+  const details = { email: tenant.contact_email ?? undefined, name: tenant.name ?? undefined }
   let customer: Stripe.Customer
   try {
-    customer = await stripe.customers.create({
-      email: tenant.contact_email ?? undefined,
-      name: tenant.name ?? undefined,
-      metadata: { tenant_id: tenant.id },
-    })
+    customer = await stripe.customers.create(
+      { ...details, metadata: { tenant_id: tenant.id } },
+      { idempotencyKey: `customer:${tenant.id}:${Math.floor(Date.now() / 600_000)}:${await sha256Hex(JSON.stringify([details.email ?? null, details.name ?? null]))}` },
+    )
   } catch (err) {
     if (err instanceof Stripe.errors.StripeError) return c.json({ error: err.message }, 400)
     throw err
   }
 
-  const { error: updateErr } = await db.from('tenants').update({ stripe_customer_id: customer.id }).eq('id', tenant.id)
+  // Only where there is none yet: a bank account may already be linked to the customer saved first.
+  const { data: saved, error: updateErr } = await db.from('tenants').update({ stripe_customer_id: customer.id }).eq('id', tenant.id).is('stripe_customer_id', null).select('id')
   if (updateErr) return c.json({ error: 'Failed to save customer ID' }, 500)
+  if (!saved?.length) {
+    const { data: now, error: nowErr } = await db.from('tenants').select('stripe_customer_id').eq('id', tenant.id).single()
+    if (nowErr || !now?.stripe_customer_id) return c.json({ error: 'Failed to save customer ID' }, 500)
+    return c.json({ customer_id: now.stripe_customer_id })
+  }
 
   return c.json({ customer_id: customer.id })
 })
+
+async function sha256Hex(text: string): Promise<string> {
+  const hash = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(text))
+  return [...new Uint8Array(hash)].map((b) => b.toString(16).padStart(2, '0')).join('')
+}
 
 // POST /api/stripe/setup-intent — create SetupIntent for Financial Connections bank linking
 //
@@ -139,7 +155,7 @@ stripeRouter.post('/payment-intent', requireAal2, async (c) => {
     )
   }
 
-  const { tenant_id, lease_id, amount_cents, payment_method_id, description, client_request_id } = await c.req.json()
+  const { tenant_id, lease_id, amount_cents, payment_method_id, description, client_request_id, confirm_second } = await c.req.json()
   if (!tenant_id || !lease_id || !amount_cents || !payment_method_id || !client_request_id) {
     return c.json({ error: 'tenant_id, lease_id, amount_cents, payment_method_id, client_request_id required' }, 400)
   }
@@ -174,6 +190,32 @@ stripeRouter.post('/payment-intent', requireAal2, async (c) => {
   // payments insert (same pattern as /portal/autopay)
   const { data: lease } = await db.from('leases').select('id, tenant_id').eq('id', lease_id).single()
   if (!lease || lease.tenant_id !== tenant.id) return c.json({ error: 'Lease not found' }, 404)
+
+  // A new payment while another on this lease is on its way is most often the same one, tried again from another
+  // device, after the browser's memory of it was cleared, or with one more charge ticked. The cap below stops it only
+  // when both do not fit in what is owed, so the tenant is asked first. A request id that is already known starts no
+  // new payment and is not asked about. This is a question, not a lock: two devices pressing in the same second
+  // both pass it, and the reservation below still holds them to the balance.
+  if (confirm_second !== true) {
+    const { data: known, error: knownErr } = await db.from('payments').select('id').eq('client_request_id', client_request_id).limit(1)
+    if (knownErr) return dbError(c, knownErr, 'Failed to check for payments in progress')
+    if (!known?.length) {
+      const [under, owed] = await Promise.all([
+        db.from('payments').select('amount, created_at, client_request_id').eq('lease_id', lease.id).eq('method', 'ach_stripe').in('stripe_status', ['pending', 'processing']).order('created_at', { ascending: false }).limit(100),
+        db.from('ar_ledger').select('balance').eq('lease_id', lease.id).limit(1),
+      ])
+      if (under.error) return dbError(c, under.error, 'Failed to check for payments in progress')
+      const rows = under.data ?? []
+      // Not asked about when it cannot fit anyway: the reservation refuses it with the reason. Not knowing means asking.
+      const free = owed.error || !owed.data?.length ? Infinity
+        : Math.round(Number(owed.data[0].balance) * 100) - rows.reduce((n, r) => n + Math.round(Number(r.amount) * 100), 0)
+      // Reserved between the two reads: it is this very payment (two presses at once), and the reservation says so.
+      if (rows.length && amount_cents <= free && !rows.some((r) => r.client_request_id === client_request_id)) {
+        const on = new Date(rows[0].created_at as string).toLocaleDateString('en-US', { timeZone: 'America/Chicago', month: 'long', day: 'numeric' })
+        return c.json({ error: `A payment of ${formatUsd(Math.round(Number(rows[0].amount) * 100))} started on ${on} may still be processing`, second_payment: true }, 409)
+      }
+    }
+  }
 
   // Reserve the ledger row BEFORE calling Stripe (OI-065 / OI-223 / OI-233).
   //
@@ -291,7 +333,7 @@ stripeRouter.post('/payment-intent', requireAal2, async (c) => {
       idempotencyKey: `pi:${tenant.id}:${client_request_id}`,
     })
   } catch (err) {
-    return handleStripeCreateFailure(c, db, err, client_request_id)
+    return handleStripeCreateFailure(c, db, err, client_request_id, resumed)
   }
 
   // Write the PI id + status back onto the reservation (OI-233).
@@ -388,6 +430,7 @@ async function handleStripeCreateFailure(
   db: ReturnType<typeof getDb>,
   err: unknown,
   clientRequestId: string,
+  resumed: boolean,
 ) {
   // Not a Stripe error at all (bug, OOM, ...): rethrow to Hono's 500, and
   // leave the reservation pending — the state is unknown.
@@ -404,7 +447,10 @@ async function handleStripeCreateFailure(
   // not moving money — releasing the row next to a live debit would let the
   // tenant's next attempt (a new idempotency key) debit again. Same rule as cron.ts.
   const errPiStatus = (err as { payment_intent?: { status?: string } }).payment_intent?.status
-  const definitive = DEFINITIVE_STRIPE_FAILURES.some((cls) => err instanceof cls)
+  // On a RESUMED try the first request may have been taken, so only a refusal of the payment itself (which Stripe
+  // repeats for the same key) says how it ended. A changed API key or a request Stripe will not accept today says
+  // nothing about the payment made then; releasing the row would let the next try debit again.
+  const definitive = (resumed ? [Stripe.errors.StripeCardError] : DEFINITIVE_STRIPE_FAILURES).some((cls) => err instanceof cls)
     && !(errPiStatus && MONEY_MOVING_PI_STATUSES.includes(errPiStatus))
   if (!definitive) {
     // StripeConnectionError / StripeAPIError (5xx) / StripeRateLimitError (429) /
@@ -426,7 +472,7 @@ async function handleStripeCreateFailure(
   // overwritten. If the release itself fails the row stays 'pending' and is
   // conservatively treated as in flight (over-refuse, never over-debit).
   const piFromError = (err as { payment_intent?: { id?: string } }).payment_intent?.id ?? null
-  const { error: releaseErr } = await db.from('payments')
+  const { data: released, error: releaseErr } = await db.from('payments')
     .update({ stripe_status: 'failed', stripe_payment_intent_id: piFromError, notes: `Stripe ${err.type}: ${err.message}` })
     .eq('client_request_id', clientRequestId)
     .eq('stripe_status', 'pending')
@@ -434,5 +480,7 @@ async function handleStripeCreateFailure(
   if (releaseErr) {
     console.error(`[ORA PM][OI-233] could not release reservation client_request_id=${clientRequestId} after definitive Stripe failure:`, releaseErr.code, releaseErr.message)
   }
-  return c.json({ error: err.message }, 400)
+  // `failed` tells the portal that this try is over, so its next one is a new payment. Only when the row was really
+  // released: otherwise the reservation still stands and the same id must be used to ask about it.
+  return c.json({ error: err.message, ...(released?.length ? { failed: true } : {}) }, 400)
 }

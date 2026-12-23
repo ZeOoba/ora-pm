@@ -158,6 +158,17 @@ function reservePaymentIntentStandIn(args: {
 
 function paymentsTableMock() {
   return {
+    // The two reads before a new payment: is this request id known, and is another payment on its way?
+    select: vi.fn().mockImplementation(() => {
+      const filters: Array<(r: PaymentRow) => boolean> = []
+      const builder = {
+        eq: (col: keyof PaymentRow, val: unknown) => { filters.push((r) => r[col] === val); return builder },
+        in: (col: keyof PaymentRow, vals: unknown[]) => { filters.push((r) => vals.includes(r[col])); return builder },
+        order: () => builder,
+        limit: async (n: number) => ({ data: paymentsTable.filter((r) => filters.every((f) => f(r))).slice(-n), error: null }),
+      }
+      return builder
+    }),
     insert: vi.fn().mockImplementation(async (row: Partial<PaymentRow> & Pick<PaymentRow, 'lease_id' | 'payment_date' | 'amount' | 'method'>) => {
       if (supabaseMocks.paymentsInsertError) return { data: null, error: supabaseMocks.paymentsInsertError }
       const defaults: Omit<PaymentRow, 'lease_id' | 'payment_date' | 'amount' | 'method'> = {
@@ -216,10 +227,13 @@ const mockDb = {
           })),
         }),
         update: vi.fn().mockReturnValue({
-          eq: vi.fn().mockImplementation(async () => ({
-            data: null,
-            error: supabaseMocks.tenantUpdateError,
-          })),
+          // Saved only where there is no customer yet: .eq('id').is('stripe_customer_id', null).select('id').
+          eq: vi.fn().mockReturnValue({
+            is: vi.fn().mockReturnValue({
+              select: vi.fn().mockImplementation(async () => (supabaseMocks.tenantUpdateError
+                ? { data: null, error: supabaseMocks.tenantUpdateError } : { data: [{ id: 'tenant-1' }], error: null })),
+            }),
+          }),
         }),
       }
     }
@@ -764,7 +778,10 @@ describe('POST /api/stripe/payment-intent', () => {
     seedPayment({ amount: 2500, stripe_payment_intent_id: 'pi_in_flight', stripe_status: 'processing', client_request_id: '88888888-8888-4888-8888-888888888888' })
     mockStripe.paymentIntents.create.mockResolvedValue({ id: 'pi_should_not_exist', status: 'processing' })
 
-    const res = await post('/api/stripe/payment-intent', { ...validPayload, amount_cents: 250000, client_request_id: '99999999-9999-4999-8999-999999999999' })
+    // It cannot fit, so it is refused with the reason, asked about or not.
+    const plain = await post('/api/stripe/payment-intent', { ...validPayload, amount_cents: 250000, client_request_id: '99999999-9999-4999-8999-999999999998' })
+    expect(plain.status).toBe(422)
+    const res = await post('/api/stripe/payment-intent', { ...validPayload, amount_cents: 250000, client_request_id: '99999999-9999-4999-8999-999999999999', confirm_second: true })
     expect(res.status).toBe(422)
     const body = await res.json() as { error: string }
     expect(body.error).toMatch(/exceeds outstanding balance/i)
@@ -779,10 +796,16 @@ describe('POST /api/stripe/payment-intent', () => {
     seedPayment({ amount: 1000, stripe_payment_intent_id: 'pi_partial', stripe_status: 'processing' })
     mockStripe.paymentIntents.create.mockResolvedValue({ id: 'pi_remainder', status: 'processing' })
 
-    const tooMuch = await post('/api/stripe/payment-intent', { ...validPayload, amount_cents: 150001, client_request_id: 'a1a1a1a1-a1a1-4a1a-8a1a-a1a1a1a1a1a1' })
+    const tooMuch = await post('/api/stripe/payment-intent', { ...validPayload, amount_cents: 150001, client_request_id: 'a1a1a1a1-a1a1-4a1a-8a1a-a1a1a1a1a1a1', confirm_second: true })
     expect(tooMuch.status).toBe(422)
 
-    const exact = await post('/api/stripe/payment-intent', { ...validPayload, amount_cents: 150000, client_request_id: 'b1b1b1b1-b1b1-4b1b-8b1b-b1b1b1b1b1b1' })
+    // One that fits is asked about before anything is reserved or sent.
+    const asked = await post('/api/stripe/payment-intent', { ...validPayload, amount_cents: 150000, client_request_id: 'b1b1b1b1-b1b1-4b1b-8b1b-b1b1b1b1b1b0' })
+    expect(asked.status).toBe(409)
+    expect(await asked.json()).toEqual({ error: expect.stringMatching(/^A payment of \$1,000\.00 started on \w+ \d+ may still be processing$/), second_payment: true })
+    expect(paymentsTable).toHaveLength(1)
+
+    const exact = await post('/api/stripe/payment-intent', { ...validPayload, amount_cents: 150000, client_request_id: 'b1b1b1b1-b1b1-4b1b-8b1b-b1b1b1b1b1b1', confirm_second: true })
     expect(exact.status).toBe(200)
     expect(mockStripe.paymentIntents.create).toHaveBeenCalledTimes(1)
   })
@@ -792,7 +815,7 @@ describe('POST /api/stripe/payment-intent', () => {
     supabaseMocks.arLedgerResult = { data: [{ balance: 2500 }], error: null }
     seedPayment({ amount: 2500, stripe_payment_intent_id: null, stripe_status: 'pending', client_request_id: 'c1c1c1c1-c1c1-4c1c-8c1c-c1c1c1c1c1c1' })
 
-    const res = await post('/api/stripe/payment-intent', { ...validPayload, amount_cents: 250000, client_request_id: 'd1d1d1d1-d1d1-4d1d-8d1d-d1d1d1d1d1d1' })
+    const res = await post('/api/stripe/payment-intent', { ...validPayload, amount_cents: 250000, client_request_id: 'd1d1d1d1-d1d1-4d1d-8d1d-d1d1d1d1d1d1', confirm_second: true })
     expect(res.status).toBe(422)
     expect(mockStripe.paymentIntents.create).not.toHaveBeenCalled()
   })
@@ -863,6 +886,7 @@ describe('POST /api/stripe/payment-intent', () => {
 
     const res1 = await post('/api/stripe/payment-intent', { ...validPayload, amount_cents: 250000, client_request_id: 'f1f1f1f1-f1f1-4f1f-8f1f-f1f1f1f1f1f1' })
     expect(res1.status).toBe(400)
+    expect(await res1.json()).toMatchObject({ failed: true }) // the portal may start a new payment
     expect(paymentsTable).toHaveLength(1)
     expect(paymentsTable[0].stripe_status).toBe('failed') // no money moved — released
 
@@ -870,6 +894,17 @@ describe('POST /api/stripe/payment-intent', () => {
     mockStripe.paymentIntents.create.mockResolvedValueOnce({ id: 'pi_retry_ok', status: 'processing' })
     const res2 = await post('/api/stripe/payment-intent', { ...validPayload, amount_cents: 250000, client_request_id: 'f2f2f2f2-f2f2-4f2f-8f2f-f2f2f2f2f2f2' })
     expect(res2.status).toBe(200)
+  })
+
+  it('OI-233c2. a rejection whose reservation could not be released does not say the try is over: the same id must ask again', async () => {
+    supabaseMocks.tenantSelectResult = { data: { id: 'tenant-1', stripe_customer_id: 'cus_test123' }, error: null }
+    supabaseMocks.arLedgerResult = { data: [{ balance: 2500 }], error: null }
+    supabaseMocks.paymentsUpdateError = { message: 'db down' }
+    mockStripe.paymentIntents.create.mockRejectedValueOnce(new Stripe.errors.StripeInvalidRequestError({ type: 'invalid_request_error', message: 'No such payment_method' } as never))
+    const res = await post('/api/stripe/payment-intent', { ...validPayload, amount_cents: 250000, client_request_id: 'f3f3f3f3-f3f3-4f3f-8f3f-f3f3f3f3f3f3' })
+    expect(res.status).toBe(400)
+    expect(await res.json()).not.toHaveProperty('failed')
+    expect(paymentsTable[0].stripe_status).toBe('pending')
   })
 
   it('OI-233d. an INDETERMINATE Stripe failure (connection error) leaves the reservation pending — money may have moved', async () => {
@@ -886,7 +921,7 @@ describe('POST /api/stripe/payment-intent', () => {
 
     // ...so a DIFFERENT request for the same balance is refused until it is
     // resolved (by the webhook fallback, the same-id resume below, or a human).
-    const res2 = await post('/api/stripe/payment-intent', { ...validPayload, amount_cents: 250000, client_request_id: 'a3a3a3a3-a3a3-4a3a-8a3a-a3a3a3a3a3a3' })
+    const res2 = await post('/api/stripe/payment-intent', { ...validPayload, amount_cents: 250000, client_request_id: 'a3a3a3a3-a3a3-4a3a-8a3a-a3a3a3a3a3a3', confirm_second: true })
     expect(res2.status).toBe(422)
     expect(mockStripe.paymentIntents.create).toHaveBeenCalledTimes(1)
   })
@@ -909,7 +944,7 @@ describe('POST /api/stripe/payment-intent', () => {
     expect(paymentsTable).toHaveLength(1)
     expect(paymentsTable[0].stripe_status).toBe('pending') // NOT released: the PI may exist
 
-    const res2 = await post('/api/stripe/payment-intent', { ...validPayload, amount_cents: 250000, client_request_id: 'c5c5c5c5-c5c5-4c5c-8c5c-c5c5c5c5c5c5' })
+    const res2 = await post('/api/stripe/payment-intent', { ...validPayload, amount_cents: 250000, client_request_id: 'c5c5c5c5-c5c5-4c5c-8c5c-c5c5c5c5c5c5', confirm_second: true })
     expect(res2.status).toBe(422)
     expect(mockStripe.paymentIntents.create).toHaveBeenCalledTimes(1)
   })

@@ -1,7 +1,7 @@
 import { describe, it, expect } from 'vitest'
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { checkAal2Guard } from '../../src/portal/lib/mfa-guard'
+import { checkAal2Guard, guardReducer, guardStatus, type GuardAnswer, type GuardEvent } from '../../src/portal/lib/mfa-guard'
 
 // OI-045: PortalAccount's "Set up two-factor authentication" button previously called
 // `mfa.enroll()` and discarded the result -- no `mfa.challenge`/`mfa.verify` call existed
@@ -150,7 +150,7 @@ describe('PortalApp — AAL2 guard call site (OI-045)', () => {
     // the error path must set a status distinct from 'checking' (not just leave it
     // hanging), and that status must NOT be 'session OK' or 'challenge required'
     // literals reused to mean "error" -- it must be its own state.
-    expect(source).toMatch(/setAalStatus\(\s*['"]error['"]\s*\)/)
+    expect(source).toMatch(/tell\(\{ is: 'checked', userId, result: 'error' \}\)/)
   })
 
   it('FIX 1: the error state renders an actionable message and blocks the router (fails closed)', () => {
@@ -175,5 +175,54 @@ describe('PortalApp — AAL2 guard call site (OI-045)', () => {
     // the portal's error UI (text-status-danger token, per PortalAccount/PortalMfaChallenge)
     expect(errorBlock).toMatch(/text-status-danger/)
     expect(errorBlock).toMatch(/onClick/)
+  })
+})
+
+// Supabase sends a new session object for the same sign-in each time the tab comes back to the front. Waiting on
+// 'checking' for each of them rebuilt the portal, and with it the Pay page, in the middle of a payment.
+describe('guardStatus: what may be shown while a session is checked', () => {
+  const ok = { userId: 'u1', result: 'session OK' } as const
+  it('the same tenant keeps the page while a refreshed session is checked', () => {
+    expect(guardStatus('u1', ok)).toBe('session OK')
+  })
+  it('anyone else waits for their own check, whatever the last answer was', () => {
+    for (const result of ['session OK', 'challenge required', 'error'] as const) expect(guardStatus('u2', { userId: 'u1', result })).toBe('checking')
+    expect(guardStatus('u1', null)).toBe('checking')
+  })
+  it('a challenge or a failed check still blocks the same tenant', () => {
+    expect(guardStatus('u1', { userId: 'u1', result: 'challenge required' })).toBe('challenge required')
+    expect(guardStatus('u1', { userId: 'u1', result: 'error' })).toBe('error')
+  })
+  /** What the tenant sees after each event, for the session the portal then holds. */
+  const see = (...events: GuardEvent[]) => {
+    let answer: GuardAnswer | null = null, user: string | null = null
+    return events.map((e) => { answer = guardReducer(answer, e); if (e.is === 'session') user = e.userId; return user === null ? 'signed out' : guardStatus(user, answer) })
+  }
+  const session = (userId: string | null): GuardEvent => ({ is: 'session', userId })
+  const checked = (userId: string, result: GuardAnswer['result']): GuardEvent => ({ is: 'checked', userId, result })
+  it('coming back to the tab (a new session of the same sign-in) never shows the loading screen', () => {
+    expect(see(session('u1'), checked('u1', 'session OK'), session('u1'), checked('u1', 'session OK'))).toEqual(['checking', 'session OK', 'session OK', 'session OK'])
+  })
+  it('that check can still close the page: a challenge or a failure takes effect at once', () => {
+    expect(see(session('u1'), checked('u1', 'session OK'), session('u1'), checked('u1', 'challenge required')).at(-1)).toBe('challenge required')
+    expect(see(session('u1'), checked('u1', 'session OK'), session('u1'), checked('u1', 'error'), session('u1')).at(-1)).toBe('error')
+  })
+  it('after signing out the same tenant waits for a new check, and so does another user', () => {
+    expect(see(session('u1'), checked('u1', 'session OK'), session(null), session('u1'))).toEqual(['checking', 'session OK', 'signed out', 'checking'])
+    expect(see(session('u1'), checked('u1', 'session OK'), session('u2')).at(-1)).toBe('checking')
+    // An answer that comes late, about whoever was signed in before.
+    expect(see(session('u1'), session('u2'), checked('u1', 'session OK')).at(-1)).toBe('checking')
+  })
+  it('Try again starts from the loading screen', () => {
+    expect(see(session('u1'), checked('u1', 'error'), { is: 'retry' }).at(-1)).toBe('checking')
+  })
+  it('PortalApp changes the answer only through guardReducer, and checks every new session', () => {
+    const source = readFileSync(join(__dirname, '../../src/portal/PortalApp.tsx'), 'utf-8')
+    expect(source).toContain('const [answer, tell] = useReducer(guardReducer, null)')
+    expect(source.match(/tell\(\{ is: '(\w+)'|tell\(\{\s*is: '(\w+)'/g)).toHaveLength(5)
+    expect(source.match(/is: 'retry'/g)).toHaveLength(1) // the button, and nowhere else: it would bring the loading screen back
+    expect(source).toMatch(/onClick=\{\(\) => \{ tell\(\{ is: 'retry' \}\)/)
+    expect(source).toMatch(/onAuthStateChange\(\(_event, session\) => \{\s*tell\(\{ is: 'session', userId: session\?\.user\.id \?\? null \}\)/)
+    expect(source).toMatch(/\}, \[session, aalRetryKey\]\)/)
   })
 })
