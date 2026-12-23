@@ -352,7 +352,7 @@ export function gaps(setup: Setup, r: RebuildResult, months: CoverageMonth[]): {
       const effects = [...(first < last ? unknown([c.roles.manager_clearing], x.from, at) : []), ...effect(c.roles.manager_clearing, -x.amount_cents, at)]
       // Until it reached the bank, books kept by the bank's dates still show it with the manager.
       const waits = first < last ? [{ amount_cents: x.amount_cents, from: x.from, to: at, waiting: true as const, ...(r.rounding.has(x.fact) ? { rounding_cents: r.rounding.get(x.fact)! } : {}) }] : []
-      const g = list.find((y) => y.paper.startsWith('bank statement') && y.status !== 'does_not_agree' && y.months.includes(first))
+      const g = list.find((y) => y.paper.startsWith('bank statement') && y.status !== 'does_not_agree' && y.months.includes(x.statements[0]?.month ?? first))
       if (g) { g.effects.push(...effects); g.unplaced.push(...waits) }
       else { const s = r.facts.get(x.fact)!.source; add({ month: first, status: 'missing', paper: `a bank statement for ${first}: ${s.document} ${placeOf(s)} says ${usd(x.amount_cents)} was sent, and no bank account is set up to receive it`, document: null, effects, unplaced: waits }) }
     }

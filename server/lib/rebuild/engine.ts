@@ -473,9 +473,9 @@ export function rebuild(setup: Setup, input: Paper[], resolutions: Resolution[] 
   /** The open bill or bills a payment settles: exact amount, or a run of one vendor's bills that adds up to it. */
   const findBills = (c: Company, date: string, cents: number, text: string, invoiceNo?: string, slack = 0, category?: string): { bills: Bill[]; strong: boolean; /** Bills of one amount for different costs: on the cash basis the books would depend on which was paid. */ unsure?: Bill[][] } | null => {
     const open = bills.get(c.id)!.filter((b) => b.open === b.f.amount_cents && within(date, b.f.date, 10, 180))
-    // On the accrual basis, a payment made the month before a bill is dated is that bill's only when the vendor sent none of
+    // On the accrual basis, a payment made before a bill is dated is that bill's only when the vendor sent none of
     // that amount before: otherwise the bill it paid may be one nobody read.
-    const early = (b: Bill) => c.basis === 'accrual' && monthOf(b.f.date) > monthOf(date) && bills.get(c.id)!.some((o) => o !== b && o.f.date < b.f.date && o.f.amount_cents === b.f.amount_cents && nameKey(o.f.vendor) === nameKey(b.f.vendor))
+    const early = (b: Bill) => c.basis === 'accrual' && b.f.date > date && bills.get(c.id)!.some((o) => o !== b && o.f.date < b.f.date && o.f.amount_cents === b.f.amount_cents && nameKey(o.f.vendor) === nameKey(b.f.vendor))
     const mine = open.filter((b) => named(b.f.vendor, text) && !early(b))
     const is = (b: Bill) => b.open === cents || Math.abs(b.open - cents) <= slack + fuzz(b.f.id)
     if (invoiceNo) {
@@ -1178,14 +1178,17 @@ export function rebuild(setup: Setup, input: Paper[], resolutions: Resolution[] 
     const open = (d: string) => c.bank_accounts.filter((b) => b.from <= monthOf(d) && (!b.to || monthOf(d) <= b.to) && !covered(c, 'bank_statement', b.key, d, d))
     if (!c.bank_accounts.length) return { from: date, to: addDays(date, 40), statements: [] }
     for (let n = 0; n <= 25; n++) {
-      const from = addDays(date, n)
-      const without = open(from)
+      const first = addDays(date, n)
+      const without = open(first)
       if (!without.length) continue
-      let to = from
+      // It may be the line skipped on the statement before the missing one, too.
+      const skipped = shortBank.filter((x) => x.company === c.id && x.from < first && x.to >= date).map((x) => (x.from > date ? x.from : date)).sort()[0]
+      const from = skipped ?? first
+      let to = first
       // It may also be the line skipped on the statement that follows.
       const hides = (d: string) => open(d).length > 0 || shortBank.some((x) => x.company === c.id && x.from <= d && d <= x.to)
       while (to < addDays(date, 40) && hides(addDays(to, 1))) to = addDays(to, 1)
-      return { from, to, statements: without.map((b) => ({ subject: b.key, month: monthOf(from) })) }
+      return { from, to, statements: without.map((b) => ({ subject: b.key, month: monthOf(first) })) }
     }
     return null
   }

@@ -1,7 +1,7 @@
 // Fifth reading of the rebuild engine: bills, loans a manager pays, names told apart by a letter, managers with their own
 // buildings and the terms of commissions. One company whose books are kept apart (`skua`), and one test per finding.
 import { describe, expect, it } from 'vitest'
-import { coverage, ledgerLines, monthRange, rebuild, trialBalanceAt, type Paper } from '../../server/lib/rebuild'
+import { coverage, gaps, ledgerLines, monthRange, rebuild, trialBalanceAt, type Paper } from '../../server/lib/rebuild'
 import { rng, skua, type World } from '../fixtures/rebuild-third-papers'
 import { bank, doc, held, pl, run } from '../fixtures/rebuild-review-papers'
 
@@ -35,10 +35,21 @@ describe('a company whose books are kept apart', () => {
     expect(x.months.find((m) => m.month === '2024-06')!.corrections.find((c) => c.account === 'Interest')).toMatchObject({ amount_cents: paid })
     expect(x.r.unposted.map((u) => u.needs)).toEqual(['the Lark Realty statement for 2024-05', 'the Lark Realty statement for 2024-06'])
   })
-  it('on the accrual basis, does not give a payment to a bill dated the month after, when one before it is missing', () => {
-    const w = skua(rng(802), { accrual: true })
-    const x = books(w, w.papers.filter((p) => p.id !== 'rm-2023-05'))
-    expect(x.sure.filter((m) => x.off.some((o) => o.startsWith(m)))).toEqual([])
+  it('on the accrual basis, does not give a payment to a bill dated after it, when one before it is missing', () => {
+    for (const seed of [802, 902]) { // paid in May, and in June
+      const w = skua(rng(seed), { accrual: true })
+      const x = books(w, w.papers.filter((p) => p.id !== 'rm-2023-05'))
+      expect(x.sure.filter((m) => x.off.some((o) => o.startsWith(m)))).toEqual([])
+    }
+  })
+  it('does not prove a manager\'s cash when its payment may be the line skipped on the statement before the missing one', () => {
+    const w = skua(rng(907))
+    const april = w.papers.find((p) => p.id === 'bk-2023-04')!
+    const line = april.facts.filter((f) => f.type === 'bank_transaction' && /ROOKERY/.test(f.description)).pop()!
+    expect('date' in line && line.date).toBe('2023-04-30')
+    const x = books(w, w.papers.filter((p) => !['bk-2023-05', 'bk-2023-06'].includes(p.id)).map((p) => (p === april ? { ...p, facts: p.facts.filter((f) => f !== line) } : p)))
+    expect(gaps(w.setup, x.r, x.months).gaps.filter((g) => /no bank account is set up/.test(g.paper))).toEqual([])
+    expect(x.months.find((m) => m.month === '2023-04')!.accounts.find((k) => k.account === 'Rook Cash')).toMatchObject({ grade: 'not_proved' })
   })
   it('names no skipped escrow line when the manager pays the mortgage by the schedule', () => {
     const x = books(skua(rng(3), { plan: true }))
