@@ -832,7 +832,7 @@ cronRouter.post('/monthly-billing', async (c) => {
           p_lease_id: lease.id,
           p_period_start: periodStartStr,
           p_period_end: periodEndStr,
-          p_payment_date: new Date().toISOString().slice(0, 10),
+          p_payment_date: ledgerToday(),
           p_notes: notes,
         })
         if (reserveErr || !reservationData) {
@@ -1238,7 +1238,8 @@ cronRouter.post('/critical-dates-alerts/ack', async (c) => {
 
 cronRouter.post('/delinquency-check', async (c) => {
   const db = getDb(c.env)
-  const today = new Date().toISOString().slice(0, 10)
+  // US Central: a fee dated by UTC in the evening is in the ledger's future, and on a month's last evening in the wrong month.
+  const today = ledgerToday()
   const [year, month] = today.split('-')
   const periodStart = `${year}-${month}-01`
   const GRACE_DAYS = 30
@@ -1271,8 +1272,8 @@ cronRouter.post('/delinquency-check', async (c) => {
   //   - Upper bound `today`: a future-dated typo must not read as a live feed.
   //   - payment_date (indexed, the business date the period-paid lookup in monthly-billing also
   //     filters on) rather than created_at — a backfill of old payments is not a live feed.
-  const lookbackDate = new Date()
-  lookbackDate.setDate(lookbackDate.getDate() - PAYMENTS_FEED_LOOKBACK_DAYS)
+  const lookbackDate = new Date(`${today}T00:00:00Z`)
+  lookbackDate.setUTCDate(lookbackDate.getUTCDate() - PAYMENTS_FEED_LOOKBACK_DAYS)
   const lookbackStr = lookbackDate.toISOString().slice(0, 10)
   const { data: recentPayments, error: payErr } = await db
     .from('payments')
@@ -1319,8 +1320,8 @@ cronRouter.post('/delinquency-check', async (c) => {
   type ARRow = { lease_id: string; tenant_id: string; tenant_name: string; property_name: string | null; suite: string | null; balance: number; balance_forward?: number | string | null; balance_forward_as_of?: string | null }
 
   // GRACE_DAYS cutoff is the same for every row — compute once.
-  const cutoffDate = new Date()
-  cutoffDate.setDate(cutoffDate.getDate() - GRACE_DAYS)
+  const cutoffDate = new Date(`${today}T00:00:00Z`)
+  cutoffDate.setUTCDate(cutoffDate.getUTCDate() - GRACE_DAYS)
   const cutoffStr = cutoffDate.toISOString().slice(0, 10)
 
   // Bulk lookups (2026-08-17 fix): the prior version ran these two lookups per lease inside the

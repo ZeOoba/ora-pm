@@ -6,7 +6,7 @@ import {
   resolvePriorEstimates, resolveTenantShare, sameMonths, unbilledEstimateMonths, type CAMPool, type CAMRentType, type ExpenseCategory, type OtherCharge, type ResolvedShare,
 } from '../lib/cam'
 import { CamApproveSchema, CamCalculateSchema, CamPriorEstimatesSchema, CamRecoverableQuerySchema, CamSettleSchema } from '../lib/schemas'
-import { glRuleMessage, isUuid } from '../lib/gl'
+import { glRuleMessage, isUuid, ledgerToday } from '../lib/gl'
 import { dbError } from '../lib/api-error'
 import { fetchAllPages, fetchChunked, POSTGREST_MAX_ROWS } from '../lib/postgrest-paging'
 
@@ -1111,7 +1111,7 @@ camRouter.post('/:id/approve', async (c) => {
         .update({
           // The confirmation replaces the warning that asked for it.
           basis_warnings: [...now.warnings.filter((w) => w !== now.otherChargesWarning),
-            `${by} confirmed on ${new Date().toISOString().slice(0, 10)} that none of ${describeOtherCharges(now.otherCharges)} `
+            `${by} confirmed on ${ledgerToday()} that none of ${describeOtherCharges(now.otherCharges)} `
             + `was billed toward the expenses dated in ${r.reconciliation_year} (${now.poolExpenses}).`].join('\n'),
         })
         .eq('id', id)
@@ -1129,7 +1129,7 @@ camRouter.post('/:id/approve', async (c) => {
     p_id: id,
     p_true_up_amount: r.true_up_amount,
     p_share_basis: r.share_basis,
-    p_today: new Date().toISOString().slice(0, 10),
+    p_today: ledgerToday(), // the ledger refuses a charge dated after its own day
   })
   if (error || !data) {
     return dbError(c, error ?? { message: 'approve_cam_reconciliation returned no result' },

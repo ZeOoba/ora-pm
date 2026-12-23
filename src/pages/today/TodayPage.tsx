@@ -1,3 +1,4 @@
+import { centralToday } from '../books/ar-posting-helpers'
 import { useMemo, useState } from 'react'
 import { Link } from 'react-router'
 import { useQuery } from '@tanstack/react-query'
@@ -40,10 +41,6 @@ const DATE_LABELS: Record<CriticalDateRow['date_type'], string> = {
   cam_reconciliation: 'CAM reconciliation', other: 'Lease date', loan_maturity: 'Loan matures', policy_expiration: 'Property policy ends', property_tax_due: 'Property tax due',
 }
 
-function todayIso(): string {
-  return new Date().toISOString().slice(0, 10)
-}
-
 function longDate(d: Date): string {
   const weekday = d.toLocaleDateString('en-US', { weekday: 'long' })
   const rest = d.toLocaleDateString('en-GB', { day: 'numeric', month: 'long', year: 'numeric' })
@@ -55,7 +52,7 @@ function pct(v: number | null, digits = 1): string {
 }
 
 export function TodayPage() {
-  const today = todayIso()
+  const today = centralToday()
   const mtd = resolvePreset('mtd', new Date())
 
   const rentRoll = useQuery({

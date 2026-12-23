@@ -53,7 +53,7 @@ export function isUuid(s: string): boolean {
   return UUID_RE.test(s)
 }
 
-/** Today as YYYY-MM-DD (UTC, date-only) — the clock the aging report and cron use. */
+/** Today as YYYY-MM-DD in UTC. For money use ledgerToday() (gl.ts). */
 export function todayUtc(now: Date = new Date()): string {
   return now.toISOString().slice(0, 10)
 }

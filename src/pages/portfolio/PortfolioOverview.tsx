@@ -1,3 +1,4 @@
+import { centralToday } from '../books/ar-posting-helpers'
 import { Link } from 'react-router'
 import { useQuery } from '@tanstack/react-query'
 import { api } from '../../lib/api'
@@ -9,10 +10,6 @@ import type { AgingTotals } from '../ar/ar-aging-view'
 import { compactMoney, computeVitals, type ArAgingLeaseRow } from '../today/today-queue'
 import { rentAtRiskByQuarter, summarizeProperties, walt } from './portfolio-derive'
 
-function todayIso(): string {
-  return new Date().toISOString().slice(0, 10)
-}
-
 function longDate(d: Date): string {
   return d.toLocaleDateString('en-GB', { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' })
 }
@@ -21,7 +18,7 @@ const GRID = 'grid grid-cols-[minmax(0,1.6fr)_90px_minmax(0,1.2fr)_96px_100px_64
 
 /** Owner's view: one row per property, then rent at risk by quarter (prototype screen 1c). */
 export function PortfolioOverview() {
-  const today = todayIso()
+  const today = centralToday()
   const rentRoll = useQuery({
     queryKey: ['rent-roll', ''],
     queryFn: () => api.get<{ data: RentRollRow[] }>('/reports/rent-roll').then((r) => r.data),
