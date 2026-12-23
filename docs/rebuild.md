@@ -302,6 +302,9 @@ Expect real papers, with stranger names and layouts, to do worse. Expect the fir
 - A bank line whose invoice number is the start of a longer bill number is still given to that bill, since banks cut long lines off: "INV 1043" and bill 10432, "INV 2023" and bill 20230107. So is a number that shares nothing with the bill's when it is a letter and one digit ("INV B7" and bill A6), or when the line does not say "invoice" ("# 1044" and bill 1043). The amount must be the bill's.
 - A loan's exact gap leaves out the principal of a payment that is held when the loan's opening balance is also off.
 - One tenant's charge misread in one month and skipped in the next: the months after both can be called tied while receivables and rent are off. Either one alone is found. The accounts are marked NOT PROVED.
+- A mortgage payment the manager sends at month end and the lender posts early the next month, when the two papers split it differently: the month is not proved, but the exact correction it gives for the loan can be wrong. Check it against both papers before using it.
+- One interest line for two mortgages, or one payment's principal and interest printed on different days: the books are right and the month is not proved, but interest that is already in the books is listed as missing.
+- A report that splits a loan payment differently from the lender's schedule, with no lender's statement there, is posted as the report prints it, with no conflict. Compare the two by hand.
 - A loan known only by its schedule is never proved, even when a balance the lender prints later agrees with it.
 - When a second report (`adds_to`) changes the closing balance the first one prints, the two disagree and the month is not proved until a later balance settles it.
 - A manager's report on the accrual basis: its costs are not payments, and there is no fact for them.
