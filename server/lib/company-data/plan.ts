@@ -7,7 +7,7 @@
 //     and until it is answered nothing under it loads.
 //   - On a matched record every difference keeps the app's value unless a person accepts the file's.
 //   - Papers that disagree about something billed hold the lease back until a person picks.
-//   - Nothing is deleted. A lease's status is never changed. Nothing is dated before the first of next month.
+//   - Nothing is deleted. A lease's status is changed only when a person says an active one has ended. Nothing is dated before the first of next month.
 import { isOpenEnd, OPEN_END } from '../open-end'
 import { MAX_PAYMENT_CENTS } from '../schemas'
 import { billsFor, type Bill } from './billing-effect'
@@ -86,6 +86,8 @@ const FIELD: Record<string, string> = {
   start: 'start_date', end: 'end_date', base_rent_monthly: 'rent', cam_monthly: 'extras', tax_monthly: 'extras', insurance_monthly: 'extras', other_monthly: 'extras', lease_type: 'rent_type', deposit: 'security_deposit', pro_rata_pct: 'proportionate_share_pct',
   contact: 'contact_name', email: 'contact_email', phone: 'contact_phone', kind: 'property_type', building_sf: 'total_sf', type: 'company_type', basis: 'accounting_basis', active: 'is_active',
 }
+/** The papers say the tenancy is over. A holdover is not: that tenant is still there. */
+const OVER = /^(?:ended|expired|terminated)$/i
 /** Stands for the person loading until the route puts their address in. */
 export const BY = '\u0001by'
 const EMAIL_NOTE = 'Other emails: '
@@ -547,18 +549,22 @@ function build(parsed: ParsedFiles, state: AppState, decisions: Decisions, today
   // How each term ends. Month to month only when the papers say so or a person does: a tenant who merely stayed is not.
   const termOf = (g: Group) => {
     const [signed, pick] = [str(g.cells.end), decided(g).picks?.term]
+    const over = OVER.test(String(g.cells.status ?? '').trim())
+    const ended = over && signed !== null && signed < today
+    if (ended) return { end: signed, signed, open: false, over, ended, choice: null }
     const monthly = MONTHLY.test(`${String(g.cells.status ?? '')} ${String(g.cells.lease_type ?? '')}`) && (signed === null || signed < today)
     const open = pick === 0 || (monthly && pick === undefined)
     const past = signed !== null && signed < today
     const choice: Dispute | null = monthly || (signed !== null && !past) || (signed === null && g.disputes.some((d) => d.column === 'end')) ? null
       : { column: 'term', label: signed === null ? 'how this lease runs' : 'the tenant after the signed end', options: [{ text: 'It runs month to month: keep billing the rent', from: '' }, ...(past ? [{ text: `The term ended ${say(signed)}: do not bill until terms are agreed`, from: '' }] : [])], picked: open ? 0 : past ? 1 : null }
-    return { end: open ? OPEN_END : signed, signed, open, choice }
+    return { end: open ? OPEN_END : signed, signed, open, over, ended, choice }
   }
   const spans = leases.map((g) => ({ g, u: unitAt(String(g.cells.property ?? ''), String(g.cells.unit ?? '')), s: str(g.cells.start), e: termOf(g).end }))
   const leaseRefs = new Map<string, { id: string | null; record: PlanRecord }>()
   const leaseRecord = new Map<string, PlanRecord>()
   const matchedLeases = new Set<string>()
-  for (const g of leases) {
+  // What has ended first, so that a tenant who followed finds the unit free.
+  for (const g of [...leases.filter((x) => termOf(x).ended), ...leases.filter((x) => !termOf(x).ended)]) {
     const cells = g.cells
     const [place, suite, who] = [String(cells.property ?? ''), String(cells.unit ?? ''), String(cells.tenant ?? '')]
     const r = start(g, who || String(cells.lease_key ?? `row ${g.sources[0].row}`), `${suite}, ${place}`)
@@ -584,14 +590,14 @@ function build(parsed: ParsedFiles, state: AppState, decisions: Decisions, today
     if (!unit.id || !tenant.id) { r.status = 'cannot_match'; r.can_be_new = false; r.problems.push(`Waits for the ${!unit.id ? `unit ${unit.label}` : `tenant ${tenant.label}`} above.`); continue }
 
     // Match: this tenant's open lease on this unit; else an open lease of theirs elsewhere here that the files never mention.
-    const theirs = state.leases.filter((l) => l.tenant_id === tenant.id && (l.status === 'active' || l.status === 'pending') && !matchedLeases.has(l.id))
+    const theirs = state.leases.filter((l) => l.tenant_id === tenant.id && (l.status === 'active' || l.status === 'pending' || (term.ended && l.unit_id === unit.id && from && to && l.start_date <= to && l.end_date >= from)) && !matchedLeases.has(l.id))
     const onUnit = theirs.filter((l) => l.unit_id === unit.id)
     const meets = onUnit.filter((l) => from && to ? l.start_date <= to && l.end_date >= from : true)
     const sameStart = meets.filter((l) => l.start_date === from)
     const exact = sameStart.length === 1 ? sameStart : meets
     const mineInFiles = new Set(leases.filter((o) => sameName(nameKey(String(o.cells.tenant ?? '')), nameKey(who))).map((o) => unitRef(String(o.cells.property ?? ''), String(o.cells.unit ?? ''))?.id))
     const unitIds = new Set(state.units.filter((u) => u.property_id === pid && !mineInFiles.has(u.id)).map((u) => u.id))
-    const elsewhere = onUnit.length ? [] : theirs.filter((l) => unitIds.has(l.unit_id))
+    const elsewhere = onUnit.length || term.ended ? [] : theirs.filter((l) => unitIds.has(l.unit_id))
     const ended = !onUnit.length && !elsewhere.length ? state.leases.find((l) => l.tenant_id === tenant.id && l.unit_id === unit.id && (l.status === 'expired' || l.status === 'terminated') && from && to && l.start_date <= to && l.end_date >= from) : undefined
     const suiteOf = (l: Lease) => state.units.find((u) => u.id === l.unit_id)?.suite ?? '?'
     const m = resolve(r, g, exact, [...onUnit.filter((l) => !exact.includes(l)), ...elsewhere], (l) => `Unit ${suiteOf(l)}, ${say(l.start_date)} to ${say(l.end_date)}, ${l.status}`,
@@ -653,7 +659,13 @@ function build(parsed: ParsedFiles, state: AppState, decisions: Decisions, today
       const clashAt = (a: string, b: string) => others.find((o) => o.start_date <= b && o.end_date >= a)
       // Dates first: what the rent has to cover depends on them.
       const startOk = from !== null && wants('start_date') && !unpicked('start')
-      const endWanted = to !== null && wants('end_date') && !unpicked('end')
+      const lastDay = to !== null && to < l.end_date ? to : l.end_date
+      const closed = l.status === 'expired' || l.status === 'terminated'
+      const overBlocked = !term.ended || closed ? null : l.status !== 'active' ? 'The app has not started this lease. Change it on its own page.' : lastDay >= today ? 'Its end date has not passed.' : unpicked('end')
+      const isOver = term.ended && !closed && !overBlocked && wants('status')
+      // Saying it ended is saying when.
+      if (isOver && l.end_date >= today) decisions = { ...decisions, [g.key]: { ...d, fields: { ...d.fields, end_date: 'file' } } }
+      const endWanted = to !== null && (wants('end_date') || (isOver && l.end_date >= today)) && !unpicked('end')
       const newStart = startOk ? from! : l.start_date
       const endTo = to ?? l.end_date
       const begin = maxDate(cut, newStart)
@@ -697,6 +709,8 @@ function build(parsed: ParsedFiles, state: AppState, decisions: Decisions, today
       const before = suiteOf(l)
       const take = compare(r, g, [
         ...(l.unit_id !== unit.id ? [{ field: 'unit_id', label: 'Unit', file: suite, app: before, same: () => false, blocked: clash ? `${tenantName(clash.tenant_id)} has a lease on that unit.` : null, note: `Unit ${before} stays in the app. Mark it unavailable if it no longer exists.` } as Spec] : []),
+        ...(term.ended ? [{ field: 'status', label: 'Status', file: 'ended', app: l.status, show: (v) => String(v).charAt(0).toUpperCase() + String(v).slice(1), same: () => closed, blocked: overBlocked,
+          note: `If it ended, billing stops after ${say(lastDay)} and the unit becomes vacant. Charges already posted stay.` } as Spec] : []),
         { field: 'start_date', label: 'Start', file: from, app: l.start_date, ...day, same: (a, b) => a === b, blocked: unpicked('start') ?? (from && from > end ? 'It would start after it ends.' : from && from < l.start_date && clashAt(from, end) ? 'It would overlap another lease on this unit.' : null), note: 'No earlier month is billed because of it.' },
         { field: 'end_date', label: 'End', file: to, app: l.end_date, ...day, same: (a, b) => a === b, blocked: endBlocked, note: isOpenEnd(l.end_date) && !isOpenEnd(to) && to ? 'The app has this lease month to month. An end date stops billing after it.' : longer && l.end_date < addDays(cut, -1) && !endBlocked ? `Months between ${say(l.end_date)} and ${say(cut)} are not billed by this. Post them by hand if they are owed.` : null },
         ...(rentSpec ? [rentSpec] : []),
@@ -711,15 +725,17 @@ function build(parsed: ParsedFiles, state: AppState, decisions: Decisions, today
       ])
       for (const x of [read, reach]) if (x && !('problem' in x)) r.warnings.push(...x.warnings)
       r.warnings = [...new Set(r.warnings)]
-      if (l.status === 'active' && l.end_date < today) r.notes.push('Past its end date in the app, so the app does not bill it until someone sets the terms.')
+      if (isOver && l.autopay_enabled) r.notes.push('This tenant pays by autopay. Nothing is drawn for a lease that has ended.')
+      if (l.status === 'active' && l.end_date < today && !isOver) r.notes.push('Past its end date in the app, so the app does not bill it until someone sets the terms.')
       if (statusText && /future/i.test(statusText) !== (l.start_date > today)) r.notes.push(`The files call this lease “${statusText}”; the app has it as ${l.status} from ${say(l.start_date)}.`)
       if (r.loads) {
         const row: Row = {}
         if (take.unit_id !== undefined) {
           row.unit_id = unit.id
           w.insert('lease_move_events', { lease_id: l.id, event_type: 'transfer', effective_date: today, from_unit_id: l.unit_id, to_unit_id: unit.id, notes: 'Unit changed by the company data load' })
-          if (l.status === 'active') w.update('units', unit.id, { status: 'occupied' })
+          if (l.status === 'active' && !isOver) w.update('units', unit.id, { status: 'occupied' })
         }
+        if (take.status !== undefined) row.status = 'expired'
         if (take.start_date !== undefined) row.start_date = take.start_date
         if (take.end_date !== undefined) row.end_date = take.end_date
         for (const k of ['rent_type', 'proportionate_share_pct'] as const) if (take[k] !== undefined) row[k] = take[k]
@@ -731,6 +747,11 @@ function build(parsed: ParsedFiles, state: AppState, decisions: Decisions, today
         const earlier = take.start_date !== undefined && newStart < l.start_date && newStart < cut
         if (newRent || newExtras || (grown && !flatIsEnough) || earlier) changeLeaseCharges(w, state, { ...l, start_date: newStart }, cut, end, { start: l.start_date, end: l.end_date }, { rent: newRent, extension: newRent || !grown ? [] : extension, extras: newExtras })
         w.update('leases', l.id, row)
+        if (take.status !== undefined) {
+          const held = String(row.unit_id ?? l.unit_id)
+          w.insert('lease_move_events', { lease_id: l.id, event_type: 'move_out', effective_date: end, from_unit_id: held, to_unit_id: null, notes: 'Marked ended by the company data load' })
+          if (w.after.units.find((u) => u.id === held)?.status === 'occupied' && !w.after.leases.some((o) => o.unit_id === held && o.status === 'active')) w.update('units', held, { status: 'vacant' })
+        }
         const stuck = (newRent || newExtras || grown || take.start_date !== undefined) ? unbillableMonth(w.after, l.id, cut) : null
         if (stuck) stuckLeases.set(g.key, stuck)
         if (take.end_date !== undefined) {
@@ -775,7 +796,7 @@ function build(parsed: ParsedFiles, state: AppState, decisions: Decisions, today
     if (inWay) { refuse(r, `${tenantName(inWay.tenant_id)} already has a lease on this unit from ${say(inWay.start_date)} to ${say(inWay.end_date)}. End that lease first, then load this one.`); continue }
     // One lease is open on a unit at a time, and a later one is already it.
     const ahead = onIt.find((o) => o.start_date > to)
-    if (ahead && (to < today || ahead.status === 'active')) { refuse(r, `The app already has the lease that follows this one: ${tenantName(ahead.tenant_id)}, from ${say(ahead.start_date)}. This one is history and is not added.`); continue }
+    if (ahead && !term.ended && (to < today || ahead.status === 'active')) { refuse(r, `The app already has the lease that follows this one: ${tenantName(ahead.tenant_id)}, from ${say(ahead.start_date)}. This one is history and is not added.`); continue }
     const begin = maxDate(cut, from)
     const bills = begin <= to
     const rent = bills ? settle(to, begin) : base === null && !nowStep ? { problem: 'No monthly rent in the files.' } as const : { segs: [], warnings: [] }
@@ -785,11 +806,11 @@ function build(parsed: ParsedFiles, state: AppState, decisions: Decisions, today
     r.fields.splice(2, 0, { field: 'rent', label: bills ? `Rent from ${say(begin)}` : 'Rent', app: null, file: segs.length ? saySegs(segs) : base !== null ? usd(base) : usd(nowStep?.cents ?? 0), status: 'new', use: 'file', blocked: null, note: null },
       ...(extras ? [{ field: 'extras', label: 'Charges on top of rent', app: null, file: sayExtras(extras), status: 'new' as const, use: 'file' as const, blocked: null, note: null }] : []))
     if (from < begin && bills) r.notes.push(`Billing starts ${say(begin)}. Nothing earlier is billed.`)
-    if (!bills) r.notes.push(to < today ? 'Past its end date, so the app will list it and not bill it until someone sets the terms.' : `It ends ${say(to)}, before the first bill a load can change, so nothing is billed.`)
-    const later = onIt.some((o) => o.status === 'active')
-    const status = from > today || later ? 'pending' : 'active'
+    if (!bills) r.notes.push(term.ended ? `It ended ${say(to)}. It is kept as history: nothing is billed, and it does not hold the unit.` : to < today ? 'Past its end date, so the app will list it and not bill it until someone sets the terms.' : `It ends ${say(to)}, before the first bill a load can change, so nothing is billed.`)
+    const later = !term.ended && onIt.some((o) => o.status === 'active')
+    const status = term.ended ? 'expired' : from > today || later ? 'pending' : 'active'
     if (later) r.notes.push('The unit’s earlier lease has ended but is still open. The next billing run closes it and starts this one.')
-    if (g.unsettled) { r.loads = picks.length === 0 && decided(g).load === true; if (!r.loads) continue } else if (!agreed(r, g)) continue
+    if (g.unsettled) { r.loads = picks.length === 0 && decided(g).load === true; if (!r.loads) continue } else if (!agreed(r, g, term.over && !term.ended ? [`The files call this lease ended, but it runs to ${say(to)}. If the tenant left, put the day it ended in the end column. Add it as it is only if it still runs: it would bill.`] : [])) continue
     const today0 = segs[0]?.cents ?? base ?? 0
     const cam = extras?.find((e) => e.type === 'cam_estimate')?.cents ?? 0
     const unknownType = rentType === null
@@ -804,12 +825,13 @@ function build(parsed: ParsedFiles, state: AppState, decisions: Decisions, today
     if (bills) insertNewLeaseCharges(w, id, segs, extras ?? [], begin, to); else neverBills(w, id, to, base ?? nowStep?.cents ?? 0)
     const stuck = unbillableMonth(w.after, id, cut)
     if (stuck) stuckLeases.set(g.key, stuck)
-    if (!isOpenEnd(to)) {
+    if (!isOpenEnd(to) && !term.ended) {
       w.insert('renewals', { lease_id: id, expiration_date: to, status: 'tracking' })
       w.insert('lease_critical_dates', { lease_id: id, provision_id: null, critical_date: to, kind: 'expiration', description: 'Lease expiration', source: 'derived' })
     }
     stepDates(w, id, segs.slice(1), today)
     w.insert('lease_move_events', { lease_id: id, event_type: 'move_in', effective_date: from, from_unit_id: null, to_unit_id: unit.id, notes: 'Loaded from company data' })
+    if (term.ended) w.insert('lease_move_events', { lease_id: id, event_type: 'move_out', effective_date: to, from_unit_id: unit.id, to_unit_id: null, notes: 'Loaded from company data' })
     if (status === 'active' && w.after.units.find((u) => u.id === unit.id)?.status !== 'occupied') w.update('units', unit.id, { status: 'occupied' })
     if (late) provision(id, 'late_fee', late)
     if (due) provision(id, 'other', due)

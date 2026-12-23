@@ -282,6 +282,12 @@ BEGIN
     IF v_cols IS NULL OR v_op->>'op' NOT IN ('insert', 'update') OR jsonb_typeof(v_op->'row') IS DISTINCT FROM 'object' OR v_op->'row' = '{}'::jsonb THEN
       RAISE EXCEPTION 'company data: a load may not write to %', coalesce(v_table, 'an unnamed table') USING ERRCODE = 'check_violation';
     END IF;
+    -- One change of a lease's status is allowed: an active lease whose last day has passed is marked ended.
+    IF v_table = 'leases' AND v_update AND v_op->'row'->>'status' = 'expired' AND EXISTS (
+      SELECT 1 FROM leases l WHERE l.id = (v_op->>'id')::uuid AND l.status = 'active'
+        AND coalesce((v_op->'row'->>'end_date')::date, l.end_date) < (now() AT TIME ZONE 'America/New_York')::date) THEN
+      v_cols := v_cols || ARRAY['status'];
+    END IF;
     SELECT k INTO v_bad FROM jsonb_object_keys(v_op->'row') k WHERE k <> ALL (v_cols) LIMIT 1;
     IF FOUND THEN
       RAISE EXCEPTION 'company data: a load may not write %.%', v_table, v_bad USING ERRCODE = 'check_violation';
