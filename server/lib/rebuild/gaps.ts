@@ -7,10 +7,10 @@
 //   * The other side of an unknown amount is never worked out as "whatever is left".
 import { isControl, placeOf, roundingAllowance, type Company, type Fact, type Setup } from './facts'
 import type { CoverageMonth } from './coverage'
-import { ALREADY_STATED, LENDER_RETURNED, addDays, monthOf, monthRange, type RebuildResult } from './engine'
+import { ALREADY_STATED, LENDER_RETURNED, addDays, knownNames, monthOf, monthRange, type RebuildResult } from './engine'
 import { covers, propertiesOf } from './controls'
 import { lastDay } from './ledger'
-import { nameKey, named, sayNobody } from './names'
+import { sayNobody, tellApart } from './names'
 
 /** What the books still need on one account, debit positive. null: the account is affected, the amount is not known. */
 export type Effect = {
@@ -75,6 +75,7 @@ function wouldPost(c: Company, r: RebuildResult, f: Fact): [string | undefined, 
 }
 
 export function gaps(setup: Setup, r: RebuildResult, months: CoverageMonth[]): { gaps: Gap[]; months: MonthGaps[] } {
+  const { nameKey, named } = tellApart(knownNames(setup, r.papers))
   const all: Gap[] = []
   const out: MonthGaps[] = []
   for (const c of setup.companies) {
@@ -110,7 +111,7 @@ export function gaps(setup: Setup, r: RebuildResult, months: CoverageMonth[]): {
     const isCommission = (f: Fact) => (f.type === 'bill' || f.type === 'manager_payment') && !!rule?.categories.includes(f.category)
     const uncommissioned = rule ? facts.flatMap((f) => (f.type === 'lease_term' && !facts.some((x) => isCommission(x) && r.postedOn.has(x.id) && 'tenant' in x && !!x.tenant && nameKey(x.tenant) === nameKey(f.tenant)) ? [f] : [])) : []
     // A lease that could not be read, or whose dates were not, may have had one too.
-    const undatedLeases = rule ? mine.filter((p) => p.kind === 'lease' && !p.facts.some((f) => f.type === 'lease_term') && (p.status !== 'readable' || facts.some((f) => f.type === 'lease_term'))) : []
+    const undatedLeases = rule ? mine.filter((p) => p.kind === 'lease' && !p.facts.some((f) => f.type === 'lease_term' || f.type === 'lease_end') && (p.status !== 'readable' || facts.some((f) => f.type === 'lease_term'))) : []
     const commissionNear = (date: string) => [...uncommissioned.map((f) => f.from), ...undatedLeases.map((p) => p.period_start)].some((from) => date >= addDays(from, -365) && date <= addDays(from, 180))
     const commissionOpen = uncommissioned.length > 0 || facts.some((f) => isCommission(f) && !r.postedOn.has(f.id))
 
@@ -179,8 +180,9 @@ export function gaps(setup: Setup, r: RebuildResult, months: CoverageMonth[]): {
       const m = c.managers.find((x) => x.key === subject)
       return m && !entries.some((e) => e.date > `${month}-10` && e.date <= addDays(lastDay(month), 10) && e.lines.some((l) => l.account === m.account && l.credit_cents > 0) && e.lines.some((l) => c.bank_accounts.some((b) => b.account === l.account) && l.debit_cents > 0)) ? [c.roles.distributions, c.roles.contributions] : []
     }
-    /** The month's own report is not here. A total for several months is known once the last of them has passed, and only that month's gap says it. */
-    const lacks = (subject: string | null, month: string) => months.some((x) => x.company === c.id && x.month === month && x.needs.some((n) => n.kind === 'manager_statement' && n.subject === subject && n.status !== 'present'))
+    /** The month's own report is not here. Only then is a year's total less the other months what that month held: if a report is here
+     *  and does not add up, the year report may as well be the one misread. */
+    const lacks = (subject: string | null, month: string) => months.some((x) => x.company === c.id && x.month === month && x.needs.some((n) => n.kind === 'manager_statement' && n.subject === subject && (n.status === 'missing' || n.status === 'unreadable')))
     // ── Papers that are missing, unreadable, partial or refused ─────────────────────────────
     const runs = new Map<string, { gap: Gap; status: string; detail: string; first: string; next: string; notes: string[] }>()
     const after = (when: string) => (when.length === 4 ? String(Number(when) + 1) : monthOf(addDays(`${when}-28`, 5)))
@@ -194,7 +196,7 @@ export function gaps(setup: Setup, r: RebuildResult, months: CoverageMonth[]): {
       const from = `${m.month}-01` // for a yearly paper, the month it is expected in
       const paper = r.papers.find((p) => n.papers.includes(p.id) && p.status !== 'readable')
       if (n.kind === 'cpa_schedule') add({ month: `${m.month.slice(0, 4)}-12`, status: n.status as Gap['status'], paper: `cpa schedule for ${m.month.slice(0, 4)}: ${n.detail}; it can also move costs between accounts at year end`, document: paper?.document ?? null, effects: unknown([...c.accounts.filter((a) => a.type === 'expense').map((a) => a.name), ...Object.values(c.categories)], `${m.month.slice(0, 4)}-12-31`), unplaced: [] })
-      const bounded = n.kind === 'manager_statement' ? bounds.filter((b) => b.subject === n.subject && b.missing.includes(m.month) && lacks(n.subject, b.missing[b.missing.length - 1])) : []
+      const bounded = n.kind === 'manager_statement' ? bounds.filter((b) => b.subject === n.subject && b.missing.includes(m.month) && b.missing.every((k) => lacks(n.subject, k))) : []
       const until = (e: Effect): Effect[] => { const b = e.amount_cents === null ? bounded.find((x) => x.account === e.account) : undefined; const last = b && `${b.missing[b.missing.length - 1]}-01`; return !b ? [e] : m.month === b.missing[b.missing.length - 1] ? effect(b.account, b.cents, last!) : [{ ...e, to: last! }] }
       const label = `${n.kind.replace(/_/g, ' ')}${n.subject ? ` ${n.subject}` : ''} for `
       const told = n.kind === 'manager_statement' ? [...toldFor(n.subject, m.month), ...sentElsewhere(n.subject, m.month)] : []

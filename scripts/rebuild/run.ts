@@ -89,7 +89,7 @@ export function runRebuild(data: string, out: string): string[] {
   write(out, 'coverage.json', months)
   write(out, 'controls.json', r.controls)
   write(out, 'payments-not-seen-at-bank.json', r.clearing.map((x) => ({ ...x, source: r.facts.get(x.fact)?.source })))
-  write(out, 'commissions-by-day.json', r.byDay.map((x) => ({ ...x, source: r.facts.get(x.fact)?.source })))
+  write(out, 'commissions-part-months.json', r.partMonths.map((x) => ({ ...x, source: r.facts.get(x.fact)?.source })))
   write(out, 'commissions-waiting.json', r.commissions.map((x) => ({ ...x, source: r.facts.get(x.fact)?.source })))
   const sheets = r.papers.filter((p) => p.amounts === 'spreadsheet')
   write(out, 'spreadsheet-papers.json', sheets.map((p) => ({ paper: p.id, company: p.company, document: p.document, kind: p.kind, period_start: p.period_start, period_end: p.period_end })))
@@ -113,7 +113,7 @@ export function runRebuild(data: string, out: string): string[] {
     `Tied to the cent: ${grade('cent')}. Tied to the dollar: ${grade('dollar')}. Not proved: ${grade('not_proved')}`,
     ...(sheets.length ? [`${sheets.length} papers are taken as exact only because they are marked "spreadsheet"; check the list in ${join(out, 'coverage.md')}`] : []),
     ...(assumed ? [`${assumed} manager payments are assumed to have gone to the company's bank: the report does not say who was paid`] : []),
-    ...(r.byDay.length ? [`${r.byDay.length} leasing commissions are spread by day, an assumption for the CPA to confirm`] : []),
+    ...(r.partMonths.length ? [`${r.partMonths.length} leasing commissions count a part-month as a full one, an assumption for the CPA to confirm`] : []),
     ...(loose.length ? [`${loose.length} papers are known only by their address and were not hashed`] : []),
     ...(unseen ? [`${unseen} papers are not in the papers folder, so their hashes were not checked`] : []),
     ...(stale ? [`${stale} trial balances in the output folder are from an earlier run; use an empty folder before scoring`] : []),

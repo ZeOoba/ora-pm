@@ -127,17 +127,34 @@ describe('leasing commissions and their terms', () => {
     expect(go([fee(), term('L2', '2024-02-01', '2027-01-31'), term('L3', '2027-02-01', '2030-01-31')]).commissions[0].needs).toMatch(/which of Lynx Tiles's leases/)
     expect(go([fee(), term('L1', '2020-02-01', '2024-01-31')]).commissions[0].needs).toMatch(/the renewal or amendment/)
   })
-  it('a term that is not a whole number of months is spread by day, and said to be an assumption', () => {
-    // January 15 2023 to December 31 2024: 717 days, 17 of them in January.
+  it('a term that starts in mid-month counts the part-month as a full one, and says that this is assumed', () => {
+    // January 15 2023 to December 31 2024 is 24 months, 15001.50 each.
     const x = go([fee(), term('L', '2023-01-15', '2024-12-31')], '2024-12')
     expect(x.commissions).toEqual([])
-    expect(Math.abs(x.tb('2023-01').Fee - (360036 * 17) / 717)).toBeLessThan(18)
+    expect(x.tb('2023-01')).toMatchObject({ Fee: 15002 })
     expect(x.tb('2024-12')).not.toHaveProperty('Escrow')
-    expect(x.byDay).toMatchObject([{ tenant: 'Lynx Tiles', from: '2023-01-15', to: '2024-12-31' }])
-    expect(x.at('2023-01').accounts.find((a) => a.account === 'Fee')!.why).toMatch(/spread by day.*assumption.*CPA/)
-    expect(coverageMarkdown(x.setup, x, x.months)).toMatch(/spread by day[\s\S]*ASSUMPTION[\s\S]*Lynx Tiles, 2023-01-15 to 2024-12-31/)
-    // A year or less is a cost at once, whole months or not.
-    expect(go([fee(), term('L', '2023-01-15', '2023-12-31')], '2023-12').tb('2023-01')).toMatchObject({ Fee: 360036 })
+    expect(x.partMonths).toMatchObject([{ tenant: 'Lynx Tiles', from: '2023-01-15', to: '2024-12-31' }])
+    expect(x.at('2023-01').accounts.find((a) => a.account === 'Fee')!.why).toMatch(/part-month as a full one, an assumption for the CPA/)
+    expect(coverageMarkdown(x.setup, x, x.months)).toMatch(/start or end in mid-month[\s\S]*ASSUMPTION[\s\S]*Lynx Tiles, 2023-01-15 to 2024-12-31/)
+    // The 15th to the 14th is assumed the same way; the 1st to the end of a month is not.
+    expect(go([fee(), term('L', '2023-01-15', '2025-01-14')]).partMonths).toHaveLength(1)
+    expect(go([fee(), term('L', '2023-01-01', '2024-12-31')]).partMonths).toEqual([])
+    // Under a year it is a cost at once, whatever its days.
+    const short = go([fee(), term('L', '2023-01-15', '2023-12-31')], '2023-12')
+    expect(short.tb('2023-01')).toMatchObject({ Fee: 360036 })
+    expect(short.partMonths).toEqual([])
+  })
+  it('a lease that ends early takes what is left of its commission with it, and its rent stops', () => {
+    const end = (id: string, date: string) => doc(id, 'lease', date, date, [{ type: 'lease_end', tenant: 'Lynx Tiles', date }])
+    const x = go([fee(), term('L', '2023-01-01', '2025-12-31'), end('T', '2023-06-20')], '2023-12')
+    expect(x.tb('2023-05')).toMatchObject({ Fee: 50005, Escrow: 310031 })
+    expect(x.tb('2023-06')).toMatchObject({ Fee: 360036 })
+    expect(x.tb('2023-06')).not.toHaveProperty('Escrow')
+    expect(x.entries.find((e) => e.date === '2023-06-20')!.memo).toMatch(/what was left when the lease ended/)
+    const two = go([fee(), term('L', '2023-01-01', '2025-12-31'), end('T', '2023-06-20'), end('U', '2023-08-20')], '2023-12')
+    expect(two.conflicts.map((k) => k.kind)).toContain('two_lease_ends')
+    const rent = doc('R', 'lease', '2023-01-01', '2025-12-31', [{ type: 'lease_charge', tenant: 'Lynx Tiles', category: 'rent', from: '2023-01-01', to: '2025-12-31', monthly_cents: 10000 }])
+    expect(run([rent, end('T', '2023-02-20')], { ...NO_MANAGER, basis: 'accrual' }, '2023-04').tb('2023-04')).toMatchObject({ Rent: -20000 })
   })
 })
 
@@ -171,5 +188,50 @@ describe('a wrong balance nothing named', () => {
     // February is not here, and April's opening balance was misread.
     const x = run([m('2023-01', 0, 100011), m('2023-03', 200022, 300033), m('2023-04', 390033, 400044), year], marlin(), '2023-04')
     for (const k of ['2023-02', '2023-03', '2023-04']) expect(x.at(k).corrections.map((q) => q.account)).toContain('Rent')
+  })
+})
+
+describe('what real papers asked for', () => {
+  const cash = (amount_cents: number) => [['site', 'debit'], ['cash', 'credit']].map(([category, side]) => ({ type: 'closing_line', entry: 'b', date: '2023-01-20', category, side, amount_cents, description: category }))
+  const over = { ...NO_MANAGER, roles: { retained_earnings: 'RE', closing_deposits: 'AR', contributions: 'Capital', distributions: 'Draws' }, categories: { site: 'Escrow', repairs: 'Repairs' } }
+  it('"funds wired" on the day of a closing, for its exact amount, is its money when nothing else fits', () => {
+    const go = (more: Parameters<typeof run>[0] = [], text = 'FUNDS WIRED') => run([owner('2023-01-03', 900011), bank('2023-01', 0, [IN, ['2023-01-20', -500050, text]]), doc('c', 'closing_statement', '2023-01-20', '2023-01-20', cash(500050)), ...more], over, '2023-01')
+    expect(grade(go())).toEqual(['cent'])
+    expect(go().tb('2023-01')).toMatchObject({ Escrow: 500050 })
+    const either = go([invoice('Z101', 'Orchid Roofing', '2023-01-15', 500050, 'repairs')])
+    expect(grade(either)).toEqual(['not_proved'])
+    expect(either.unposted.map((u) => u.reason).join()).toMatch(/more than one paper could explain this line/)
+    expect(grade(go([], 'WIRE HERON FENCING'))).toEqual(['not_proved']) // it names somebody else
+  })
+  it('two companies whose names differ only by initials are told apart', () => {
+    const chart = { ...NO_MANAGER, accounts: [...kestrel().accounts, { name: 'Due from', type: 'asset' as const }, { name: 'Due to', type: 'liability' as const }], roles: { ...kestrel().roles, due_from_affiliates: 'Due from', due_to_affiliates: 'Due to' } }
+    const go = (text: string) => rebuild(SetupSchema.parse({ format: 'rebuild-setup/1', through: '2023-01', companies: [kestrel(chart), kestrel({ ...chart, id: 'ab', name: 'A B Heron Yard LLC' }), kestrel({ ...chart, id: 'cb', name: 'C. B. Heron Yard LLC' })] }), [bank('2023-01', 900011, [['2023-01-20', -5005, text]])], [], '2024-12-31').entries.map((e) => e.memo)
+    expect(go('TRANSFER TO C B HERON YARD')).toEqual([expect.stringContaining('C. B. Heron Yard LLC')])
+    expect(go('TRANSFER TO AB HERON YARD')).toEqual([expect.stringContaining('A B Heron Yard LLC')])
+    expect(go('TRANSFER TO HERON YARD')).toEqual([]) // it does not say which
+  })
+  it('a mortgage the manager pays in one amount is split by the schedule, and is not proved by it', () => {
+    const loans = { bank_accounts: [], loans: [{ key: 'n', lender: 'Fernhill Bank', principal_account: 'Mortgage', escrow_account: 'Escrow', from: '2023-01' }], categories: { rent: 'Rent', debt: 'Interest' } }
+    const plan = doc('plan', 'amortization_schedule', '2023-01-01', '2023-12-31', [{ type: 'scheduled_payment', date: '2023-01-15', total_cents: 30030, principal_cents: 10010, interest_cents: 20020 }, { type: 'scheduled_payment', date: '2023-02-15', total_cents: 30030, principal_cents: 10020, interest_cents: 20010 }], { subject: 'n' })
+    const paid = (n: number, more: object = {}, over: Record<string, unknown> = {}) => pl('2023-01', [['rent', 100000]], over, [held('2023-01', 0, 'opening'), { type: 'manager_payment', category: 'debt', amount_cents: n, period: { from: '2023-01-01', to: '2023-01-31' }, ...more }, held('2023-01', 100000 - n)])
+    const x = run([paid(30030), plan], loans, '2023-01')
+    expect(x.tb('2023-01')).toMatchObject({ Mortgage: 10010, Interest: 20020 })
+    expect(x.entries.find((e) => e.kind === 'loan_payment')!.match).toMatch(/expected, not a statement/)
+    expect(grade(x)).toEqual(['not_proved'])
+    // With escrow from the lender's history, and in whole dollars.
+    const history = doc('h', 'loan_statement', '2023-01-01', '2023-01-31', [{ type: 'escrow_deposit', date: '2023-01-16', amount_cents: 5005 }], { subject: 'n' })
+    const y = run([paid(35035, { vendor: 'Fernhill Bank' }), plan, history], loans, '2023-01')
+    expect(y.tb('2023-01')).toMatchObject({ Mortgage: 10010, Interest: 20020, Escrow: 5005 })
+    expect(y.unposted).toEqual([])
+    const z = run([paid(30000, {}, { amounts: 'whole_dollars' }), plan], loans, '2023-01')
+    expect(z.tb('2023-01')).toMatchObject({ Mortgage: 10010, Interest: 20020 })
+    // The next statement's balance agrees: the payment is counted once.
+    const opening = doc('o', 'opening_balance', '2022-12-31', '2022-12-31', [['Escrow', 'debit', 900000], ['Mortgage', 'credit', 900000]].map(([account, side, amount_cents]) => ({ type: 'opening_line', date: '2022-12-31', account, side, amount_cents })) as never)
+    const balance = doc('s', 'loan_statement', '2023-01-31', '2023-01-31', [{ type: 'loan_balance', date: '2023-01-31', principal_cents: 889990 }], { subject: 'n' })
+    const t = run([opening, paid(30030, { category: 'loan.n' }), plan, balance], loans, '2023-01')
+    expect(t.tb('2023-01')).toMatchObject({ Mortgage: -889990, Interest: 20020 })
+    expect(t.tieouts.find((k) => k.what === 'loan principal')).toMatchObject({ unexplained_cents: 0, waiting_cents: 0 })
+    // An amount the schedule does not expect stays where the report puts it.
+    expect(run([paid(30130), plan], loans, '2023-01').tb('2023-01')).not.toHaveProperty('Mortgage')
   })
 })

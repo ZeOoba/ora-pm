@@ -64,6 +64,8 @@ const Facts = z.discriminatedUnion('type', [
   z.object({ ...base, type: z.literal('lease_charge'), tenant: text, category: key, from: date, to: date, monthly_cents: positive }).strict(),
   /** The dates the lease itself states, which a list of charges may not show. */
   z.object({ ...base, type: z.literal('lease_term'), tenant: text, from: date, to: date }).strict(),
+  /** The lease ended on this day, before the end its term states. */
+  z.object({ ...base, type: z.literal('lease_end'), tenant: text, date }).strict(),
   z.object({ ...base, type: z.literal('lease_deposit'), tenant: text, date, amount_cents: positive }).strict(),
   /** One check or payment inside a bank deposit; items with the same batch add up to the deposit. */
   z.object({ ...base, type: z.literal('deposit_item'), batch: key, date, tenant: text, category: key, amount_cents: positive }).strict(),
@@ -97,7 +99,7 @@ export const PAPER_FACTS: Record<string, readonly Fact['type'][]> = {
   tax_bill: ['bill'],
   insurance_bill: ['bill'],
   invoice: ['bill'],
-  lease: ['lease_charge', 'lease_term', 'lease_deposit'],
+  lease: ['lease_charge', 'lease_term', 'lease_end', 'lease_deposit'],
   deposit_detail: ['deposit_item'],
   owner_record: ['owner_record'],
   cpa_schedule: ['depreciation', 'cpa_line', 'account_balance', 'control_total'],
