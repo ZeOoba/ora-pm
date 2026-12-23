@@ -1026,7 +1026,7 @@ function build(parsed: ParsedFiles, state: AppState, decisions: Decisions, today
       { field: 'start_date', label: 'Start', file: cells.start, app: x?.start_date ?? null, ...day }, { field: 'maturity_date', label: 'Matures', file: cells.maturity, app: x?.maturity_date ?? null, ...day },
       { field: 'payment_cents', label: 'Payment', file: num(cells.payment), app: cash(x?.payment_cents ?? null), ...money }, { field: 'prepayment', label: 'Prepayment', file: str(cells.prepayment), app: x?.prepayment ?? null },
       { field: 'balance_cents', label: 'Balance', file: num(cells.balance), app: cash(x?.balance_cents ?? null), ...money, note: 'For reference. The books are not changed.' }, { field: 'balance_on', label: 'Balance as of', file: cells.balance_on, app: x?.balance_on ?? null, ...day },
-    ], placeholder(h), h, cells.start !== null && cells.original_amount !== null ? w.after.loans.find((x) => !homesOf('loan', x).some((p) => homes(h).includes(p)) && homesOf('loan', x).length > 0 && sameName(nameKey(x.lender), nameKey(lender)) && x.start_date === cells.start && Number(x.original_cents) === cells.original_amount) : undefined)
+    ], placeholder(h), h, w.after.loans.find((x) => !homesOf('loan', x).some((p) => homes(h).includes(p)) && homesOf('loan', x).length > 0 && sameName(nameKey(x.lender), nameKey(lender)) && agree(x)))
   }
   for (const g of policies) {
     const cells = g.cells
@@ -1042,12 +1042,15 @@ function build(parsed: ParsedFiles, state: AppState, decisions: Decisions, today
     const exact = here.filter((x) => number(x) && x.starts_on === cells.starts && (cells.starts !== null || x.ends_on === cells.ends))
     // Another year of the same policy is another policy; the same year with something else different is a question.
     const near = here.filter((x) => !exact.includes(x) && (x.starts_on === null || cells.starts === null || x.starts_on === cells.starts || (x.ends_on !== null && x.ends_on > String(cells.starts) && cells.ends !== null && x.starts_on < String(cells.ends))))
+    // On another property: two of number, start and premium agree, and none of them differs.
+    const twinPolicy = (x: (typeof here)[number]) => number(x) && [[cells.policy_last4, x.policy_last4], [cells.starts, x.starts_on], [cells.premium, x.premium_cents]].every(([a, b]) => a === null || b === null || compact(String(a)) === compact(String(b)))
+      && [[cells.policy_last4, x.policy_last4], [cells.starts, x.starts_on], [cells.premium, x.premium_cents]].filter(([a, b]) => a !== null && b !== null).length > 1
     const again = alike.filter((x) => touches('policy', x, h) && number(x) && x.starts_on === cells.starts)
     plain(g, r, 'property_insurance_policies', exact, exact.length ? [] : [...near, ...again], (x) => [x.carrier, x.kind, x.policy_last4 ? `ending ${x.policy_last4}` : null, x.starts_on ? `from ${say(x.starts_on)}` : null].filter(Boolean).join(', '), 'The app has a policy from this carrier for the same time. Is it the same one?', (x) => [
       { field: 'carrier', label: 'Carrier', file: carrier, app: x?.carrier ?? null }, { field: 'kind', label: 'Kind', file: str(cells.kind), app: x?.kind ?? null }, { field: 'policy_last4', label: 'Policy ending', file: str(cells.policy_last4), app: x?.policy_last4 ?? null },
       { field: 'starts_on', label: 'Starts', file: cells.starts, app: x?.starts_on ?? null, ...day }, { field: 'ends_on', label: 'Ends', file: cells.ends, app: x?.ends_on ?? null, ...day },
       { field: 'premium_cents', label: 'Premium', file: num(cells.premium), app: cash(x?.premium_cents ?? null), ...money }, { field: 'limits_note', label: 'Limits', file: str(cells.limits), app: x?.limits_note ?? null }, { field: 'deductible_note', label: 'Deductible', file: str(cells.deductible), app: x?.deductible_note ?? null },
-    ], placeholder(h), h, cells.policy_last4 !== null && cells.starts !== null ? alike.find((x) => !homesOf('policy', x).some((p) => homes(h).includes(p)) && homesOf('policy', x).length > 0 && x.starts_on === cells.starts && x.policy_last4 !== null && number(x)) : undefined)
+    ], placeholder(h), h, alike.find((x) => !homesOf('policy', x).some((p) => homes(h).includes(p)) && homesOf('policy', x).length > 0 && twinPolicy(x)))
   }
   const taxRowsPer = new Map<string, number>()
   const taxYear = (g: Group) => [namesOf(g).map(placeKey).sort().join('+'), compact(String(g.cells.parcel ?? '')), g.cells.year].join('|')

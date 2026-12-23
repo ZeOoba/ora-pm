@@ -106,6 +106,28 @@ describe('a question already confirmed', () => {
   })
 })
 
+describe('one paper listed under each property', () => {
+  it.each([
+    ['loans', 'loan', 'First Example', { start: '' }], ['loans', 'loan', 'First Example', { original_amount: '' }],
+    ['insurance', 'policy', 'Example Mutual', { policy_last4: '' }], ['insurance', 'policy', 'Example Mutual', { starts: '' }],
+  ] as const)('%s with %o left out: the second is still asked about', async (file, kind, title, blank) => {
+    const f = only(0, 6)
+    const one = { ...paperFiles()[file][0], company: '', ...blank }
+    f[file] = [one, { ...one, property: PROPERTIES[1].paper }]
+    const p = await preview(f)
+    expect(p.records.filter((r) => r.kind === kind && r.title.includes(title)).map((r) => [r.loads, r.ask])).toEqual([[true, false], [false, true]])
+  })
+  it('two loans, two policies and two tax bills that only look alike load without a question', async () => {
+    const f = only(0, 6)
+    const [l, i, t] = [paperFiles().loans[0], paperFiles().insurance[0], paperFiles().property_tax[0]]
+    f.loans = [l, { ...l, property: PROPERTIES[1].paper, company: '', original_amount: '750000.00' }]
+    f.insurance = [i, { ...i, property: PROPERTIES[1].paper, company: '', policy_last4: '88CD' }]
+    f.property_tax = [t, { ...t, property: PROPERTIES[1].paper, parcel: '01-123-001' }]
+    const p = await preview(f)
+    for (const kind of ['loan', 'policy', 'tax_bill']) expect(p.records.filter((r) => r.kind === kind).map((r) => r.loads)).toEqual([true, true])
+  })
+})
+
 describe('the names of papers', () => {
   it.each(['Bank account statement 2025-12-31.pdf', 'Escrow_account_2025_12_31.pdf', 'Savings 12-31-2025.pdf', 'EIN letter 2019-05-01.pdf'])('%s: a date is not an account number', async (name) => {
     const f = only(5)
