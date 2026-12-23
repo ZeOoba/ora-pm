@@ -2,7 +2,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { startPgliteSupabase, TEST_ADMIN, type PgliteSupabase } from '../fixtures/pglite-supabase'
 import { monthsBack, previousMonth, type ClosePackage, type CloseRow } from '../../server/lib/close'
 
-// Month-end close over the real schema: the unmodified routes against migration 0048 in PGlite. The
+// Month-end close over the real schema: the unmodified routes against migration 0049 in PGlite. The
 // attacks on the database rules are in supabase/tests/books_close.test.sql.
 let sb: PgliteSupabase
 const BOOKKEEPER = { id: 'b0000000-0000-4000-8000-000000000001', email: 'books@example.com' }

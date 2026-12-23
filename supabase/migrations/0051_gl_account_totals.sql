@@ -1,6 +1,6 @@
--- 0050: account totals of several companies in one read, for the financial statements.
+-- 0051: account totals of several companies in one read, for the financial statements.
 --
--- The statements read gl_account_months (0043) once per company and period: 91 requests for 20
+-- The statements read gl_account_months (0044) once per company and period: 91 requests for 20
 -- companies, over the 50 that Cloudflare's Free plan allows one request to make. This function
 -- returns everything as ONE jsonb value, so PostgREST's row cap does not apply, nothing is paged,
 -- and every company and period comes from one snapshot.

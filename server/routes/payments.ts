@@ -19,12 +19,12 @@ paymentsRouter.get('/', async (c) => {
     defaultDir: 'desc',
   })
   const base = db.from('payments').select('*, leases(tenant_id, tenants(name))', { count: 'exact' })
-  const { data, error, count } = await (leaseId ? base.eq('lease_id', leaseId) : base)
+  const { data, error, count, status: httpStatus } = await (leaseId ? base.eq('lease_id', leaseId) : base)
     .order(lq.sort, { ascending: lq.ascending })
     .order('id')
     .range(...lq.range!)
   if (error) {
-    return listErrorResponse(c, error, 'Failed to load payments', () => {
+    return listErrorResponse(c, error, httpStatus, 'Failed to load payments', () => {
       const head = db.from('payments').select('id', { count: 'exact', head: true })
       return leaseId ? head.eq('lease_id', leaseId) : head
     })
@@ -72,7 +72,7 @@ paymentsRouter.post('/', async (c) => {
   return c.json({ data }, 201)
 })
 
-// ── Returned by the bank (0052) ─────────────────────────────────────────────────────────────────
+// ── Returned by the bank (0053) ─────────────────────────────────────────────────────────────────
 // FINANCIAL-DECISION CODE (refute-gated). One deliberate action per payment; the database function
 // decides whether it is allowed, records it with its fee in one transaction and refuses a second time.
 type Ctx = Context<{ Bindings: Env }>

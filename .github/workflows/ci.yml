@@ -87,11 +87,13 @@ jobs:
           GL_TEST_DATABASE_URL: postgresql://postgres:postgres@localhost:5432/postgres
         run: npm run verify:gl-sql
 
-      # Off-host backup-trigger self-test (no network: CURL_BIN stub). It also runs
-      # inside delinquency-backup.yml before each scheduled POST, which only ever
-      # exercised it after merge; running it here gates the script on every PR.
-      - name: Backup-trigger self-test (no network)
-        run: bash scripts/delinquency-backup.test.sh
+      # Cron-trigger self-tests (no network: CURL_BIN stub). They also run inside
+      # delinquency-backup.yml and maintenance-schedules.yml before each scheduled POST, which only ever
+      # exercised them after merge; running them here gates the scripts on every PR.
+      - name: Cron-trigger self-tests (no network)
+        run: |
+          bash scripts/delinquency-backup.test.sh
+          bash scripts/maintenance-schedules.test.sh
 
       # Deploy-env gate (scripts/check-deploy-env.mjs): a required var missing from the
       # build env or from Pages production blocks the deploy; deferred vars only warn.

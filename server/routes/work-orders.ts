@@ -1,5 +1,5 @@
 // Work orders, admin side (admin-only: /api/work-orders is not in ADMIN_EXEMPT). FINANCIAL-DECISION CODE
-// (refute-gated): the chargeback creates a tenant charge. Every write goes through 0047's functions.
+// (refute-gated): the chargeback creates a tenant charge. Every write goes through 0048's functions.
 import { Hono, type Context } from 'hono'
 import type { z } from 'zod'
 import { getDb } from '../db/client'
@@ -390,7 +390,7 @@ workOrdersRouter.post('/:id/costs/:costId/void', async (c) => {
   return c.json({ data: { ok: true } })
 })
 
-// ── The bill that pays a cost (0047, 0051) ─────────────────────────────────────────────────────
+// ── The bill that pays a cost (0048, 0052) ─────────────────────────────────────────────────────
 workOrdersRouter.get('/:id/bills', async (c) => {
   const id = c.req.param('id')
   if (!isUuid(id)) return notFound(c)

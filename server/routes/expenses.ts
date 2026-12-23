@@ -71,9 +71,9 @@ expensesRouter.get('/', async (c) => {
   // once. If they still differ, return the second read's summed-row count as `total` so `total`
   // and `total_amount` always describe the same set of rows (no extra head-count query needed).
   for (let attempt = 0; ; attempt++) {
-    const { data, error, count } = await readPage()
+    const { data, error, count, status: httpStatus } = await readPage()
     if (error) {
-      return listErrorResponse(c, error, 'Failed to load expenses', () =>
+      return listErrorResponse(c, error, httpStatus, 'Failed to load expenses', () =>
         applyExpenseFilter(db.from('expenses').select('id', { count: 'exact', head: true }), propertyId),
       )
     }
@@ -92,7 +92,7 @@ expensesRouter.post('/', async (c) => {
   const parsed = ExpenseInsertSchema.safeParse(raw)
   if (!parsed.success) return c.json({ error: parsed.error.flatten().fieldErrors }, 422)
   const { data, error } = await db.from('expenses').insert(parsed.data).select().single()
-  // glRuleMessage: a rule about bills (0044), written for the user; anything else stays generic.
+  // glRuleMessage: a rule about bills (0045), written for the user; anything else stays generic.
   if (error) return c.json({ error: glRuleMessage(error) ?? 'Failed to create expense' }, 400)
   return c.json({ data }, 201)
 })

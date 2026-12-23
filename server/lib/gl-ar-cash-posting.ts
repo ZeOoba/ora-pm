@@ -167,7 +167,7 @@ export function planCashArRun(input: CashPlanInput): CashPlan {
       if (inReplay) plan.attention.push({ source_id: p.id, kind: 'payment', message: `${label}: in the ledger as received but now "${p.stripe_status ?? 'unknown'}". Nothing posts until Stripe settles it (succeeded again, or failed/returned). Check it in Stripe.` })
       continue
     }
-    // A returned check did come in: when it has not posted yet, it posts first, then its return (0052).
+    // A returned check did come in: when it has not posted yet, it posts first, then its return (0053).
     const postsNow = !inReplay && !pre && isReturnedManual(p)
     if (postsNow) cands.push({ kind: 'payment', source_id: p.id, lease_id: p.lease_id, date: cashDate, cents, label, what, amount: p.amount })
     if ((inReplay || postsNow) && !done.has(`payment_return:${p.id}`)) {

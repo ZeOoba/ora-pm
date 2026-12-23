@@ -1,6 +1,6 @@
 // QuickBooks comparison: plan a month's trial balance import and shape the comparison.
 // FINANCIAL-DECISION CODE (refute-gated). The measure (unexplained cents) is the database's:
-// migration 0049's qb_unexplained_cents. compareRows repeats it so the page and the close agree.
+// migration 0050's qb_unexplained_cents. compareRows repeats it so the page and the close agree.
 import { z } from 'zod'
 import { isRealIsoDate, parseCents } from './gl'
 import { MAX_TB_CHARS, planOpeningBalance, type ChartAccount, type OpeningPlan } from './gl-opening-balance'

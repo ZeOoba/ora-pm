@@ -161,7 +161,7 @@ A request that fails a credential check is refused. `/api/health`, not drawn, is
 | `/api/exports` | `exports.ts` | `GET /qb-iif`: QuickBooks Desktop IIF export |
 | `/api/intake` | `intake.ts` | `POST /lease`, `/lease/recheck`, `/lease/approve` (see [Lease intake](#lease-intake)) |
 | `/api/search` | `search.ts` | Global search |
-| `/api/cron` | `cron.ts` | `monthly-billing`, `critical-dates-alerts` (+ `/ack`), `delinquency-check` |
+| `/api/cron` | `cron.ts` | `monthly-billing`, `critical-dates-alerts` (+ `/ack`), `delinquency-check`, `maintenance-schedules` |
 | `/api/stripe`, `/api/webhooks` | `stripe.ts`, `webhook.ts` | Tenant customer, setup intent, payment intent; `POST /webhooks/stripe` |
 | `/api/portal`, `/api/portal/insurance` | `portal.ts`, `portal-insurance.ts` | `/me`, `/charges`, `/payments`, `/lease`, `/aging`, `/documents`, `PATCH /autopay`; certificate metadata |
 | `/api/admin` | `portal-auth.ts` | Tenant portal invite and revoke access |
@@ -258,7 +258,7 @@ The default **Full abstract** mode extracts the whole lease with a page and quot
 
 - **CAM true-up.** The server computes each lease's share of the year's recoverable expenses and subtracts the CAM estimates billed. Before a true-up can be approved, an admin must enter any estimates or escrows billed outside the app and confirm that no "other" charge (or utility charge, when the lease shares utilities) already covered the same expenses. Approval recomputes everything, then posts in one transaction. [Diagram](docs/diagrams.md#cam-true-up).
 - **General ledger.** Each LLC gets a chart of accounts, an opening balance and an AR tie-out that must match to the cent before tenant activity can post. Entries are balanced and immutable, and locked months stay locked. [Diagram](docs/diagrams.md#general-ledger).
-- **Returned checks.** A check, wire or other manual payment the bank sends back is marked once, on Payments or from the bank line, with the bank's date, a reason and an optional fee (`0052_returned_payments.sql`). It counts as paid until that date, so earlier months keep their figures; the payment and its return both post. When a cash-basis company had already refunded the deposit that check paid, the person chooses the account that shows what the tenant owes back.
+- **Returned checks.** A check, wire or other manual payment the bank sends back is marked once, on Payments or from the bank line, with the bank's date, a reason and an optional fee (`0053_returned_payments.sql`). It counts as paid until that date, so earlier months keep their figures; the payment and its return both post. When a cash-basis company had already refunded the deposit that check paid, the person chooses the account that shows what the tenant owes back.
 
 ## Tech stack
 
@@ -304,7 +304,7 @@ The default **Full abstract** mode extracts the whole lease with a page and quot
 ├── docs/                        Diagrams, design system and dated implementation plans
 ├── public/_headers              Cloudflare Pages security headers
 ├── .github/workflows/           ci, db-migrate, migration-numbers, delinquency-backup, monthly-billing-backup,
-│                                branch-cleanup
+│                                maintenance-schedules, branch-cleanup
 └── wrangler.toml                Pages project config (build output ./dist)
 ```
 
@@ -475,13 +475,14 @@ The API CORS allowlist in `server/index.ts` names both hosts and `ora-pm.pages.d
 
 ## Scheduled jobs
 
-| Endpoint | Behavior | Off-host backup |
+| Endpoint | Behavior | GitHub Actions job |
 |---|---|---|
 | `POST /api/cron/monthly-billing` | Idempotent charge generation plus Stripe ACH autopay, at most 8 debits per call. Returns `posted`, `skipped`, `chargeErrors`, `autopayErrors`, `remaining`; callers repeat until `remaining` is 0, for at most 8 calls, and fail if it stops falling | [`monthly-billing-backup.yml`](.github/workflows/monthly-billing-backup.yml), 17:40 UTC on the 1st |
-| `POST /api/cron/delinquency-check` | Returns a delinquency digest. Posts one late fee per lease per month after a 30-day grace, only when `LATE_FEES_ENABLED` is `true` and a counted payment is dated in the last 45 days | [`delinquency-backup.yml`](.github/workflows/delinquency-backup.yml), daily 16:10 UTC |
+| `POST /api/cron/delinquency-check` | Returns a delinquency digest. Posts one late fee per lease per month after a 30-day grace, only when `LATE_FEES_ENABLED` is `true` and a counted payment is dated in the last 45 days. When a payment is returned (a check, wire or other manual payment, or an online payment that had cleared and was returned or disputed), the amount it put back gets the same 30 days again, once, from the return date; money received since the return pays that amount first, and rent whose payment bounces again keeps its first return date, whatever is handed in for it. Anything else overdue still draws the fee ([`return-grace.ts`](server/lib/return-grace.ts)) | [`delinquency-backup.yml`](.github/workflows/delinquency-backup.yml), daily 16:10 UTC |
 | `POST /api/cron/critical-dates-alerts` | 180-day-horizon digest plus an `ack_token`; read-only. Option and termination notices appear from 180 days ahead, other dates from 90. The caller POSTs the token to `/critical-dates-alerts/ack` only after a confirmed send, which records the dedup rows in `sent_notifications`, so a failed send repeats instead of being lost | none by design: the backup job has no send path, so it must neither call nor ack |
+| `POST /api/cron/maintenance-schedules` | Creates the work orders that recurring maintenance has made due, one per due date ever, so a repeated call creates 0 and a missed day is caught up. Contacts no tenant or vendor. Returns `created` | [`maintenance-schedules.yml`](.github/workflows/maintenance-schedules.yml), daily 12:25 UTC; the only scheduled caller. Fails, naming the cause, until the app that has the endpoint is deployed and migration 0048 is applied |
 
-The Worker sends no email; digest endpoints return an `email` field for the caller to deliver. The primary triggers are scheduled tasks on the ORA laptop, outside this repo: monthly billing on days 1–3 of the month (`scripts/trigger-billing.ps1`, which exits 0 only if every reply was readable, no charge or debit failed and `remaining` reached 0; it does not mean every lease was billed, so read the lease exceptions and held autopay it prints), and the alerts plus delinquency check weekly on Mondays (`ping-crons.ps1`, which also delivers the digests). The backups POST to the same endpoints and are safe to double-fire.
+The Worker sends no email; digest endpoints return an `email` field for the caller to deliver. The primary triggers are scheduled tasks on the ORA laptop, outside this repo: monthly billing on days 1–3 of the month (`scripts/trigger-billing.ps1`, which exits 0 only if every reply was readable, no charge or debit failed and `remaining` reached 0; it does not mean every lease was billed, so read the lease exceptions and held autopay it prints), and the alerts plus delinquency check weekly on Mondays (`ping-crons.ps1`, which also delivers the digests). The backups POST to the same endpoints and are safe to double-fire. Recurring maintenance has no laptop task: its GitHub job is the primary trigger, and staff can also run it from the Work orders page.
 
 > [!WARNING]
 > If every database-backed route fails at once, check the project status in the Supabase dashboard first.
@@ -502,18 +503,18 @@ The value lives in four places, and all four must match:
 | 1 | Cloudflare Pages secret `CRON_SECRET` on the `ora-pm` project (production) | the API (`cronAuthMiddleware`); presence checked by `scripts/check-deploy-env.mjs pages` | `npx wrangler pages secret put CRON_SECRET --project-name ora-pm` |
 | 2 | Environment variable `ORA_PM_CRON_SECRET` on the ORA laptop, for the account that runs the billing task | `scripts/trigger-billing.ps1` (default for `-Secret`) | set it at user scope; the scheduled task reads it at its next start |
 | 3 | The secret store used by `ping-crons.ps1` (outside this repo) | `ping-crons.ps1` (weekly alerts and delinquency check) | replace the stored value; the script documents where it reads it |
-| 4 | GitHub Actions repo secret `ORA_PM_CRON_SECRET` | [`monthly-billing-backup.yml`](.github/workflows/monthly-billing-backup.yml) and [`delinquency-backup.yml`](.github/workflows/delinquency-backup.yml) | GitHub → Settings → Secrets and variables → Actions, or `gh secret set ORA_PM_CRON_SECRET -R ZeOoba/ora-pm` |
+| 4 | GitHub Actions repo secret `ORA_PM_CRON_SECRET` | [`monthly-billing-backup.yml`](.github/workflows/monthly-billing-backup.yml), [`delinquency-backup.yml`](.github/workflows/delinquency-backup.yml) and [`maintenance-schedules.yml`](.github/workflows/maintenance-schedules.yml) | GitHub → Settings → Secrets and variables → Actions, or `gh secret set ORA_PM_CRON_SECRET -R ZeOoba/ora-pm` |
 
 Order:
 
-1. **Pick a window with no scheduled caller.** Avoid days 1–3 of the month (billing, including the 17:40 UTC backup on the 1st), Mondays (`ping-crons.ps1`) and 16:10 UTC daily (delinquency backup).
+1. **Pick a window with no scheduled caller.** Avoid days 1–3 of the month (billing, including the 17:40 UTC backup on the 1st), Mondays (`ping-crons.ps1`), and 12:25 UTC (maintenance schedules) and 16:10 UTC (delinquency backup) daily.
 2. **Generate the new value** (32+ random characters). Never commit it or paste it into an issue or PR.
 3. **Stage the server value:** `wrangler pages secret put CRON_SECRET`. Cloudflare Pages applies a changed secret only to the **next deployment**; the running deployment keeps accepting the old value. Any production deploy from here on (including an unrelated merge to `main`) flips the server, so finish the remaining steps in the same sitting.
 4. **Update the three consumers** (rows 2–4). They now hold the new value while the server still expects the old one; no scheduled caller runs inside the window, so nothing fails.
 5. **Flip the server** with a production redeploy of current `main`, by re-running the latest CI deploy. Do not deploy from a local build: it skips every gate above. This is a production deploy and needs the owner's go-ahead.
 6. **Verify** with `POST /api/cron/critical-dates-alerts`, which is read-only (it never acks, so it records nothing). The new value must return anything other than `401`, and the old value must return `401`. Then run `delinquency-backup.yml` manually to confirm the GitHub secret.
 
-If a scheduled call does fire in the gap, it fails loudly (`401`) and posts nothing. Re-run it after step 6: the delinquency check and monthly billing are idempotent.
+If a scheduled call does fire in the gap, it fails loudly (`401`) and posts nothing. Re-run it after step 6: the delinquency check, monthly billing and maintenance schedules are idempotent.
 
 </details>
 

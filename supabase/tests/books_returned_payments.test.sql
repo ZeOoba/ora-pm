@@ -1,4 +1,4 @@
--- 0052: a check, wire or other payment returned by the bank. Attacks as service_role.
+-- 0053: a check, wire or other payment returned by the bank. Attacks as service_role.
 -- Two invented LLCs, both starting 2026-10-01: 'Ret Accrual LLC' (a) and 'Ret Cash LLC' (b).
 \set ON_ERROR_STOP on
 SET client_min_messages = notice;
@@ -404,7 +404,7 @@ SELECT pg_temp.eq('nothing owed back on the day itself', pg_temp.due('b', 19, '2
 SELECT pg_temp.eq('nor by the app', pg_temp.owes('b', 19), 0);
 SELECT pg_temp.ties('cash, recorded again', 'b');
 
--- Tenant by tenant (0046): the owed-back step runs once per tenant for the whole company, so a tenant that is refused
+-- Tenant by tenant (0047): the owed-back step runs once per tenant for the whole company, so a tenant that is refused
 -- must not take the others down, and a tenant that posts gets its owed-back record once.
 BEGIN;
 SELECT pg_temp.chg('b', l, 83 + l, '2026-11-01', 'security_deposit', 1000), pg_temp.pay('b', l, 83 + l, '2026-11-02', 1000) FROM generate_series(3, 5) l;
@@ -482,7 +482,7 @@ BEGIN
   SELECT string_agg(p.proname, ', ' ORDER BY p.proname) INTO v_new FROM pg_proc p WHERE p.pronamespace = 'public'::regnamespace
      AND p.prosrc ~* '(from|join|into|update|table charges,) +(public\.)?payments\M'
      AND p.proname NOT IN (
-       -- ask one of the five questions of 0052
+       -- ask one of the five questions of 0053
        'balance_forward_app_cents', 'balance_forward_insert_guard', 'close_check_deposits', 'deposit_tenant_owes', 'deposit_unpaid', 'deposit_unposted_reversals', 'deposit_owe_back',
        'gl_ar_tieout_source', 'gl_check_ar_cash_event', 'gl_check_ar_posting', 'gl_close_ar_pending', 'gl_close_check_tenant_exceptions', 'gl_close_tenant_balance', 'gl_payment_counted_on',
        'gl_post_ar_batch', 'gl_post_ar_cash_batch', 'payment_return_checked', 'payment_return_earliest', 'payment_return_preview', 'record_payment_return', 'bank_open_items', 'reserve_autopay_payment',
@@ -493,7 +493,7 @@ BEGIN
        'gl_confirm_ar_tieout', 'gl_close_signoff_build', 'gl_close_tenant_setup', 'gl_lease_ar_held',
        -- names a property no company owns that has any payment; one that came back is still activity there
        'gl_close_unassigned',
-       -- 0052: the two bank lines of a returned check both wait to be matched
+       -- 0053: the two bank lines of a returned check both wait to be matched
        'gl_close_receipts_waiting',
        -- only finds the lease an item is on
        'gl_post_ar_by_tenant');

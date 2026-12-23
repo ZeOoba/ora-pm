@@ -1,5 +1,5 @@
 /// <reference types="node" />
-// 0051 through the real app on every real migration: a bill paid by another company, work order costs on bills, and
+// 0052 through the real app on every real migration: a bill paid by another company, work order costs on bills, and
 // settling the notice that a billed year's shared costs changed.
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest'
 import { ledgerToday } from '../../server/lib/gl'

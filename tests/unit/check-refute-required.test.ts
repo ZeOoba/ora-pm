@@ -64,7 +64,7 @@ describe('check-refute-required — financial-source classification', () => {
   // what a tenant owes without touching a gated file.
   it('flags the paging library money totals depend on, the IIF journal and the AR-aging allocation', () => {
     expect(isFinancialSourcePath('server/lib/postgrest-paging.ts')).toBe(true)
-    // Decides what counts as cash in and out (0053's bill_cash_paid, 0052's returned payments).
+    // Decides what counts as cash in and out (0054's bill_cash_paid, 0053's returned payments).
     expect(isFinancialSourcePath('server/routes/reports.ts')).toBe(true)
     expect(isFinancialSourcePath('server/routes/exports.ts')).toBe(true)
     expect(isFinancialSourcePath('server/lib/iif-export.ts')).toBe(true)
@@ -90,7 +90,7 @@ describe('check-refute-required — financial-source classification', () => {
     // 25 on main (#67 ar-aging-report, #71 gl.ts lib + route, #76 qb-iif-accounts, #81 gl-opening-balance) + server/lib/lease-abstract.ts from this PR.
     // + server/lib/balance-forward-import.ts and server/routes/balance-forwards.ts (0030).
     // + server/routes/portal.ts, server/lib/portal-data.ts, server/lib/financial-report.ts (audit 2026-11-23).
-    expect(FINANCIAL_SOURCE_PATHS.size).toBe(87)
+    expect(FINANCIAL_SOURCE_PATHS.size).toBe(88)
     for (const p of [
       'server/routes/cron.ts',
       'server/routes/stripe.ts',
@@ -112,6 +112,7 @@ describe('check-refute-required — financial-source classification', () => {
       'server/lib/lease-abstract.ts',
       'scripts/backfill-rent-schedule.ts',
       'server/lib/schemas.ts',
+      'server/lib/return-grace.ts',
       'server/lib/postgrest-paging.ts',
       'server/routes/exports.ts',
       'server/lib/iif-export.ts',

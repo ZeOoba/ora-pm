@@ -27,7 +27,7 @@ const app = createApp()
 type Builder = Record<'select' | 'eq' | 'or' | 'order' | 'range' | 'gt' | 'limit', Mock> & { then: unknown }
 type ListBody = { data: Array<Record<string, unknown>>; total: number }
 
-function builder(result: { data: unknown; count?: number | null; error?: unknown }): Builder {
+function builder(result: { data: unknown; count?: number | null; error?: unknown; status?: number }): Builder {
   const b = {} as Builder
   for (const m of ['select', 'eq', 'or', 'order', 'range', 'gt', 'limit'] as const) b[m] = vi.fn().mockReturnValue(b)
   b.then = (resolve: (v: unknown) => unknown, reject?: (e: unknown) => unknown) =>
@@ -299,6 +299,17 @@ describe('out-of-range page (PGRST103)', () => {
     expect(mockFrom).toHaveBeenLastCalledWith(table)
     expect(head.select.mock.calls[0][1]).toEqual({ count: 'exact', head: true })
     expect(head.range).not.toHaveBeenCalled()
+  })
+
+  // What supabase-js really returns here: PostgREST 13 and 14 send the 416 with Content-Length: 2, so the
+  // body is cut to `{"`, is not JSON, and the error has no code. Only the HTTP status says what it was.
+  it.each(PAGED)('$route: a 416 whose body was cut short is still an empty page', async ({ route, qs }) => {
+    mockFrom
+      .mockReturnValueOnce(builder({ data: null, error: { message: '{"' }, status: 416 }))
+      .mockReturnValueOnce(builder({ data: null, count: 42 }))
+    const res = await get(`${route}${qs}`)
+    expect(res.status).toBe(200)
+    expect(await res.json()).toEqual({ data: [], total: 42 })
   })
 
   // Every filtered list route: the PGRST103 fallback head count must carry the SAME filter as the

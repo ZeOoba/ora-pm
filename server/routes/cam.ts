@@ -33,14 +33,14 @@ camRouter.get('/', async (c) => {
 })
 
 // Reconciliations already billed whose costs have changed since (a voided or credited bill, a late one, an
-// edited expense). Billing is never undone by itself, so a person has to credit the tenants (0053, E5).
+// edited expense). Billing is never undone by itself, so a person has to credit the tenants (0054, E5).
 camRouter.get('/changed-since-billed', async (c) => {
   const { data, error } = await getDb(c.env).rpc('cam_billed_cost_changes')
   if (error) return dbError(c, error, 'Failed to check billed reconciliations')
   return c.json({ data })
 })
 
-// Settling one of those (0051): a reason and, when the tenant was credited or charged, that payment or charge.
+// Settling one of those (0052): a reason and, when the tenant was credited or charged, that payment or charge.
 const settleError = (c: Context<{ Bindings: Env }>, error: PgErr, publicMsg: string) => {
   const rule = glRuleMessage(error)
   return rule ? c.json({ error: rule }, error.code === 'P0002' ? 404 : error.code === '23505' ? 409 : 422) : dbError(c, error, publicMsg)

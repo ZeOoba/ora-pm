@@ -1,4 +1,4 @@
-// Owner funds (0046): request schemas, percentages, the largest-remainder split, the affiliate pair report
+// Owner funds (0047): request schemas, percentages, the largest-remainder split, the affiliate pair report
 // and the member capital report. FINANCIAL-DECISION CODE (refute-gated). The database makes and checks the
 // recorded split (owner_split); splitCents mirrors it so the two can be tested against each other.
 import { z } from 'zod'

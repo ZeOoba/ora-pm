@@ -14,6 +14,7 @@ import { checkRateLimit } from '../lib/rate-limit'
 import { fetchChunked, fetchAllPages, POSTGREST_MAX_ROWS } from '../lib/postgrest-paging'
 import { MAX_PAYMENT_CENTS } from '../lib/schemas'
 import { COUNTS_FILTER, paymentCounts } from '../lib/gl-ar-posting'
+import { ACH_OUT_STATUSES, isAchOut, returnedInGrace, type GraceCharge, type GracePayment, type StatusChange } from '../lib/return-grace'
 import { resolveBillingPeriod } from '../lib/billing-period'
 import { ledgerToday } from '../lib/gl'
 
@@ -42,6 +43,8 @@ cronRouter.use('/*', cronAuthMiddleware)
 //   - ora-pm-daily-crons (cron 40 9 * * 1, WEEKLY despite the id) ->
 //     ping-crons.ps1 on the ORA laptop (critical-dates-alerts,
 //     delinquency-check);
+//   - GitHub Actions maintenance-schedules.yml (25 12 * * * UTC), the only
+//     scheduled caller of maintenance-schedules;
 //   - GitHub Actions backups monthly-billing-backup.yml (40 17 1 * * UTC) and
 //     delinquency-backup.yml (10 16 * * * UTC), scheduled in a later hour
 //     bucket than the laptop runs.
@@ -759,7 +762,7 @@ cronRouter.post('/monthly-billing', async (c) => {
       const paidByLease = new Map<string, number>()
       for (const p of periodPaymentsRes.data as { lease_id: string; amount: number; method: string; stripe_status?: string; autopay_period?: string | null }[]) {
         if (p.autopay_period != null && p.autopay_period !== periodStartStr) continue
-        const counts = paymentCounts({ method: p.method, stripe_status: p.stripe_status ?? null }) // a returned check paid nothing (0052)
+        const counts = paymentCounts({ method: p.method, stripe_status: p.stripe_status ?? null }) // a returned check paid nothing (0053)
         const inFlight = p.method === 'ach_stripe' && (p.stripe_status === 'pending' || p.stripe_status === 'processing')
         if (counts || inFlight) paidByLease.set(p.lease_id, (paidByLease.get(p.lease_id) ?? 0) + Number(p.amount))
       }
@@ -1236,7 +1239,7 @@ cronRouter.post('/delinquency-check', async (c) => {
   // zero fees. The delinquency list is still computed and returned (flagged) so the digest shows
   // what WOULD have fired.
   //   - "Qualifying" = the SAME predicate ar_ledger's payment_totals sums (migration 0010, copied
-  //     verbatim by 0011): check/wire/other unless the bank returned it (0052); ach_stripe only when
+  //     verbatim by 0011): check/wire/other unless the bank returned it (0053); ach_stripe only when
   //     stripe_status='succeeded'.
   //     Autopay (monthly-billing above) inserts ach_stripe rows as `processing` on the 1st and the
   //     portal (stripe.ts) inserts intents as pending; if those later fail/return they never reduce
@@ -1309,6 +1312,7 @@ cronRouter.post('/delinquency-check', async (c) => {
   // every old invoice and owing only this month's not-yet-overdue rent got the $50 fee).
   // Payments now apply to the oldest charges first (standard AR aging):
   //     recent_i  = Σ charges.amount for lease i with due_date >  cutoffStr
+  //                 (+ a balance forward, 0030, and what a returned payment put back: both below)
   //     overdue_i = ar_ledger.balance_i − recent_i
   //     delinquent iff overdue_i > OVERDUE_EPSILON
   // `recent_i` must be summed over EXACTLY the charge population ar_ledger.balance counts. The
@@ -1376,6 +1380,81 @@ cronRouter.post('/delinquency-check', async (c) => {
     }
   }
 
+  // A check, wire or other payment the bank returned (0053) makes its rent overdue again from the original
+  // due date. The tenant gets the grace window again, once, from the return date: what the return put back is
+  // "recent" until then (return-grace.ts). The same for an online payment that had cleared and was then returned
+  // or disputed. First which leases may have one, usually none; then all their payments, because one received
+  // since then may have paid it again, and all their charges, because each has one window; then, for online payments out of the balance, their status history (0032),
+  // which says whether they had cleared and when the money left. status_changed_at is the LAST change, so the
+  // money cannot have left after it. The last condition finds an online payment that began to count today: its
+  // money may have come back (a dispute won) after the balances were read, so that lease's balance is read again.
+  // Read in pages: every failed online attempt is a row here, and one tenant's many attempts must not reach the
+  // row cap and stop the run for every lease.
+  const returnedLeases = new Set<string>()
+  for (let i = 0; i < leaseIds.length; i += BULK_QUERY_CHUNK_SIZE) {
+    const chunk = leaseIds.slice(i, i + BULK_QUERY_CHUNK_SIZE)
+    const { data, error } = await fetchAllPages<{ id: string; lease_id: string }>((after) => {
+      let q = db.from('payments').select('id, lease_id').in('lease_id', chunk).or([
+        `and(method.neq.ach_stripe,stripe_status.eq.returned,returned_on.gt.${cutoffStr})`,
+        `and(method.eq.ach_stripe,stripe_status.in.(${ACH_OUT_STATUSES.join(',')}),status_changed_at.gt.${cutoffStr})`,
+        `and(method.eq.ach_stripe,stripe_status.eq.succeeded,status_changed_at.gte.${today})`,
+      ].join(','))
+      if (after !== null) q = q.gt('id', after)
+      return q.order('id').limit(POSTGREST_MAX_ROWS)
+    }, (p) => p.id)
+    if (error) return dbError(c, error, 'Failed to read returned payments; no late fees posted')
+    for (const p of data) returnedLeases.add(p.lease_id)
+  }
+  const returnedLeaseIds = [...returnedLeases]
+  const returnedLeasePayments: GracePayment[] = []
+  const returnedLeaseCharges: GraceCharge[] = []
+  const achChanges: StatusChange[] = []
+  const balanceNow = new Map<string, number>()
+  for (let i = 0; i < returnedLeaseIds.length; i += BULK_QUERY_CHUNK_SIZE) {
+    const chunk = returnedLeaseIds.slice(i, i + BULK_QUERY_CHUNK_SIZE)
+    const { data, error } = await fetchAllPages<GracePayment>((after) => {
+      let q = db.from('payments').select('id, lease_id, payment_date, amount, method, stripe_status, returned_on').in('lease_id', chunk)
+      if (after !== null) q = q.gt('id', after)
+      return q.order('id').limit(POSTGREST_MAX_ROWS)
+    }, (p) => p.id)
+    if (error) return dbError(c, error, 'Failed to read returned payments; no late fees posted')
+    returnedLeasePayments.push(...data)
+    const { data: billed, error: billedErr } = await fetchAllPages<GraceCharge & { id: string }>((after) => {
+      let q = db.from('charges').select('id, lease_id, due_date, amount').in('lease_id', chunk).is('voided_at', null)
+      if (after !== null) q = q.gt('id', after)
+      return q.order('id').limit(POSTGREST_MAX_ROWS)
+    }, (r) => r.id)
+    if (billedErr) return dbError(c, billedErr, 'Failed to read returned payments; no late fees posted')
+    returnedLeaseCharges.push(...billed)
+    // A handful of rows per payment; a chunk at the row cap fails the run.
+    const { data: changes, error: changesErr } = await fetchChunked(data.filter(isAchOut).map((p) => p.id), BULK_QUERY_CHUNK_SIZE, (ids) =>
+      db.from('payment_status_history').select('id, payment_id, stripe_status, changed_at').in('payment_id', ids), { maxRows: POSTGREST_MAX_ROWS })
+    if (changesErr) return dbError(c, changesErr, 'Failed to read returned payments; no late fees posted')
+    achChanges.push(...(changes as StatusChange[]))
+    // A payment recorded, or a dispute won, after the balances were read is known from the reads above, so it ends
+    // the protection, but it is not in that balance: the tenant who has just paid would look overdue. Use the
+    // lower of the balance before and the balance after these reads.
+    const { data: fresh, error: freshErr } = await db.from('ar_ledger').select('lease_id, balance').in('lease_id', chunk)
+    if (freshErr) return dbError(c, freshErr, 'Failed to read returned payments; no late fees posted')
+    for (const r of (fresh ?? []) as { lease_id: string; balance: number }[]) balanceNow.set(r.lease_id, Number(r.balance))
+  }
+  // A balance forward is a charge on its date, or a credit received that day.
+  for (const ar of arRows as ARRow[]) {
+    const bf = Number(ar.balance_forward ?? 0), on = ar.balance_forward_as_of
+    if (bf === 0 || !on || !returnedLeases.has(ar.lease_id)) continue
+    if (bf > 0) returnedLeaseCharges.push({ lease_id: ar.lease_id, due_date: on, amount: bf })
+    else returnedLeasePayments.push({ id: `balance forward ${ar.lease_id}`, lease_id: ar.lease_id, payment_date: on, amount: -bf, method: 'other', stripe_status: null })
+  }
+  try {
+    for (const [leaseId, cents] of returnedInGrace(returnedLeasePayments, returnedLeaseCharges, cutoffStr, achChanges)) {
+      recentByLease.set(leaseId, (recentByLease.get(leaseId) ?? 0) + cents / 100)
+    }
+  } catch (e) {
+    return dbError(c, e as Error, 'Failed to read returned payments; no late fees posted')
+  }
+
+  for (const ar of arRows as ARRow[]) ar.balance = Math.min(ar.balance, balanceNow.get(ar.lease_id) ?? ar.balance)
+
   // Half-cent tolerance: balances and amounts are 2dp NUMERIC in Postgres but arrive as IEEE
   // doubles, and the subtraction can leave ~1e-13 of noise — never fine a tenant over noise.
   const OVERDUE_EPSILON = 0.005
@@ -1433,7 +1512,7 @@ cronRouter.post('/delinquency-check', async (c) => {
 })
 
 // POST /api/cron/maintenance-schedules: creates the work orders that recurring maintenance has made
-// due (0047). Each due date creates one work order, ever, so a repeated or late call is safe.
+// due (0048). Each due date creates one work order, ever, so a repeated or late call is safe.
 cronRouter.post('/maintenance-schedules', async (c) => {
   const { data, error } = await getDb(c.env).rpc('wo_run_schedules', { p_as_of: ledgerToday(), p_expected: null, p_actor: 'daily run' })
   if (error) return dbError(c, error, 'Failed to create scheduled maintenance')

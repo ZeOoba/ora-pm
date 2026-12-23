@@ -646,7 +646,7 @@ glRouter.get('/periods', async (c) => {
 /**
  * Lock a month with none of the close's checks. Permanent. Only admins on GL_PERIOD_LOCK_EMAILS (fail-closed when unset).
  * Only for months before the company's first required close: history that was closed in the old books and may have no
- * statements here. From that month on the database locks a month only by signing its close (0048 M4).
+ * statements here. From that month on the database locks a month only by signing its close (0049 M4).
  */
 glRouter.post('/periods/lock', async (c) => {
   const email = c.get('adminEmail')

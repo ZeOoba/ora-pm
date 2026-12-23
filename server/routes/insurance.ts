@@ -24,9 +24,9 @@ insuranceRouter.get('/', async (c) => {
     .order(lq.sort, { ascending: lq.ascending })
     .order('id')
   if (lq.range) q = q.range(...lq.range)
-  const { data, error, count } = await q
+  const { data, error, count, status: httpStatus } = await q
   if (error) {
-    return listErrorResponse(c, error, 'Failed to load insurance certificates', () =>
+    return listErrorResponse(c, error, httpStatus, 'Failed to load insurance certificates', () =>
       db.from('insurance_certificates').select('id', { count: 'exact', head: true }))
   }
 

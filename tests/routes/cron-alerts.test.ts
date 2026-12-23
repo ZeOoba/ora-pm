@@ -354,6 +354,9 @@ describe('POST /api/cron/critical-dates-alerts/ack (OI-321)', () => {
 })
 
 describe('POST /api/cron/delinquency-check', () => {
+  // OI-278: feed live. The lookup of returned payments (it starts with .in) finds none.
+  const feedLive = () => ({ select: () => ({ or: () => chainable([{ id: 'p' }]), in: () => chainable([]) }) })
+
   it('returns 401 without cron secret', async () => {
     const res = await app.request('/api/cron/delinquency-check', { method: 'POST' }, env)
     expect(res.status).toBe(401)
@@ -361,7 +364,7 @@ describe('POST /api/cron/delinquency-check', () => {
 
   it('returns email: null when no delinquent leases', async () => {
     mockFrom.mockImplementation((table: string) => {
-      if (table === 'payments') return chainable([{ id: 'p' }]) // OI-278: feed live
+      if (table === 'payments') return feedLive()
       return chainable([])
     })
 
@@ -378,7 +381,7 @@ describe('POST /api/cron/delinquency-check', () => {
   it('posts a late fee and returns a populated email digest, not a Resend call', async () => {
     let chargesCall = 0
     mockFrom.mockImplementation((table: string) => {
-      if (table === 'payments') return chainable([{ id: 'p' }]) // OI-278: feed live
+      if (table === 'payments') return feedLive()
       if (table === 'ar_ledger') return chainable([{ lease_id: 'lease_1', tenant_id: 't1', tenant_name: 'Acme', property_name: null, suite: '101', balance: 1200 }])
       if (table === 'charges') {
         chargesCall++
@@ -409,7 +412,7 @@ describe('POST /api/cron/delinquency-check', () => {
   it('does not double-post when a late fee already exists this period', async () => {
     let chargesCall = 0
     mockFrom.mockImplementation((table: string) => {
-      if (table === 'payments') return chainable([{ id: 'p' }]) // OI-278: feed live
+      if (table === 'payments') return feedLive()
       if (table === 'ar_ledger') return chainable([{ lease_id: 'lease_1', tenant_id: 't1', tenant_name: 'Acme', property_name: null, suite: '101', balance: 1200 }])
       // Call 1 (OI-234 recent-charges sum): only this month's $50 fee is newer than the cutoff, so
       // 1150 of the 1200 balance is overdue. Call 2 (existing-fee check): lease_1 already fee'd
@@ -458,7 +461,7 @@ describe('POST /api/cron/delinquency-check', () => {
 
     let chargesFromCalls = 0
     mockFrom.mockImplementation((table: string) => {
-      if (table === 'payments') return chainable([{ id: 'p' }]) // OI-278: feed live
+      if (table === 'payments') return feedLive()
       if (table === 'ar_ledger') return chainable(arRows)
       if (table === 'charges') {
         chargesFromCalls++
@@ -551,6 +554,7 @@ describe('POST /api/cron/delinquency-check', () => {
       }
       const builder = {
         select: vi.fn(() => builder),
+        in: vi.fn(() => chainable([])), // the lookup of returned payments: none
         or: vi.fn((filters: string) => { preds.push((r) => evalFilter(`or(${filters})`, r)); return builder }),
         gte: vi.fn((col: string, v: string) => { preds.push(range(col, (a, b) => a >= b, v)); return builder }),
         lte: vi.fn((col: string, v: string) => { preds.push(range(col, (a, b) => a <= b, v)); return builder }),
@@ -708,7 +712,7 @@ describe('POST /api/cron/delinquency-check', () => {
       await expectLive(insertSpy)
     })
 
-    it.each(['check', 'wire', 'other'])('does NOT treat a %s the bank returned as a live feed (0052)', async (method) => {
+    it.each(['check', 'wire', 'other'])('does NOT treat a %s the bank returned as a live feed (0053)', async (method) => {
       const insertSpy = vi.fn().mockResolvedValue({ error: null })
       installDb([{ payment_date: daysAgo(10), method, stripe_status: 'returned' }], insertSpy)
       await expectAbsent(insertSpy, 1)
@@ -819,7 +823,7 @@ describe('POST /api/cron/delinquency-check', () => {
 
     function install(ar: ReturnType<typeof pgTable>, charges: ReturnType<typeof pgTable>) {
       mockFrom.mockImplementation((table: string) => {
-        if (table === 'payments') return chainable([{ id: 'p' }]) // OI-278: feed live
+        if (table === 'payments') return feedLive()
         if (table === 'ar_ledger') return ar
         if (table === 'charges') return charges
         return { select: vi.fn() }
