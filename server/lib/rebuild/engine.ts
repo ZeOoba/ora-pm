@@ -676,13 +676,34 @@ export function rebuild(setup: Setup, input: Paper[], resolutions: Resolution[] 
     if ([...all(c, 'manager_payment'), ...all(c, 'bank_transaction')].some(otherwise)) return false
     return here('manager_statement', c.managers) && here('bank_statement', c.bank_accounts)
   }
+  /** One payment on the lender's statement that the report prints as principal, interest and escrow on lines of their own. The statement decides the split. */
+  const paidInLines = (c: Company, m: Company['managers'][number], f: FactOf<'manager_payment'>): boolean => {
+    const paper = res.papers.find((p) => f.id.startsWith(`${p.id}:`))!
+    for (const l of c.loans) {
+      const its = (x: FactOf<'manager_payment'>) => { const a = accountOf(c, x.category); return x.category === `loan.${l.key}` || x.category === `escrow.${l.key}` || (!!a && [l.principal_account, l.escrow_account, c.roles.loan_interest, c.roles.loan_fees].includes(a)) }
+      if (!its(f)) continue
+      const others = paper.facts.filter((x): x is FactOf<'manager_payment'> => x.type === 'manager_payment' && x !== f && x.amount_cents > 0 && x.date === f.date && !postedOn.has(x.id) && its(x) && (!x.vendor || !f.vendor || nameKey(x.vendor) === nameKey(f.vendor))).slice(0, 8)
+      const pays = loanPays.get(c.id)!.filter((p) => !p.done && p.loan === l && near(p.f.date, f, 10, 10)).sort((a, b) => Number(monthOf(b.f.date) === monthOf(f.date)) - Number(monthOf(a.f.date) === monthOf(f.date)))
+      for (const p of pays) for (let k = 1; k < 2 ** others.length; k++) {
+        const lines = [f, ...others.filter((_, i) => k & (2 ** i))]
+        const off = lines.reduce((n, x) => n + x.amount_cents, 0) - p.f.total_cents
+        if (Math.abs(off) > lines.reduce((n, x) => n + fuzz(x.id), 0)) continue
+        payLoan(c, f.date, p, f.id, m.account, 'manager paid the loan; its lines add up to the payment', lines)
+        return p.done
+      }
+    }
+    return false
+  }
   const loanPapers = (l: Company['loans'][number], m: string) => `the ${l.lender} statement for ${m}, or its payment history`
   /**
    * What a manager paid the lender. Split by the statement; without one, as the schedule expected, which leaves the loan's month
    * open. True when it is settled here: posted, or held because nothing says how it splits. It never goes whole to principal.
    */
   const managerPaysLoan = (c: Company, m: Company['managers'][number], f: FactOf<'manager_payment'>): boolean => {
-    if (f.amount_cents <= 0 || f.category.startsWith('escrow.')) return false
+    if (postedOn.has(f.id)) return true // another line of the same payment took it in
+    if (f.amount_cents <= 0) return false
+    if (paidInLines(c, m, f)) return true
+    if (f.category.startsWith('escrow.')) return false
     const account = accountOf(c, f.category)
     const about = (l: Company['loans'][number]) => f.category === `loan.${l.key}` || (!!f.vendor && named(l.lender, f.vendor)) || (!!account && (account === l.principal_account || account === c.roles.loan_interest))
     const mine = c.loans.filter(about)
@@ -735,14 +756,18 @@ export function rebuild(setup: Setup, input: Paper[], resolutions: Resolution[] 
     if (x.done) { if (e) withPayment.add(e.id); if (!postedOn.has(f.id)) postedOn.set(f.id, f.date) }
     return true
   }
-  const payLoan = (c: Company, date: string, p: LoanPay, flow: string, from: string, match: string) => {
+  const payLoan = (c: Company, date: string, p: LoanPay, flow: string, from: string, match: string, lines?: FactOf<'manager_payment'>[]) => {
+    // Lines in whole dollars do not make the exact total, so the cash side takes the statement's own amounts.
+    const exact = !lines || lines.reduce((n, x) => n + x.amount_cents, 0) === p.f.total_cents
+    const cash: DraftLine = !lines ? creditFlow(flow, 'amount_cents', from) : { account: from, side: 'credit', parts: exact ? lines.map((x) => whole(x.id)) : (['principal_cents', 'interest_cents', 'escrow_cents', 'fees_cents'] as const).filter((k) => p.f[k]).map((k) => whole(p.f.id, k)) }
     const part = (field: string, account: () => string): DraftLine[] => (amountOf(p.f, field) ? [{ account: account(), side: 'debit', parts: [whole(p.f.id, field)] }] : [])
     p.done = post(c, date, 'loan_payment', `${p.loan.lender} loan payment`, match, [
       ...part('principal_cents', () => p.loan.principal_account),
       ...part('interest_cents', () => role(c, 'loan_interest')),
       ...part('escrow_cents', () => { if (!p.loan.escrow_account) throw new Error(`choose an escrow account for loan ${p.loan.key}`); return p.loan.escrow_account }),
       ...part('fees_cents', () => role(c, 'loan_fees')),
-      creditFlow(flow, 'amount_cents', from)]) || p.done
+      cash]) || p.done
+    if (p.done) for (const x of lines ?? []) if (!postedOn.has(x.id)) postedOn.set(x.id, date)
     if (p.done) reopen.set(flow, () => { p.done = false })
   }
   /** Costs posted from a payment alone, though the payee is known. An invoice of that payee still open at the end may be the same cost. */

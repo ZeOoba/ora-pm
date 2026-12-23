@@ -49,6 +49,32 @@ describe('a mortgage the report prints as principal and interest, under the buil
       expect(grade(x)).toEqual(['not_proved']) // no statement of the lender's is here
     }
   })
+  const statement = doc('l', 'loan_statement', '2023-01-01', '2023-01-31', [{ type: 'loan_payment', date: '2023-01-05', total_cents: 50025, principal_cents: 20001, interest_cents: 30024, escrow_cents: 0, fees_cents: 0 }, { type: 'loan_balance', date: '2023-01-31', principal_cents: 4979999 }], { subject: 'heron' })
+  it('is the payment on the lender\'s statement when its lines add up to it: nothing is missing, and the statement decides the split', () => {
+    for (const lines of [[['loan.heron', 20001], ['loan_interest', 30024]], [['loan.heron', 30024], ['loan_interest', 20001]]] as [string, number][][]) {
+      const x = go(lines, [statement])
+      expect(x.unposted).toEqual([])
+      expect(x.at('2023-01').corrections).toEqual([])
+      expect(x.tb('2023-01')).toMatchObject({ Mortgage: -4979999, Interest: 30024, 'Held by Marlin': 149986 })
+      expect(grade(x)).toEqual(['cent'])
+    }
+    // Lines that do not add up to it are another payment, and both are named.
+    expect(go([['loan.heron', 20001], ['loan_interest', 30025]], [statement]).unposted.map((u) => u.amount_cents)).toContain(50025)
+  })
+  it('the same in whole dollars', () => {
+    const r = pl('2023-01', [['rent', 200000]], { amounts: 'whole_dollars' }, [held('2023-01', 0, 'opening'), ...([['loan.heron', 20000], ['loan_interest', 30000]] as const).map(([category, amount_cents]) => ({ type: 'manager_payment', category, amount_cents, period: { from: '2023-01-01', to: '2023-01-31' } })), held('2023-01', 150000)])
+    const x = run([opening, r, bank('2023-01', 0, []), statement], over, '2023-01')
+    expect(x.unposted).toEqual([])
+    expect(x.tb('2023-01')).toMatchObject({ Mortgage: -4979999, Interest: 30024 })
+    expect(grade(x)).toEqual(['dollar'])
+  })
+  it('the loan is not proved by a balance printed before a payment that had already left could arrive', () => {
+    // Paid on January 30; the lender's January balance does not have it yet, and nothing says how it splits.
+    const early = doc('l', 'loan_statement', '2023-01-01', '2023-01-31', [{ type: 'loan_balance', date: '2023-01-31', principal_cents: 5000000 }], { subject: 'heron' })
+    const r = pl('2023-01', [['rent', 200011]], {}, [held('2023-01', 0, 'opening'), { type: 'manager_payment', category: 'loan.heron', amount_cents: 50025, date: '2023-01-30', vendor: 'Heron Bank' }, held('2023-01', 149986)])
+    const x = run([opening, r, bank('2023-01', 0, []), early], over, '2023-01')
+    expect(x.at('2023-01').accounts.find((k) => k.account === 'Mortgage')!.grade).toBe('not_proved')
+  })
   it('is still held when only one amount is printed, and never goes whole to principal', () => {
     for (const papers of [[], [plan]]) {
       const x = go([['loan.heron', 53025]], papers)
