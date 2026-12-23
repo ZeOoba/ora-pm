@@ -242,6 +242,8 @@ export function gaps(setup: Setup, r: RebuildResult, months: CoverageMonth[]): {
       return !!f && 'date' in f && f.date >= addDays(from, -7) && f.date <= to
         && (f.type === 'loan_payment' ? cents === -f.total_cents : f.type === 'manager_remittance' ? cents === f.amount_cents : f.type === 'owner_record' && cents === (f.kind === 'contribution' ? f.amount_cents : -f.amount_cents))
     })
+    /** Bills nothing paid, of exactly the amount a bank statement skipped. */
+    const owed = (cents: number, by: string) => facts.flatMap((f) => (f.type === 'bill' && f.amount_cents === cents && r.unpaid.includes(f.id) && f.date <= by && f.date >= addDays(by, -210) ? wouldPost(c, r, f).map(([a]) => a) : []))
     const viaBank = new Map(r.unposted.filter((u) => u.company === c.id).flatMap((u) => { const f = r.facts.get(u.fact)!; return f.type === 'manager_remittance' || f.type === 'loan_payment' || (f.type === 'escrow_payment' && u.reason.startsWith(LENDER_RETURNED)) ? [[f.id, f.date] as const] : [] }))
     /** A bank line that names this manager or lender, about then, and that nothing explains. */
     const unclear = (fact: string, date: string) => {
@@ -292,7 +294,7 @@ export function gaps(setup: Setup, r: RebuildResult, months: CoverageMonth[]): {
         if (b.kind === 'bank_statement') bankBroken.push([x.date, y.date])
         const s = r.facts.get(y.fact)!.source
         add({ month: monthOf(y.date), status: 'does_not_agree', paper: `${s.document} ${placeOf(s)}: the lines read do not lead from ${usd(x.cents)} on ${x.date} to ${usd(y.cents)} on ${y.date}; ${allowed(x.date, y.date, x, y) ? 'about ' : ''}${usd(off)} was skipped or misread${near(y).some((q) => meets(y, q)) ? '' : ', or the last balance itself was'}`, document: s.document,
-          effects: unknown(b.kind === 'bank_statement' ? [b.account, ...(matched(off, x.date, y.date) ? [] : splits(b.account, off > 0))] : [b.account, ...accountsOf(b.kind, b.subject), ...(b.kind === 'manager_statement' ? toldFor(b.subject, monthOf(y.date)) : [])], addDays(x.date, 1)), unplaced: allowed(x.date, y.date, x, y) ? [] : [{ amount_cents: -off, from: addDays(x.date, 1), to: null }] })
+          effects: unknown(b.kind === 'bank_statement' ? [b.account, ...(matched(off, x.date, y.date) ? [] : splits(b.account, off > 0)), ...owed(-off, y.date)] : [b.account, ...accountsOf(b.kind, b.subject), ...(b.kind === 'manager_statement' ? toldFor(b.subject, monthOf(y.date)) : [])], addDays(x.date, 1)), unplaced: allowed(x.date, y.date, x, y) ? [] : [{ amount_cents: -off, from: addDays(x.date, 1), to: null }] })
       }
       // At each month end: the nearest printed balance that readable lines connect to it.
       const usable = (from: string, to: string) => from === to || (covered(from, to) && !wrong.some(([x, y]) => x < to && y > from))
@@ -330,10 +332,8 @@ export function gaps(setup: Setup, r: RebuildResult, months: CoverageMonth[]): {
         const fits = Math.abs(left) <= slack
         // The report does not add up, and money left this manager soon after: a payment may be the line not read, and then it was still on its way.
         if (!fits && b.kind === 'manager_statement' && (nearHole || unreported(b.account, b.subject, e))) blurred = true
-        // Counted back from the first balance there is: a line skipped on that very paper would be in the amount.
-        // So it would after a missing loan statement, when the bank shows a payment the next one does not.
-        const unshown = () => b.kind === 'loan_statement' && !printed.some((q) => q.date <= e && meets(q, p)) && r.unposted.some((u) => { const t = u.company === c.id ? r.facts.get(u.fact) : undefined; const l = c.loans.find((x) => x.key === b.subject); return t?.type === 'bank_transaction' && !!l && t.date > e && t.date <= addDays(p.date, 10) && named(l.lender, t.description) })
-        const alone = !!after && p.date !== e && (!printed.some((q) => q.date <= e) || unshown())
+        // Counted back over lines no earlier balance leads into: a line skipped on that very paper would be in the amount.
+        const alone = !!after && p.date !== e && !printed.some((q) => q.date <= e && meets(q, p))
         return blurred ? null : { carried: !after, once: alone || !near(p).some((q) => meets(p, q)), cents: fits ? 0 : left, fact: p.fact, rounding: fits ? Math.max(slack, (p.rounding || sent) && Math.abs(left) + p.rounding + sent) : slack }
       })
     }
@@ -356,7 +356,9 @@ export function gaps(setup: Setup, r: RebuildResult, months: CoverageMonth[]): {
     }
 
     /** The month before a deposit, and every month before that whose bank statement is missing: earlier deposits like it would not show. */
-    const firstUnseen = (date: string) => { let m = monthOf(addDays(`${monthOf(date)}-01`, -1)); while (`${m}-01` > start && !bankDay(`${m}-15`)) m = monthOf(addDays(`${m}-01`, -1)); return `${m}-01` < start ? start : `${m}-01` }
+    const firstUnseen = (date: string) => { let m = monthOf(addDays(`${monthOf(date)}-01`, -1)); const before = (x: string) => monthOf(addDays(`${x}-01`, -1)); while (`${m}-01` > start && (!bankDay(`${m}-15`) || !bankDay(`${before(m)}-15`))) m = before(m); return `${m}-01` < start ? start : `${m}-01` }
+    /** And the last month after it, as far as the bank statements stay missing: a tenant nobody billed goes on owing. */
+    const lastUnseen = (date: string) => { let m = monthOf(date); for (;;) { const n = monthOf(addDays(`${m}-28`, 5)); if (n > setup.through || bankDay(`${n}-15`)) return lastDay(m); m = n } }
     // ── Amounts papers print that are not in the books ───────────────────────────────────────
     for (const u of r.unposted) if (u.company === c.id) {
       const f = r.facts.get(u.fact)!
@@ -410,7 +412,7 @@ export function gaps(setup: Setup, r: RebuildResult, months: CoverageMonth[]): {
       const feeEarlier = c.basis === 'accrual' && lender.length > 0 && out && !affiliate && !manager && !facts.some((x) => x.type === 'loan_payment' && x.total_cents === -f.amount_cents) ? unknown([c.roles.loan_fees, c.roles.payable], addDays(date, -60), date) : []
       const bank = c.bank_accounts.find((b) => mine.some((p) => p.subject === b.key && u.fact.startsWith(`${p.id}:`)))?.account
       together(`${sayNobody(text) || u.fact}|${out}|${needs}`, { month: u.month, status: 'not_posted', paper: `${cited} ("${text}"): ${u.reason}; needs ${needs}`, document: s.document,
-        effects: [...feeEarlier, ...effect(bank, f.amount_cents, date), ...unknown(accounts, since, null, rule && accounts.includes(rule.expense) ? lastDay(setup.through) : early && accounts.includes(c.roles.prepaid) ? addDays(date, 366) : date), ...(owing ? unknown([c.roles.payable], since) : early && since < date ? unknown([c.roles.payable], since, date) : [])], unplaced: [{ amount_cents: -f.amount_cents, from: since < start ? start : since, to: null }] }, u.amount_cents)
+        effects: [...feeEarlier, ...effect(bank, f.amount_cents, date), ...unknown(accounts, since, null, rule && accounts.includes(rule.expense) ? lastDay(setup.through) : early && accounts.includes(c.roles.prepaid) ? addDays(date, 366) : c.basis === 'accrual' && !out && accounts.includes(c.roles.receivable) ? lastUnseen(date) : date), ...(owing ? unknown([c.roles.payable], since) : early && since < date ? unknown([c.roles.payable], since, date) : [])], unplaced: [{ amount_cents: -f.amount_cents, from: since < start ? start : since, to: null }] }, u.amount_cents)
     }
     // An opening sheet, a CPA entry or a closing balances on paper. When the lines read do not, one was skipped or misread, and by how much is known.
     for (const p of mine) {
@@ -504,7 +506,7 @@ export function gaps(setup: Setup, r: RebuildResult, months: CoverageMonth[]): {
       const all = monthRange(c.books_from, setup.through)
       for (const v of vendors.values()) for (let i = 6; i < all.length; i++) if (!v.months.has(all[i]) && all.slice(i - 6, i).every((m) => v.months.has(m))) {
         // It does not when the bills are alike and an earlier payment is on a statement nobody has: each payment then settles the bill before.
-        const before = facts.flatMap((f) => (f.type === 'bill' && nameKey(f.vendor) === nameKey(v.name) && f.category === v.category && f.date < `${all[i]}-01` ? [f] : [])).sort((a, b) => (a.date < b.date ? 1 : -1))
+        const before = facts.flatMap((f) => (f.type === 'bill' && nameKey(f.vendor) === nameKey(v.name) && f.category === v.category && f.date < `${all[i]}-01` && r.postedOn.has(f.id) ? [f] : [])).sort((a, b) => (a.date < b.date ? 1 : -1))
         const alike = before.length > 1 && before[0].amount_cents === before[1].amount_cents
         const first = before.findIndex((f) => f.amount_cents !== before[0].amount_cents)
         const since = before[(first < 0 ? before.length : first) - 1].date

@@ -75,7 +75,11 @@ describe('a missing paper', () => {
   it('loan statement: principal and escrow are known from the balances on either side', () => {
     const { months } = without('cedar-2021-08')
     const at = (m: string, a: string) => months.find((x) => x.company === 'juniper' && x.month === m)!.corrections.find((c) => c.account === a)
-    for (const m of ['2021-08', '2022-06']) {
+    // At the end of the missing month they are counted back over the next statement's lines, and no balance shows that all of
+    // those were read: about. From the next balance the lender prints they are exact.
+    expect(at('2021-08', 'Cedar Loan')).toMatchObject({ amount_cents: null, about_cents: 139_167 + 3 * 580 })
+    expect(at('2021-08', 'Cedar Escrow')).toMatchObject({ amount_cents: null, about_cents: 110_000 })
+    for (const m of ['2021-09', '2022-06']) {
       expect(at(m, 'Cedar Loan')).toMatchObject({ amount_cents: 139_167 + 3 * 580 })
       expect(at(m, 'Cedar Escrow')).toMatchObject({ amount_cents: 110_000 })
     }

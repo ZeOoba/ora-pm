@@ -134,6 +134,9 @@ describe('an amount called exact that was wrong', () => {
     const w = duo(rng(1), { whole: false })
     const d = damages(w.papers.find((p) => p.id === 'la-2023-09')!).find((x) => /loan_payment skipped/.test(x.name))!
     expect(claims(w, swap(w, 'la-2023-09', d.as).filter((p) => p.id !== 'la-2023-08')).wrong).toEqual([])
+    // The same for a tax the lender paid, which no bank line would show.
+    const tax = damages(w.papers.find((p) => p.id === 'lb-2023-09')!).find((x) => /escrow_payment skipped/.test(x.name))!
+    expect(claims(w, swap(w, 'lb-2023-09', tax.as).filter((p) => p.id !== 'lb-2023-08')).wrong).toEqual([])
   })
   it('escrow money the lender sent back, in the month before the missing bank statement that shows it', () => {
     expect(damaged(tansy(rng(1)), 'op-2023-06', /gone/).wrong).toEqual([])
@@ -154,6 +157,13 @@ describe('a wrong balance nothing named', () => {
     expect(lose('lb', '2023-08-01', '2024-04-30')).toEqual([])
     const late = w.papers.filter((p) => p.id !== 'crake-add-2023-10' && p.id !== 'crake-2024-03' && p.id !== 'crake-add-2024-03')
     expect(claims(w, late).wrong).toEqual([])
+  })
+  it('a commission whose bank line was skipped, though its invoice is here', () => {
+    const over = { managers: [], leasing_commissions: { categories: ['lc'], asset: 'Escrow', expense: 'Fee' }, categories: { rent: 'Rent', repairs: 'Repairs', fee: 'Fee', lc: 'Escrow' } }
+    const lease = doc('L', 'lease', '2023-01-01', '2025-12-31', [{ type: 'lease_term', tenant: 'Lynx Tiles', from: '2023-01-01', to: '2025-12-31' }])
+    const b = bank('2023-01', 0, [IN, ['2023-01-25', -360036, 'CHECK 7 FENNEL BROKERAGE']])
+    const x = run([owner('2023-01-03', 900011), lease, invoice('C1', 'Fennel Brokerage', '2023-01-12', 360036, 'lc', { tenant: 'Lynx Tiles' }), { ...b, facts: b.facts.filter((f) => f.type !== 'bank_transaction' || f.amount_cents > 0) }], over, '2023-01')
+    expect(x.at('2023-01').corrections.map((c) => c.account)).toEqual(expect.arrayContaining(['Checking', 'Escrow', 'Fee']))
   })
   it('interest, when the first payment of a loan was split wrongly', () => expect(damaged(tansy(rng(1)), 'harrow-2022-10', /split misread/).wrong).toEqual([]))
 })
