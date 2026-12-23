@@ -45,7 +45,7 @@ The data folder:
 
 `detect` reads `<company id>.csv`: QuickBooks Desktop's Journal report with the columns Trans #, Type, Date, Num, Name, Memo, Account, Debit, Credit.
 
-Output: `coverage.md` (start here), `ledger.json`, `trial-balances/<company>/<YYYY-MM>.csv`, `gaps.json`, `controls.json`, `payments-not-seen-at-bank.json`, `commissions-waiting.json`, `not-hashed.json`, `spreadsheet-papers.json`, `not-posted.json`, `not-used.json`, `conflicts.json`, `balance-checks.json`, `papers-refused.json`, `duplicate-papers.json`. A file in `facts/` whose name does not end in `.json` is listed as refused. Use an empty output folder for each run.
+Output: `coverage.md` (start here), `ledger.json`, `trial-balances/<company>/<YYYY-MM>.csv`, `gaps.json`, `controls.json`, `payments-not-seen-at-bank.json`, `commissions-waiting.json`, `commissions-part-months.json`, `not-hashed.json`, `spreadsheet-papers.json`, `not-posted.json`, `not-used.json`, `conflicts.json`, `balance-checks.json`, `papers-refused.json`, `duplicate-papers.json`. A file in `facts/` whose name does not end in `.json` is listed as refused. Use an empty output folder for each run.
 
 ## The facts format (`rebuild-facts/1`)
 
@@ -91,6 +91,7 @@ Rules for whoever extracts:
 | Is a year, year-to-date or trailing report | `"use": "control"`. The same manager facts with their `period`, or `control_total` for one account |
 | Is a control report known to print more than it shows | `"prints": "profit_and_loss"` (every income and expense category) or a list of categories. A category it leaves out is then a zero. Without `prints`, nothing is said about what the report does not show |
 | Is a second report by one manager for the same days, with other money on it | `"adds_to": "<id of the first report>"`. Both are used. Set it only when the papers show that the second does not repeat the first: two unmarked reports that differ are rivals, and neither is used |
+| Comes from one of several managers who each have their own buildings | List them on the manager in `companies.json`: `"properties": [{ "key": "east", "from": "2022-01", "to": "2022-12" }]`. `from` and `to` are optional. Each manager is then asked only for its own buildings, in its own months, and a report for another building is refused |
 | Is a closing line that covers two companies, with no split | `"shared_with": ["<other company>"]` on the `closing_line`. It is never posted. Both companies are told that the split is missing. If the other lines do not balance without it, the closing waits |
 
 With `whole_dollars` or `spreadsheet`, a bare number counts only in the amount columns, the numbers that end the quote. A number at the front, or after a word such as Check, Unit or January, is still a label. A statement on which no amount shows cents and that does not say how it prints is refused, because it would otherwise pass as exact. A rate such as 8.00% does not count. Mark a report `spreadsheet` only when its amounts are known to be exact: the engine cannot check that. A bank statement cannot be in whole dollars.
@@ -103,7 +104,7 @@ With `whole_dollars` or `spreadsheet`, a bare number counts only in the amount c
 | `amortization_schedule` | `scheduled_payment`: what was expected, not what was received |
 | `closing_statement` | `closing_line`: one side of this company's entry. `cash` = money wired; `loan.<key>` and `escrow.<key>` = that loan. `closing_total`: the printed total of a side |
 | `tax_bill`, `insurance_bill`, `invoice` | `bill`, with service dates when it covers a term |
-| `lease` | `lease_charge` (monthly, billed on the 1st; a partial month is its own fact), `lease_deposit`, `lease_term` (the lease's own start and end dates) |
+| `lease` | `lease_charge` (monthly, billed on the 1st; a partial month is its own fact), `lease_deposit`, `lease_term` (the lease's own start and end dates), `lease_end` (the day a lease ended early: its later rent is not billed and what is left of its commission is expensed that day) |
 | `deposit_detail` | `deposit_item`: the checks inside one bank deposit, sharing a `batch` |
 | `owner_record` | `owner_record`: a distribution or contribution |
 | `cpa_schedule` | `depreciation` (on a date, or in equal months), `cpa_line` (adjusting and year-end reclassification entries) |
@@ -130,8 +131,9 @@ With `whole_dollars` or `spreadsheet`, a bare number counts only in the amount c
 | Payment to a member, stated by the manager | A distribution, from the report alone. An owner record of the same payment is not added to it |
 | Payment to the company's bank, bank statement missing | To "Payments from manager not yet seen at the bank", so the manager's cash agrees. See below |
 | Loan payment, statement missing | As the amortization schedule expected, when the amount is exactly the same, or is the schedule plus an escrow deposit from the lender's history. It is marked, and the month still lacks its statement |
+| The mortgage, paid by the manager in one amount | Split by the loan's statement when there is one. Otherwise as the schedule expected, when the amount is the schedule's, alone or with an escrow deposit from the lender's history. The loan's month stays not proved |
 | Escrow | Deposits with the lender are an asset. They become a cost, or settle the tax or insurance bill, when the lender's own paper shows the payment |
-| Leasing commission | For a lease over 12 months: held as an asset and expensed evenly over the lease, catching up any months before it was paid. Paid more than a year after the lease began, it is probably for a renewal: it stays whole and the renewal is asked for. For a shorter one: expensed at once. Without a `lease_term`, or without the tenant's name on the commission, it stays whole and the paper needed is named |
+| Leasing commission | For a lease over 12 months: held as an asset and expensed evenly over the lease, catching up any months before it was paid. For a shorter one: expensed at once. It is for the term its invoice names (service dates), or the one that starts within a year either way, or the only one still to come, however far ahead a renewal was signed. A part-month at the start or end of the term counts as a full one; the output marks this as an assumption for the CPA. When the lease ends early (`lease_end`), what is left is expensed that day. Without the term, or without the tenant's name on the commission, it stays whole and the paper needed is named |
 | Closing | Every stated line, once each wire is found on a bank statement or in an owner record. A refund to the buyer may arrive up to 120 days later. If the lines read do not balance nothing is posted, and the report says what an unread line must be. That is a check, not a fact |
 | Loan payoff | The closing statement's line. The same payoff on the old lender's last statement is matched to it, not posted again |
 | Money the bank takes back | A returned or corrected line undoes the earlier entry in full, so the rent or bill is open again. If two earlier lines fit, neither is chosen |
@@ -143,7 +145,7 @@ With `whole_dollars` or `spreadsheet`, a bare number counts only in the amount c
 | Depreciation, reclassifications | As the CPA states them |
 | Between companies | Both sides from both statements. If the other company's statement is missing, one side is posted and marked. If it is there and does not show the transfer, neither is |
 
-A payment is matched by exact amount, a date window and the name in the bank description. On the cash basis, a payment that fits two bills of one vendor for different costs is not posted unless the bank line prints the invoice number. An unnamed check is matched only when one vendor and account could explain it, and is marked "amount and date only". If two papers could explain a line, it is not posted.
+A payment is matched by exact amount, a date window and the name in the bank description. On the cash basis, when it fits more than one set of bills for different costs, it is not posted: the report names each set. An invoice number on the bank line decides, as a whole number only. As many equal payments in one month as there are bills need no decision. On the cash basis, a payment that fits two bills of one vendor for different costs is not posted unless the bank line prints the invoice number. An unnamed check is matched only when one vendor and account could explain it, and is marked "amount and date only". If two papers could explain a line, it is not posted.
 
 **Payments not yet seen at the bank.** This account is not a place for differences. It takes only amounts a manager's report states as sent to the owner or received from the owner, one entry per payment, and the ledger check refuses anything else, a CPA entry included. It is used only while a bank statement is missing; if the statement is here and does not show the payment, nothing is posted and the disagreement is reported. Each payment is listed with its paper in `coverage.md` and `payments-not-seen-at-bank.json`. The balance is always NOT PROVED and names the statement it needs. While such a payment may still have been on its way, the manager's own balance is not proved either, even where it agrees with the report. When the report does not say who was paid (`paid_to`), the company's bank is assumed, and the ledger entry, the trial balance and `coverage.md` say that it is an assumption. When that statement arrives and shows the money, the next run posts the payment straight to the bank. The setup adds the account when a company has a manager; name your own with the `manager_clearing` role.
 
@@ -213,16 +215,16 @@ npx tsx scripts/rebuild/score.ts findings --found /private/findings/findings.jso
 
 ## Results on invented companies
 
-`scripts/rebuild/generator.ts` invents companies, their papers, their true books and closed books with planted errors and look-alikes. One manager in five pays the members itself. `scripts/rebuild/reports.ts` turns most of the cash-basis managers' statements into the reports managers really send: whole dollars, one amount per category, no payee or date, an address in place of a file, sometimes one report per property, cash printed only on the year report, and a year report on top. `scripts/rebuild/extras.ts` then gives about half the companies a leasing commission, and half of those with an escrow account the lender's escrow history; half of the latter have no loan statement at all, only the amortization schedule. Each column below is 40 portfolios on seeds never looked at (`evaluate.ts --held-out`, seeds 29101-29140, and 29001-29040 with `--reports`), run once on frozen code after the third review.
+`scripts/rebuild/generator.ts` invents companies, their papers, their true books and closed books with planted errors and look-alikes. One manager in five pays the members itself. `scripts/rebuild/reports.ts` turns most of the cash-basis managers' statements into the reports managers really send: whole dollars, one amount per category, no payee or date, an address in place of a file, sometimes one report per property, cash printed only on the year report, and a year report on top. `scripts/rebuild/extras.ts` then gives about half the companies a leasing commission, and half of those with an escrow account the lender's escrow history; half of the latter have no loan statement at all, only the amortization schedule. Each column below is 40 portfolios on seeds never looked at (`evaluate.ts --held-out`, seeds 33101-33140, and 33001-33040 with `--reports`), run once on frozen code after the third review.
 
 | Every paper present | Statements in cents | Managers' reports |
 |---|---|---|
-| Company-months tied to the cent | 5,796 of 5,796 | 4,543 of 5,580 |
-| Tied to the dollar | 0 | 923 |
-| Not tied | 0 | 114 |
-| What the engine says: to the cent / to the dollar / not proved | 5,232 / 0 / 564 | 4,250 / 605 / 725 |
+| Company-months tied to the cent | 5,688 of 5,688 | 4,577 of 5,652 |
+| Tied to the dollar | 0 | 980 |
+| Not tied | 0 | 95 |
+| What the engine says: to the cent / to the dollar / not proved | 5,256 / 0 / 432 | 4,080 / 592 / 980 |
 | Of those claims, wrong | 0 | 0 |
-| Single balances marked proved / of those, wrong | 15,059 / 0 | 15,374 / 0 |
+| Single balances marked proved / of those, wrong | 14,654 / 0 | 14,910 / 0 |
 
 A manager who sends only a profit and loss is never proved, right or not: nothing on paper states the cash it holds. Nor is a loan known only by its schedule. On earlier seeds (18101-18140) that was 585 of the 589 months not proved with every paper present; the other 4 were a vendor that billed six months running and then stopped.
 
@@ -230,20 +232,20 @@ About 5% of papers are then missing, unreadable, misread or duplicated, and one 
 
 | Papers missing or damaged | Statements in cents | Managers' reports |
 |---|---|---|
-| Tied to the cent / to the dollar | 716 / 0 of 5,796 | 568 / 118 of 5,580 |
-| Not tied, stated amounts explain every cent | 36 of 5,080 | 8 of 4,894 |
-| Not tied, every wrong account has a named paper, some amounts not known | 5,044 of 5,080 | 4,886 of 4,894 |
-| Not tied and not explained | 0 of 5,080 | 0 of 4,894 |
+| Tied to the cent / to the dollar | 745 / 0 of 5,688 | 530 / 127 of 5,652 |
+| Not tied, stated amounts explain every cent | 2 of 4,943 | 11 of 4,995 |
+| Not tied, every wrong account has a named paper, some amounts not known | 4,931 of 4,943 | 4,984 of 4,995 |
+| Not tied and not explained | 10 of 4,943 | 0 of 4,995 |
 | Months called tied that were not | 0 | 0 |
-| Single balances marked proved / of those, wrong | 4,129 / 0 | 3,268 / 0 |
-| Accounts named as affected that really were | 42% | 42% |
-| Dollars of difference whose exact amount is stated | 24% | 16% |
-| Tied months that were doubted | 257 | 174 |
-| Planted errors found / false alarms | 1,668 of 1,669 / 0 | 1,579 of 1,579 / 5 |
+| Single balances marked proved / of those, wrong | 3,836 / 0 | 3,317 / 0 |
+| Accounts named as affected that really were | 40% | 39% |
+| Dollars of difference whose exact amount is stated | 23% | 22% |
+| Tied months that were doubted | 237 | 155 |
+| Planted errors found / false alarms | 1,646 of 1,647 / 0 | 1,554 of 1,554 / 0 |
 
-The share of dollars given as exact fell from about half: the lines of an opening sheet that does not add up are now "about". The detectors also raised 3 false alarms on books with no errors at all.
+The 10 are one lender's fee that only a missing manager's report held; see "Not handled". The share of dollars given as exact fell from about half before the third review. Nearly all of the fall is the lines of an opening sheet that does not add up, which are now "about": in 24 portfolios looked at one by one, almost every such amount was right, but nothing on paper says which line of the sheet was misread.
 
-This was the eleventh run on new seeds. Each earlier one showed something, which was then fixed, so its seeds count as tuning seeds:
+This was the thirteenth run on new seeds. Each earlier one showed something, which was then fixed, so its seeds count as tuning seeds:
 
 | Seeds | Not explained, cents / reports | What it showed |
 |---|---|---|
@@ -257,6 +259,8 @@ This was the eleventh run on new seeds. Each earlier one showed something, which
 | 26101-26140 / 26001-26040 | 0 of 4,750 / 0 of 5,006 | Nothing. The same papers showed an exact amount in retained earnings that was not |
 | 27101-27140 / 27001-27040 | 3 of 4,617 / 8 of 5,343 | Bank fees and grounds costs only lost papers held. The same papers showed a payoff called proved |
 | 28101-28140 / 28001-28040 | 3 of 4,862 / 2 of 4,817 | The same. The third reviewer's papers showed a manager's cash called proved a week early |
+| 29101-29140 / 29001-29040 | 0 of 5,080 / 0 of 4,894 | Nothing. Reading the code then showed four ways a month could be called tied that was not |
+| 31101-31140 / 31001-31040 | 2 of 4,950 / 36 of 5,153 | Two lines skipped on one opening sheet; an unreadable invoice of a kind no other bill has; a lease charge missing from the start |
 
 Expect the next new shape of paper to show something again.
 
@@ -270,6 +274,8 @@ A second reviewer wrote papers for one more company from this page (`tests/fixtu
 
 A third reviewer wrote papers for three more companies (`tests/fixtures/rebuild-third-papers.ts`), with shapes the generator never makes: a manager who leaves on the 15th, two managers at once, a sale and a refinance in mid-month, two bank accounts, lender statements that do not follow the month. Every month tied except those after the manager's change. Damaging one paper at a time then showed 6 kinds of month called tied that were not and 5 kinds of wrong exact amount, now fixed (`tests/lib/rebuild-third-review.test.ts`).
 
+A fourth reading compared about 24,000 damaged sets of the third reviewer's papers with the true books and tried shapes by hand. It found seven more kinds of month called tied that were not (`tests/lib/rebuild-fourth-review.test.ts`), most of them on the cash basis: one payment that fits several sets of bills.
+
 The shapes above came from a first run on real papers. The papers that test them (`tests/fixtures/rebuild-report-papers.ts`) are invented.
 
 Expect real papers, with stranger names and layouts, to do worse. Expect the first real run to be mostly a list of missing papers and account choices.
@@ -282,7 +288,8 @@ Expect real papers, with stranger names and layouts, to do worse. Expect the fir
 - A cost of a kind that only the lost papers held, such as the one tax return a missing manager's report paid for, has no account named for it. The missing report is named.
 - An amount only one paper states, such as a year's depreciation or what a manager billed a tenant whose lease nobody has, can be misread and nothing will show it. The month is still tied; the account itself is marked NOT PROVED.
 - Two misreads of exactly the same amount can confirm each other. A year report's total that was itself misread gives the missing month's amount wrong.
-- Two managers at once, each with its own property: leave `properties` off their reports. With it, each manager's report is said to lack the other's property, and no month is proved.
+- When a manager or a bank account begins or ends in mid-month with nothing in it, its statement is taken to speak for the rest of that month if the month beside it has a full statement. The setup counts in months, so a last short report that is missing would not show.
+- On the cash basis, when one invoice and the manager's report put a cost in different accounts, the invoice is followed and nothing is said.
 - A loan known only by its schedule is never proved, even when a balance the lender prints later agrees with it.
 - When a second report (`adds_to`) changes the closing balance the first one prints, the two disagree and the month is not proved until a later balance settles it.
 - A manager's report on the accrual basis: its costs are not payments, and there is no fact for them.
