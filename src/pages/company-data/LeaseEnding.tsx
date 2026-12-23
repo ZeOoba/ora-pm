@@ -5,7 +5,7 @@ import { formatDate } from '../../lib/format'
 import { balanceText, depositText, HOW_TO_REMOVE, usd } from './company-data-helpers'
 
 /** What the tenant's account says, for the person answering whether a lease has ended. */
-export function LeaseEnding({ ending: { last_day, facts } }: { ending: Ending }) {
+export function LeaseEnding({ ending: { lease_id, last_day, facts } }: { ending: Ending }) {
   if (!facts) return <p className="mt-1 text-status-danger">What this tenant owes could not be read. Preview again before you answer.</p>
   return (
     <div className="mt-1 space-y-2 text-foreground">
@@ -22,7 +22,7 @@ export function LeaseEnding({ ending: { last_day, facts } }: { ending: Ending })
               </li>
             ))}
           </ul>
-          <p className="text-status-warning">{HOW_TO_REMOVE} They are listed under <Link className="underline" to="/billing" target="_blank">Billing</Link>.</p>
+          <p className="text-status-warning">{HOW_TO_REMOVE} <Link className="underline" to={`/leases/${lease_id}?tab=charges&after=${last_day}`} target="_blank">Open these charges to void them</Link></p>
         </>
       )}
     </div>

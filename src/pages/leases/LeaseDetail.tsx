@@ -18,6 +18,7 @@ import { formatCurrency, formatDate, formatSF, formatPSF } from '../../lib/forma
 import { CamTermsEditor } from './CamTermsEditor'
 import { ExtendLease } from './ExtendLease'
 import { EndMonthToMonth } from './EndMonthToMonth'
+import { LeaseCharges } from './LeaseCharges'
 import { isOpenEnd } from '../../../server/lib/open-end'
 import { LeaseTermTimeline } from './LeaseTermTimeline'
 import type { Lease, Tenant, Unit, Property, LeaseAmendment, BrokerCommission, LeaseDocument, TenantNotice } from '../../types'
@@ -51,7 +52,7 @@ function RightsAndRules({ data, priorCharges }: { data: LeaseDetail; priorCharge
       {priorCharges > 0 && (
         <SectionCard title="Prior tenant follow-up">
           <p className="text-sm text-status-warning">
-            {priorCharges} charge{priorCharges === 1 ? '' : 's'} on the replaced tenant&apos;s lease fall after its new end date. Review and void them from that lease if they should not stand.
+            {priorCharges} charge{priorCharges === 1 ? '' : 's'} on the replaced tenant&apos;s lease fall after its new end date. Review and void them on that lease&apos;s Charges tab if they should not stand.
           </p>
         </SectionCard>
       )}
@@ -281,6 +282,7 @@ export function LeaseDetail() {
               detail: `via ${n.method.replace(/_/g, ' ')}`,
             })),
           ]}
+          defaultTab={searchParams.get('tab') === 'charges' ? 'charges' : undefined}
           tabs={[
             {
               value: 'terms',
@@ -351,6 +353,11 @@ export function LeaseDetail() {
                 <SourceList table="leases" id={data.id} />
                 </div>
               ),
+            },
+            {
+              value: 'charges',
+              label: 'Charges',
+              content: <LeaseCharges leaseId={data.id} after={/^\d{4}-\d{2}-\d{2}$/.test(searchParams.get('after') ?? '') ? searchParams.get('after')! : data.status !== 'active' && !isOpenEnd(data.end_date) ? data.end_date : ''} />,
             },
             {
               value: 'rights',

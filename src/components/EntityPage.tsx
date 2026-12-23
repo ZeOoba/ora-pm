@@ -78,7 +78,7 @@ export function EntityPage({
         <Tabs defaultValue={first} className="min-w-0 gap-4">
           <TabsList className="h-auto max-w-full flex-wrap justify-start">
             {tabs.map((t) => (
-              <TabsTrigger key={t.value} value={t.value} className="flex-none px-3 py-1.5">
+              <TabsTrigger key={t.value} value={t.value} className="h-auto flex-none px-3 py-1.5">
                 {t.label}
               </TabsTrigger>
             ))}

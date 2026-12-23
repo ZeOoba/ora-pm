@@ -83,6 +83,9 @@ export interface Charge {
   // OI-278 / migration 0016: both null = live; both set = voided (audit row, excluded from every
   // money sum incl. ar_ledger). The DB CHECK forbids a half-void.
   voided_at: string | null; void_reason: string | null
+  /** 0058: who voided it in the app. Null for a charge voided on a work order or by hand in the database. */
+  charge_voids?: { voided_by: string } | { voided_by: string }[] | null
+  leases?: { tenant_id?: string | null; tenants?: { name: string } | null; units?: unknown }
 }
 
 export interface Payment {

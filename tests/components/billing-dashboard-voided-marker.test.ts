@@ -7,7 +7,7 @@ import { join } from 'node:path'
 // than render a voided $50 fee indistinguishably from a live one. No React-rendering harness exists
 // in this repo (see portal-charge-field-drift.test.ts), so this reads the component source.
 describe('BillingDashboard — voided charges are visibly marked', () => {
-  const source = readFileSync(join(__dirname, '../../src/pages/billing/BillingDashboard.tsx'), 'utf-8')
+  const source = readFileSync(join(__dirname, '../../src/pages/billing/charge-columns.tsx'), 'utf-8')
 
   it('branches on the row\'s voided_at column', () => {
     expect(source).toMatch(/ch\.voided_at/)
@@ -23,7 +23,7 @@ describe('BillingDashboard — voided charges are visibly marked', () => {
 })
 
 describe('BillingDashboard - CSV export distinguishes voided charges', () => {
-  const source = readFileSync(join(__dirname, '../../src/pages/billing/BillingDashboard.tsx'), 'utf-8')
+  const source = readFileSync(join(__dirname, '../../src/pages/billing/charge-columns.tsx'), 'utf-8')
 
   it('type column meta.csv appends (VOIDED) when voided_at is set', () => {
     expect(source).toMatch(/voided_at\s*\?[^\n]*\(VOIDED\)/)

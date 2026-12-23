@@ -52,4 +52,4 @@ export const depositText = (f: EndingFacts) => {
   if (f.deposit_held_cents === 0) return `Deposit held: none recorded in the books.${stated}`
   return `Deposit held: ${usd(f.deposit_held_cents)}${f.deposit_uncollected_cents ? `, of which ${usd(f.deposit_uncollected_cents)} is billed but not collected` : ''}.`
 }
-export const HOW_TO_REMOVE = 'Ending the lease changes none of them. They stay on the tenant’s account until someone voids or credits them. The app has no button for either yet: an administrator voids one by setting voided_at (to now) and void_reason on it in the database. The books take it off at the next receivables posting, in the first month that is not locked, and after that it cannot be undone.'
+export const HOW_TO_REMOVE = 'Ending the lease changes none of them. They stay on the tenant’s account until someone voids them, on the lease’s Charges tab. Voiding is final, and the books take them off at the next posting of tenant activity.'
