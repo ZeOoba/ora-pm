@@ -9,7 +9,10 @@ vi.mock('../../src/portal/lib/supabase-portal', () => ({
   portalSupabase: { auth: { getSession: vi.fn() } },
 }))
 
+import { readFileSync } from 'node:fs'
+import { join } from 'node:path'
 import {
+  prepareToPay,
   runPayAttempt,
   isIdempotencyError,
   isIndeterminateFailure,
@@ -202,5 +205,42 @@ describe('runPayAttempt', () => {
     await expect(runPayAttempt(deps, input, ref)).rejects.toThrow('Bank link failed')
     expect(ref.current).toBeNull()
     expect(deps.api.createPaymentIntent).not.toHaveBeenCalled()
+  })
+})
+
+describe('prepareToPay: what must work before a payment is tried', () => {
+  const ready = { id: 'stripe' } as never
+  const customer = (fail?: Error) => ({ ensureStripeCustomer: fail ? vi.fn().mockRejectedValue(fail) : vi.fn().mockResolvedValue({ customer_id: 'cus_1' }) })
+  const newTenant = { id: 't1', stripe_customer_id: null }
+  const GENERIC = 'The payment could not be started. No charge was made this time. Please try again in a minute.'
+
+  it('makes the customer record once, and not at all when there is one', async () => {
+    const api = customer()
+    expect(await prepareToPay(newTenant, { api, stripe: Promise.resolve(ready) })).toBe(ready)
+    expect(api.ensureStripeCustomer).toHaveBeenCalledExactlyOnceWith('t1')
+    const none = customer()
+    await prepareToPay({ id: 't1', stripe_customer_id: 'cus_1' }, { api: none, stripe: Promise.resolve(ready) })
+    expect(none.ensureStripeCustomer).not.toHaveBeenCalled()
+  })
+  it.each([
+    ['a dropped connection', new TypeError('Failed to fetch')],
+    ['a server error', new PortalApiError('Failed to create customer', 500)],
+    ['an answer with no reason in it', new PortalApiError('HTTP 403', 403)],
+  ])('%s: a plain message, never the raw error', async (_n, fail) => {
+    await expect(prepareToPay(newTenant, { api: customer(fail), stripe: Promise.resolve(ready) })).rejects.toThrow(new Error(GENERIC))
+  })
+  it('keeps a reason the tenant can act on', async () => {
+    await expect(prepareToPay(newTenant, { api: customer(new PortalApiError('Too many requests. Try again later.', 429)), stripe: Promise.resolve(ready) }))
+      .rejects.toThrow('The payment could not be started: Too many requests. Try again later. No charge was made this time.')
+  })
+  it.each([['is blocked', () => Promise.reject(new Error('Failed to load Stripe.js'))], ['gives nothing', () => Promise.resolve(null)]])('Stripe’s script %s: says to reload', async (_n, load) => {
+    await expect(prepareToPay({ id: 't1', stripe_customer_id: 'cus_1' }, { api: customer(), stripe: load() })).rejects.toThrow('The payment service did not load. No charge was made this time. Reload this page and try again.')
+  })
+  it('runs inside the page’s try, so a failure always ends the "Processing…" state', () => {
+    const page = readFileSync(join(__dirname, '../../src/portal/pages/PortalPayNow.tsx'), 'utf8')
+    const pay = page.slice(page.indexOf('async function handlePay'), page.indexOf('chargesGate(step'))
+    const [before, inside] = [pay.slice(0, pay.indexOf('try {')), pay.slice(pay.indexOf('try {'))]
+    expect(before).not.toContain('await')
+    expect(inside).toContain('await prepareToPay(')
   })
 })

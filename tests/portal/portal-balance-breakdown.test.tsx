@@ -57,6 +57,15 @@ describe('PortalHomeView: what makes up your balance', () => {
     expect(html).toContain('oldest charges first')
   })
 
+  it('shows the amount in red only when some of it is late', () => {
+    expect(render(createElement(PortalHomeView, { data: data() }))).toContain('You owe <span class="text-status-danger">$18,412.51</span>.')
+    const fresh = { data: [], totals: { ...zero, current: 1650, balance: 1650 } }
+    const html = render(createElement(PortalHomeView, { data: data({ aging: fresh, me: { ...data().me, total_balance: 1650 } }) }))
+    expect(html).toContain('You owe <span>$1,650.00</span>.')
+    expect(html).not.toContain('past due')
+    expect(html).not.toContain('text-status-danger')
+  })
+
   it('without aging (failed or loading): no breakdown and no past-due claim, balance still shown', () => {
     const html = render(createElement(PortalHomeView, { data: data({ aging: undefined }) }))
     expect(html).not.toContain('What makes up your balance')

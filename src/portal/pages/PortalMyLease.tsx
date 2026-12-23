@@ -1,10 +1,12 @@
 import { useQuery } from '@tanstack/react-query'
 import { portalApi } from '../lib/portal-api'
-import { formatCurrency } from '../../lib/format'
+import { formatCurrency, formatDate } from '../../lib/format'
 import type { Lease } from '../lib/portal-api'
 import { Card } from '../../components/ui/Card'
 import { QueryState } from '../../components/QueryState'
 import { isOpenEnd } from '../../../server/lib/open-end'
+
+const LEASE_TYPES: Record<string, string> = { nnn: 'Triple net (NNN)', gross: 'Gross', modified_gross: 'Modified gross' }
 
 export function PortalMyLease() {
   const query = useQuery({ queryKey: ['portal-lease'], queryFn: portalApi.getLease })
@@ -32,7 +34,7 @@ export function PortalMyLease() {
                 <div>
                   <span className="text-status-neutral">Lease term</span>
                   <br />
-                  <span className="font-medium">{lease.start_date} – {isOpenEnd(lease.end_date) ? 'month to month' : lease.end_date}</span>
+                  <span className="font-medium">{formatDate(lease.start_date)} – {isOpenEnd(lease.end_date) ? 'month to month' : formatDate(lease.end_date)}</span>
                 </div>
                 <div>
                   <span className="text-status-neutral">Base rent</span>
@@ -50,7 +52,7 @@ export function PortalMyLease() {
                   <div>
                     <span className="text-status-neutral">Lease type</span>
                     <br />
-                    <span className="font-medium uppercase">{lease.rent_type}</span>
+                    <span className="font-medium">{LEASE_TYPES[lease.rent_type] ?? lease.rent_type.replace(/_/g, ' ')}</span>
                   </div>
                 )}
               </div>
@@ -59,7 +61,7 @@ export function PortalMyLease() {
                   <p className="text-sm font-medium text-navy mb-2">Amendments</p>
                   {lease.lease_amendments!.map(a => (
                     <div key={a.id} className="text-xs text-status-neutral border-l-2 border-border pl-3 mb-1">
-                      <span className="font-medium">{a.effective_date}</span> — {a.description}
+                      <span className="font-medium">{formatDate(a.effective_date)}</span> — {a.description}
                     </div>
                   ))}
                 </div>

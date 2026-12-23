@@ -91,7 +91,7 @@ describe('PortalPayNow — payment_method_id persists across retries (OI-064)', 
   })
 
   it('imports and calls runPayAttempt, passing paymentMethodIdRef through', () => {
-    expect(source).toMatch(/import \{ runPayAttempt \} from '\.\.\/lib\/pay-attempt'/)
+    expect(source).toMatch(/import \{ prepareToPay, runPayAttempt \} from '\.\.\/lib\/pay-attempt'/)
     expect(source).toMatch(/runPayAttempt\(\s*\{\s*stripe,\s*api:\s*portalApi\s*\},/)
     expect(source).toMatch(/paymentMethodIdRef\s*\)/)
   })

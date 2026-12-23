@@ -2,16 +2,17 @@ import { useEffect, useRef, useState } from 'react'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { loadStripe } from '@stripe/stripe-js'
 import { portalApi } from '../lib/portal-api'
-import { formatCurrency } from '../../lib/format'
+import { formatCurrency, formatDate } from '../../lib/format'
 import type { Charge } from '../lib/portal-api'
 import { chargesGate, singleLeaseId } from '../lib/charges'
-import { runPayAttempt } from '../lib/pay-attempt'
+import { prepareToPay, runPayAttempt } from '../lib/pay-attempt'
 import { Button } from '../../components/ui/Button'
 import { Card } from '../../components/ui/Card'
 import { Skeleton } from '../../components/ui/skeleton'
 import { QueryState, StaleDataWarning } from '../../components/QueryState'
 
 const stripePromise = loadStripe(import.meta.env.VITE_STRIPE_PUBLISHABLE_KEY as string)
+stripePromise.catch(() => {}) // a blocked script is reported when the tenant presses Pay (prepareToPay)
 
 export function PortalPayNow() {
   const [selected, setSelected] = useState<Set<string>>(new Set())
@@ -72,17 +73,11 @@ export function PortalPayNow() {
 
     const tenant = meData.tenant
 
-    if (!tenant.stripe_customer_id) {
-      await portalApi.ensureStripeCustomer(tenant.id)
-    }
-
     const leaseId = selectedLeaseId
     if (!leaseId) { setStep('error'); setErrorMsg('No lease found'); return }
 
-    const stripe = await stripePromise
-    if (!stripe) { setStep('error'); setErrorMsg('Stripe failed to load'); return }
-
     try {
+      const stripe = await prepareToPay(tenant, { api: portalApi, stripe: stripePromise })
       if (!clientRequestIdRef.current) clientRequestIdRef.current = crypto.randomUUID()
 
       const result = await runPayAttempt(
@@ -191,7 +186,7 @@ export function PortalPayNow() {
                   <p className="text-sm font-medium text-navy">
                     {ch.description ?? ch.type.replace(/_/g, ' ')}
                   </p>
-                  <p className="text-xs text-status-neutral">Due {ch.due_date}</p>
+                  <p className="text-xs text-status-neutral">Due {formatDate(ch.due_date)}</p>
                 </div>
                 <span className="text-sm font-semibold text-navy">{formatCurrency(ch.amount)}</span>
               </label>

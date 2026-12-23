@@ -66,7 +66,8 @@ export function PortalHomeView({ data, preview = false }: { data: PortalHomeData
           </span>
           {balance > 0 ? (
             <h1 className="font-display text-4xl leading-tight text-navy md:text-[44px]">
-              You owe <span className="text-status-danger">{formatCurrency(balance)}</span>.
+              {/* Red only when some of it is known to be late: a new bill is not a problem. */}
+              You owe <span className={pastDue > 0 ? 'text-status-danger' : undefined}>{formatCurrency(balance)}</span>.
               {pastDue > 0 && <><br /><span className="text-2xl md:text-3xl">{formatCurrency(pastDue)} of that is past due.</span></>}
             </h1>
           ) : (

@@ -41,6 +41,32 @@ export interface PayAttemptDeps {
   api: Pick<typeof portalApi, 'createSetupIntent' | 'createPaymentIntent'>
 }
 
+// "This time": an earlier try may have gone through (see PAYMENT_MAY_BE_PROCESSING_MSG).
+const NOTHING_CHARGED = 'No charge was made this time.'
+
+/**
+ * What has to work before a payment is tried: the tenant's customer record and Stripe's own script. No charge exists
+ * yet, so any failure here is safe to retry, and it always comes back as an error the page can show. Before this, a
+ * failure here was caught by nobody and the Pay button stayed on "Processing…" for good.
+ */
+export async function prepareToPay(
+  tenant: { id: string; stripe_customer_id: string | null },
+  deps: { api: Pick<typeof portalApi, 'ensureStripeCustomer'>; stripe: Promise<Stripe | null> },
+): Promise<Stripe> {
+  if (!tenant.stripe_customer_id) {
+    try {
+      await deps.api.ensureStripeCustomer(tenant.id)
+    } catch (err) {
+      // The server's own reason is worth reading (signed out, too many tries); a dropped connection or a 5xx is not.
+      const why = err instanceof PortalApiError && err.status < 500 && !/^HTTP \d/.test(err.message) ? `: ${err.message.replace(/\.$/, '')}` : ''
+      throw new Error(`The payment could not be started${why}. ${NOTHING_CHARGED} Please try again in a minute.`)
+    }
+  }
+  const stripe = await deps.stripe.catch(() => null)
+  if (!stripe) throw new Error(`The payment service did not load. ${NOTHING_CHARGED} Reload this page and try again.`)
+  return stripe
+}
+
 async function linkBankAccount(deps: PayAttemptDeps, tenant: PayAttemptTenant): Promise<string> {
   const { client_secret } = await deps.api.createSetupIntent(tenant.id)
 
