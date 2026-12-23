@@ -478,7 +478,8 @@ export function gaps(setup: Setup, r: RebuildResult, months: CoverageMonth[]): {
         if ([addDays(`${m}-01`, -1), `${m}-01`, addDays(`${m}-28`, 5)].some((d) => billed.has(`${nameKey(f.tenant!)}|${monthOf(d)}`))) continue
         together(`tenant|${nameKey(f.tenant)}`, { month: m, status: 'missing', paper: `the lease or charges for ${f.tenant}: ${usd(f.amount_cents)} received on ${f.source.document} ${placeOf(f.source)}, and nothing says what was billed`, document: null, effects: unknown([c.roles.receivable, ...accountsOf('lease', null).filter((a) => a !== c.roles.deposits_held)], `${monthOf(addDays(`${m}-01`, -1))}-01`, null, lastDay(m)), unplaced: [] }, f.amount_cents)
       }
-      // A manager bills a tenant the same before and after, and not in this month, though the tenant paid as always.
+      // A manager bills a tenant the same before and after, and not in this month, though the tenant paid as always. For the first
+      // month there is no before, so the two after it speak.
       const series = new Map<string, { name: string; category: string; billed: Map<string, number>; got: Map<string, number> }>()
       for (const f of facts) if ((f.type === 'manager_charge' || f.type === 'manager_receipt') && f.tenant && r.postedOn.has(f.id)) {
         const k = `${nameKey(f.tenant)}|${f.category}`
@@ -487,11 +488,13 @@ export function gaps(setup: Setup, r: RebuildResult, months: CoverageMonth[]): {
         by.set(monthOf(f.date), (by.get(monthOf(f.date)) ?? 0) + f.amount_cents)
         series.set(k, s)
       }
-      for (const s of series.values()) for (const [m, usual] of s.billed) {
-        const month = monthOf(addDays(`${m}-28`, 5))
+      const after1 = (m: string) => monthOf(addDays(`${m}-28`, 5))
+      for (const s of series.values()) for (const month of s.got.keys()) {
+        const usual = s.billed.get(after1(month)) ?? 0
         const now = s.billed.get(month) ?? 0
-        if (usual <= 0 || now === usual || s.billed.get(monthOf(addDays(`${month}-28`, 5))) !== usual || s.got.get(month) !== usual) continue
-        add({ month, status: 'does_not_agree', paper: `the ${s.category} charge for ${s.name} in ${month}: ${now ? `it was read as ${usd(now)}` : 'none was read'}, and the tenant was billed ${usd(usual)} the month before and the month after and paid ${usd(usual)} in this one; the line may have been ${now ? 'misread' : 'skipped'}`, document: null, effects: unknown([c.roles.receivable, c.categories[s.category]], `${month}-01`), unplaced: [] })
+        const first = ![...s.billed.keys()].some((m) => m < month)
+        if (usual <= 0 || now === usual || s.billed.get(first ? after1(after1(month)) : monthOf(addDays(`${month}-01`, -1))) !== usual || s.got.get(month) !== usual) continue
+        add({ month, status: 'does_not_agree', paper: `the ${s.category} charge for ${s.name} in ${month}: ${now ? `it was read as ${usd(now)}` : 'none was read'}, and the tenant was billed ${usd(usual)} ${first ? 'in the two months after' : 'the month before and the month after'} and paid ${usd(usual)} in this one; the line may have been ${now ? 'misread' : 'skipped'}`, document: null, effects: unknown([c.roles.receivable, c.categories[s.category]], `${month}-01`), unplaced: [] })
       }
       // A tenant that keeps paying more than it was billed, next month's rent included: a charge on its lease was not read.
       const tenantsBilled = new Map<string, { name: string; billed: Map<string, number>; got: Map<string, number> }>()

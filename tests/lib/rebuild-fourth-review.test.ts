@@ -61,6 +61,13 @@ describe('called proved, and was not', () => {
       expect(x.gapList.map((g) => g.paper).join()).toMatch(/Lynx Tiles/)
       expect(x.at('2023-02').corrections.map((k) => k.account)).toEqual(expect.arrayContaining(['AR', 'Rent']))
     })
+    it('in its first month too, by the two that follow', () => {
+      const x = run([month('2023-01', 180011, 90011, 0), month('2023-02', 90011, 90011, 90011), month('2023-03', 90011, 90011, 180022)], { ...marlin(), basis: 'accrual' }, '2023-03')
+      expect(grade(x)[0]).toBe('not_proved')
+      expect(x.gapList.map((g) => g.paper).join()).toMatch(/it was read as \$1,800\.11, and the tenant was billed \$900\.11 in the two months after/)
+      // A rent that goes up while the tenant still pays the old one is no misreading.
+      expect(grade(run([month('2023-01', 90011, 90011, 0), month('2023-02', 95011, 90011, 90011), month('2023-03', 95011, 95011, 180022)], { ...marlin(), basis: 'accrual' }, '2023-03'))).toEqual(['cent', 'cent', 'cent'])
+    })
     it('and says nothing when the bill is as always, or a changed bill was paid as billed', () => {
       expect(grade(three(90011, 0))).toEqual(['cent', 'cent', 'cent'])
       expect(grade(three(45005, 45005))).toEqual(['cent', 'cent', 'cent'])
