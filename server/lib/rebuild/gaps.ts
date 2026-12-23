@@ -337,6 +337,8 @@ export function gaps(setup: Setup, r: RebuildResult, months: CoverageMonth[]): {
         const sent = rounds.reduce((s, l) => { const on = r.postedOn.get(l.id); return s + ((l.date <= e) !== (!!on && on <= e) && (l.date <= e || on) ? l.rounding! : 0) }, 0)
         const slack = t ? (t.unexplained_cents ? p.rounding : t.rounding_cents) + allowed([e, p.date].sort()[0], [e, p.date].sort()[1]) : allowed('0000-01-01', e, p)
         const fits = Math.abs(left) <= slack
+        // A payment that left for the lender just before this day, and that nothing says how to split: a balance that agrees with the books without it is from before it arrived.
+        if (fits && b.kind === 'loan_statement' && r.unposted.some((u) => { const f = u.company === c.id ? r.facts.get(u.fact) : undefined; return !!f && 'date' in f && f.date <= e && f.date > addDays(e, -15) && !!r.mayPay.get(u.fact)?.includes(b.account) })) blurred = true
         // The report does not add up, and money left this manager soon after: a payment may be the line not read, and then it was still on its way.
         if (!fits && b.kind === 'manager_statement' && (nearHole || unreported(b.account, b.subject, e))) blurred = true
         // Counted back over lines no earlier balance leads into: a line skipped on that very paper would be in the amount.

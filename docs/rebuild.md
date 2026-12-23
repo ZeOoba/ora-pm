@@ -298,7 +298,7 @@ Expect real papers, with stranger names and layouts, to do worse. Expect the fir
 - What only one paper says and no amount confirms is taken as read: the category on an invoice, the dates of a lease, the day a lease ended early. If the paper is missing or misread, the month can still be called tied. The accounts are marked NOT PROVED.
 - Two misreads of exactly the same amount can confirm each other. A year report's total that was itself misread gives the missing month's amount wrong.
 - When a manager or a bank account begins or ends in mid-month with nothing in it, its statement is taken to speak for the rest of that month if the month beside it has a full statement. The setup counts in months, so a last short report that is missing would not show.
-- On the cash basis, when one invoice and the manager's report put a cost in different accounts, the invoice is followed and nothing is said.
+- A bill with no printed number can be taken as the one a bank line's invoice number names, and a line that names two invoices as one of them, when the amount is the bill's to the cent.
 - A loan known only by its schedule is never proved, even when a balance the lender prints later agrees with it.
 - When a second report (`adds_to`) changes the closing balance the first one prints, the two disagree and the month is not proved until a later balance settles it.
 - A manager's report on the accrual basis: its costs are not payments, and there is no fact for them.

@@ -243,6 +243,8 @@ export function rebuild(setup: Setup, input: Paper[], resolutions: Resolution[] 
     if (cat in c.roles) return role(c, cat as Role)
     throw new Error(`no account is chosen for the category "${cat}"`)
   }
+  /** The same account, for a question about a category and not a posting: none when none is chosen. */
+  const accountOf = (c: Company, cat: string): string | undefined => { try { return categoryAccount(c, cat) } catch { return undefined } }
   /** Runs one posting step; a missing account becomes an unposted item, not a crash. */
   const attempt = (c: Company, date: string, fact: string, cents: number, fn: () => void) => {
     try { fn() } catch (err) { skip(c.id, date, fact, cents, (err as Error).message, 'an account choice in the setup file') }
@@ -463,8 +465,12 @@ export function rebuild(setup: Setup, input: Paper[], resolutions: Resolution[] 
   const otherInvoice = (text: string, bs: Bill[]) => {
     const w = words(text)
     const at = w.findIndex((x) => /^inv(oice)?s?$|^inv\d/.test(x))
-    const no = at < 0 ? '' : invoiceKey(w.slice(at, at + 4).join(''))
-    return /\d{2}/.test(no) && !bs.some((b) => { const k = invoiceKey(b.f.invoice_no!); return prints(text, b.f.invoice_no) || no.startsWith(k) || (no.length >= 4 && k.startsWith(no)) })
+    if (at < 0) return false
+    // A number may be printed in pieces, so each run of words after "invoice" is one it could be. A longer number that only
+    // begins like a bill's is another invoice.
+    const said = [1, 2, 3, 4].map((n) => invoiceKey(w.slice(at, at + n).join('')))
+    const no = said[3]
+    return (/\d{2}/.test(no) || said.some((x) => /^\d$/.test(x))) && !bs.some((b) => { const k = invoiceKey(b.f.invoice_no!); return prints(text, b.f.invoice_no) || said.includes(k) || (no.length >= 4 && k.startsWith(no)) })
   }
   const choice = (fact: string, ways: Bill[][]) => {
     res.mayPay.set(fact, [...new Set(ways.flat().map((b) => b.account))])
@@ -472,11 +478,11 @@ export function rebuild(setup: Setup, input: Paper[], resolutions: Resolution[] 
   }
   /** The open bill or bills a payment settles: exact amount, or a run of one vendor's bills that adds up to it. */
   const findBills = (c: Company, date: string, cents: number, text: string, invoiceNo?: string, slack = 0, category?: string): { bills: Bill[]; strong: boolean; /** Bills of one amount for different costs: on the cash basis the books would depend on which was paid. */ unsure?: Bill[][] } | null => {
-    const open = bills.get(c.id)!.filter((b) => b.open === b.f.amount_cents && within(date, b.f.date, 10, 180))
     // On the accrual basis, a payment made before a bill is dated is that bill's only when the vendor sent none of
     // that amount before: otherwise the bill it paid may be one nobody read.
     const early = (b: Bill) => c.basis === 'accrual' && b.f.date > date && bills.get(c.id)!.some((o) => o !== b && o.f.date < b.f.date && o.f.amount_cents === b.f.amount_cents && nameKey(o.f.vendor) === nameKey(b.f.vendor))
-    const mine = open.filter((b) => named(b.f.vendor, text) && !early(b))
+    const open = bills.get(c.id)!.filter((b) => b.open === b.f.amount_cents && within(date, b.f.date, 10, 180) && !early(b))
+    const mine = open.filter((b) => named(b.f.vendor, text))
     const is = (b: Bill) => b.open === cents || Math.abs(b.open - cents) <= slack + fuzz(b.f.id)
     if (invoiceNo) {
       const hit = mine.filter((b) => b.f.invoice_no && invoiceKey(b.f.invoice_no) === invoiceKey(invoiceNo))
@@ -548,7 +554,7 @@ export function rebuild(setup: Setup, input: Paper[], resolutions: Resolution[] 
       if (!postedOn.has(flow)) postedOn.set(flow, date)
       for (const b of paid) b.open = 0
       const said = facts.get(flow)!
-      const theirs = 'category' in said ? c.categories[said.category] : undefined
+      const theirs = 'category' in said ? accountOf(c, said.category) : undefined
       const other = theirs ? paid.filter((b) => b.account !== theirs) : []
       if (other.length) {
         const cf = conflict(c.id, [date, ...other.map((b) => b.f.date)].sort()[0], 'cost_in_two_accounts', `One cost, two accounts: the invoice puts it in ${[...new Set(other.map((b) => b.account))].join(' and ')}, the ${said.type === 'escrow_payment' ? "lender's paper" : "manager's report"} in ${theirs}. The books follow the invoice. If the report is right, correct the category in the invoice's facts file; if the invoice is, name it as keep_fact.`, [...other.map((b) => cite(b.f.id, b.f.amount_cents)), cite(flow, amountOf(said, field))])
@@ -654,28 +660,51 @@ export function rebuild(setup: Setup, input: Paper[], resolutions: Resolution[] 
   const withPayment = new Set<string>()
   type Sched = { f: FactOf<'scheduled_payment'>; loan: Company['loans'][number]; done: boolean }
   /** Lines of a schedule that came due before this one and that nothing shows paid, though every paper that would show it is here. */
-  const overdue = (c: Company, before: Sched, same: (x: Sched) => boolean): Sched[] => scheduled.get(c.id)!.filter((x) => {
+  const overdue = (c: Company, before: Sched, same: (x: Sched) => boolean): Sched[] => scheduled.get(c.id)!.filter((x) => x.loan === before.loan && same(x) && x.f.date < before.f.date && x.f.date >= addDays(before.f.date, -45) && unpaidUntil(c, x, before.f.date))
+  /** Nothing shows this line of a schedule paid before that day, though every paper that would show it is here. */
+  const unpaidUntil = (c: Company, x: Sched, day: string): boolean => {
     // A payment due as the books begin may have left before them.
-    if (x.done || x.loan !== before.loan || !same(x) || x.f.date >= before.f.date || x.f.date < addDays(before.f.date, -45) || x.f.date <= addDays(start(c), 10)) return false
-    const here = (kind: string, xs: { key: string; from: string; to?: string | null }[]) => xs.every((s) => s.from > monthOf(x.f.date) || (s.to && s.to < monthOf(x.f.date)) || covers(kind === 'bank_statement' ? { ...c, properties: [] } : c, res.papers.filter((p) => p.company === c.id && p.kind === kind && p.subject === s.key && p.status === 'readable' && !isControl(p) && p.facts.length > 0), x.f.date, addDays(before.f.date, -1)))
+    if (x.done || x.f.date <= addDays(start(c), 10)) return false
+    const here = (kind: string, xs: { key: string; from: string; to?: string | null }[]) => xs.every((s) => s.from > monthOf(x.f.date) || (s.to && s.to < monthOf(x.f.date)) || covers(kind === 'bank_statement' ? { ...c, properties: [] } : c, res.papers.filter((p) => p.company === c.id && p.kind === kind && p.subject === s.key && p.status === 'readable' && !isControl(p) && p.facts.length > 0), x.f.date, addDays(day, -1)))
     // Paid then in some other amount, with a fee, or split by the report itself: held or posted on its own, and not overdue.
     const otherwise = (f: Fact) => {
       const cents = f.type === 'manager_payment' ? f.amount_cents : f.type === 'bank_transaction' ? -f.amount_cents : 0
       if (cents < x.f.total_cents / 4 || !('date' in f) || !near(x.f.date, f, 25, 10) || agrees(f.id, cents, x.f.total_cents)) return false
-      const account = f.type === 'manager_payment' ? c.categories[f.category] : undefined
+      const account = f.type === 'manager_payment' ? accountOf(c, f.category) : undefined
       return f.type === 'bank_transaction' ? named(x.loan.lender, f.description) : f.type === 'manager_payment' && (f.category === `loan.${x.loan.key}` || (!!f.vendor && named(x.loan.lender, f.vendor)) || (!!account && (account === x.loan.principal_account || account === c.roles.loan_interest)))
     }
     if ([...all(c, 'manager_payment'), ...all(c, 'bank_transaction')].some(otherwise)) return false
     return here('manager_statement', c.managers) && here('bank_statement', c.bank_accounts)
-  })
+  }
+  /** One payment on the lender's statement that the report prints as principal, interest and escrow on lines of their own. The statement decides the split. */
+  const paidInLines = (c: Company, m: Company['managers'][number], f: FactOf<'manager_payment'>): boolean => {
+    const paper = res.papers.find((p) => f.id.startsWith(`${p.id}:`))!
+    for (const l of c.loans) {
+      const its = (x: FactOf<'manager_payment'>) => { const a = accountOf(c, x.category); return x.category === `loan.${l.key}` || x.category === `escrow.${l.key}` || (!!a && [l.principal_account, l.escrow_account, c.roles.loan_interest, c.roles.loan_fees].includes(a)) }
+      if (!its(f)) continue
+      const others = paper.facts.filter((x): x is FactOf<'manager_payment'> => x.type === 'manager_payment' && x !== f && x.amount_cents > 0 && x.date === f.date && !postedOn.has(x.id) && its(x) && (!x.vendor || !f.vendor || nameKey(x.vendor) === nameKey(f.vendor))).slice(0, 8)
+      const pays = loanPays.get(c.id)!.filter((p) => !p.done && p.loan === l && near(p.f.date, f, 10, 10)).sort((a, b) => Number(monthOf(b.f.date) === monthOf(f.date)) - Number(monthOf(a.f.date) === monthOf(f.date)))
+      for (const p of pays) for (let k = 1; k < 2 ** others.length; k++) {
+        const lines = [f, ...others.filter((_, i) => k & (2 ** i))]
+        const off = lines.reduce((n, x) => n + x.amount_cents, 0) - p.f.total_cents
+        if (Math.abs(off) > lines.reduce((n, x) => n + fuzz(x.id), 0)) continue
+        payLoan(c, f.date, p, f.id, m.account, 'manager paid the loan; its lines add up to the payment', lines)
+        return p.done
+      }
+    }
+    return false
+  }
   const loanPapers = (l: Company['loans'][number], m: string) => `the ${l.lender} statement for ${m}, or its payment history`
   /**
    * What a manager paid the lender. Split by the statement; without one, as the schedule expected, which leaves the loan's month
    * open. True when it is settled here: posted, or held because nothing says how it splits. It never goes whole to principal.
    */
   const managerPaysLoan = (c: Company, m: Company['managers'][number], f: FactOf<'manager_payment'>): boolean => {
-    if (f.amount_cents <= 0 || f.category.startsWith('escrow.')) return false
-    const account = c.categories[f.category]
+    if (postedOn.has(f.id)) return true // another line of the same payment took it in
+    if (f.amount_cents <= 0) return false
+    if (paidInLines(c, m, f)) return true
+    if (f.category.startsWith('escrow.')) return false
+    const account = accountOf(c, f.category)
     const about = (l: Company['loans'][number]) => f.category === `loan.${l.key}` || (!!f.vendor && named(l.lender, f.vendor)) || (!!account && (account === l.principal_account || account === c.roles.loan_interest))
     const mine = c.loans.filter(about)
     if (!mine.length) return false
@@ -692,7 +721,7 @@ export function rebuild(setup: Setup, input: Paper[], resolutions: Resolution[] 
     const stated = nearest(pays.filter((x) => monthOf(x.f.date) === month))[0] ?? nearest(pays)[0]
     if (stated) { payLoan(c, f.date, stated, f.id, m.account, 'manager paid the loan'); return true }
     const statements = (l: Company['loans'][number]) => res.papers.flatMap((p) => (p.company === c.id && p.kind === 'loan_statement' && p.subject === l.key ? p.facts.flatMap((x) => (x.type === 'loan_payment' && inReach(x.date) ? [x] : [])) : []))
-    const escrowOf = (x: Sched) => (x.loan.escrow_account ? all(c, 'escrow_deposit').find((d) => loanOf(c, d.id) === x.loan && !withPayment.has(d.id) && within(d.date, x.f.date, 10, 25) && agrees(f.id, f.amount_cents, x.f.total_cents + d.amount_cents)) : undefined)
+    const escrowOf = (x: Sched) => (x.loan.escrow_account ? all(c, 'escrow_deposit').find((d) => loanOf(c, d.id) === x.loan && !withPayment.has(d.id) && within(d.date, x.f.date, 10, 25) && near(d.date, f, 10, 15) && agrees(f.id, f.amount_cents, x.f.total_cents + d.amount_cents)) : undefined)
     const same = (x: Sched) => agrees(f.id, f.amount_cents, x.f.total_cents) || !!escrowOf(x)
     const lines = scheduled.get(c.id)!.filter((x) => mine.includes(x.loan) && !statements(x.loan).length && same(x))
     const open = lines.filter((x) => !x.done)
@@ -700,7 +729,7 @@ export function rebuild(setup: Setup, input: Paper[], resolutions: Resolution[] 
     // Nothing is due in the month itself: paid just before it was due, or late.
     const due = own.length ? own : f.period ? open.filter((x) => near(x.f.date, f, 10, 10)) : []
     if (new Set(due.map((x) => x.loan)).size > 1) return hold('this payment fits the schedules of more than one loan')
-    const first = nearest(due)[0] ?? nearest(open.filter((x) => x.f.date < f.date && x.f.date >= addDays(f.date, -62)))[0]
+    const first = nearest(due)[0] ?? nearest(open.filter((x) => x.f.date < f.date && x.f.date >= addDays(f.date, -62) && unpaidUntil(c, x, f.date)))[0]
     const late = first ? overdue(c, first, same) : []
     const fits = [...late, ...(first ? (f.period && due.length ? due : [first]) : [])].sort((a, b) => (a.f.date < b.f.date ? -1 : 1))
     if (fits.length) {
@@ -715,7 +744,7 @@ export function rebuild(setup: Setup, input: Paper[], resolutions: Resolution[] 
     const field = on ? 'principal_cents' : 'interest_cents'
     const near1 = [...mine.flatMap(statements), ...scheduled.get(c.id)!.filter((x) => mine.includes(x.loan) && inReach(x.f.date)).map((x) => x.f)]
     if (near1.some((x) => agrees(f.id, f.amount_cents, amountOf(x, field)))) return false
-    const other = res.papers.some((p) => p.company === c.id && p.kind === 'manager_statement' && p.subject === m.key && !isControl(p) && p.facts.some((x) => x.type === 'manager_payment' && x !== f && monthOf(x.date) === month && c.categories[x.category] === (on ? c.roles.loan_interest : mine[0].principal_account)))
+    const other = res.papers.some((p) => p.company === c.id && p.kind === 'manager_statement' && p.subject === m.key && !isControl(p) && p.facts.some((x) => x.type === 'manager_payment' && x !== f && monthOf(x.date) === month && (on ? !!c.roles.loan_interest && accountOf(c, x.category) === c.roles.loan_interest : mine.some((l) => l.principal_account === accountOf(c, x.category)))))
     if (other || (!on && !near1.length)) return false
     return hold(lines.length ? 'the schedule line this payment fits is already paid, and nothing says how this one splits between principal, interest and escrow' : "the manager's report does not split this loan payment, and no statement or schedule line fits it")
   }
@@ -727,14 +756,18 @@ export function rebuild(setup: Setup, input: Paper[], resolutions: Resolution[] 
     if (x.done) { if (e) withPayment.add(e.id); if (!postedOn.has(f.id)) postedOn.set(f.id, f.date) }
     return true
   }
-  const payLoan = (c: Company, date: string, p: LoanPay, flow: string, from: string, match: string) => {
+  const payLoan = (c: Company, date: string, p: LoanPay, flow: string, from: string, match: string, lines?: FactOf<'manager_payment'>[]) => {
+    // Lines in whole dollars do not make the exact total, so the cash side takes the statement's own amounts.
+    const exact = !lines || lines.reduce((n, x) => n + x.amount_cents, 0) === p.f.total_cents
+    const cash: DraftLine = !lines ? creditFlow(flow, 'amount_cents', from) : { account: from, side: 'credit', parts: exact ? lines.map((x) => whole(x.id)) : (['principal_cents', 'interest_cents', 'escrow_cents', 'fees_cents'] as const).filter((k) => p.f[k]).map((k) => whole(p.f.id, k)) }
     const part = (field: string, account: () => string): DraftLine[] => (amountOf(p.f, field) ? [{ account: account(), side: 'debit', parts: [whole(p.f.id, field)] }] : [])
     p.done = post(c, date, 'loan_payment', `${p.loan.lender} loan payment`, match, [
       ...part('principal_cents', () => p.loan.principal_account),
       ...part('interest_cents', () => role(c, 'loan_interest')),
       ...part('escrow_cents', () => { if (!p.loan.escrow_account) throw new Error(`choose an escrow account for loan ${p.loan.key}`); return p.loan.escrow_account }),
       ...part('fees_cents', () => role(c, 'loan_fees')),
-      creditFlow(flow, 'amount_cents', from)]) || p.done
+      cash]) || p.done
+    if (p.done) for (const x of lines ?? []) if (!postedOn.has(x.id)) postedOn.set(x.id, date)
     if (p.done) reopen.set(flow, () => { p.done = false })
   }
   /** Costs posted from a payment alone, though the payee is known. An invoice of that payee still open at the end may be the same cost. */
@@ -972,7 +1005,7 @@ export function rebuild(setup: Setup, input: Paper[], resolutions: Resolution[] 
     }
     const rule = c.bank_rules.find((r) => t.text.toLowerCase().includes(r.contains.toLowerCase()))
     // A loan payment is interest and escrow too. No rule can say how it splits.
-    if (rule && c.loans.some((l) => l.principal_account === (c.categories[rule.category] ?? '') || rule.category === `loan.${l.key}`)) add(true, 'rule', () => skip(c.id, t.date, t.fact, t.cents, 'the bank rule for this line sends it whole to a loan, and nothing says how it splits', "the lender's statement for that month"))
+    if (rule && c.loans.some((l) => l.principal_account === accountOf(c, rule.category))) add(true, 'rule', () => skip(c.id, t.date, t.fact, t.cents, 'the bank rule for this line sends it whole to a loan, and nothing says how it splits', "the lender's statement for that month"))
     else if (rule) add(true, 'rule', () => post(c, t.date, 'bank_rule', `${t.text} (${rule.reason})`, `rule supported by ${rule.document}`, [{ account: categoryAccount(c, rule.category), side: 'credit', parts: [whole(t.fact)] }, cash(t)]))
     return out
   }
@@ -982,7 +1015,7 @@ export function rebuild(setup: Setup, input: Paper[], resolutions: Resolution[] 
   const fitting = <T extends { f: { amount_cents: number } }>(xs: T[], cents: number): T | undefined => [...xs].sort((a, b) => Math.abs(a.f.amount_cents - cents) - Math.abs(b.f.amount_cents - cents))[0]
   /** Escrow and principal a manager paid the lender. They are in the books by the manager's report; the lender dates them by the day they came. */
   const managerPaid = new Map([...companies.values()].map((c) => [c.id, all(c, 'manager_payment').filter((f) => postedOn.has(f.id)).flatMap((f) => {
-    const account = c.categories[f.category]
+    const account = accountOf(c, f.category)
     const loan = c.loans.find((l) => f.category === `escrow.${l.key}` || f.category === `loan.${l.key}` || (!!account && (account === l.escrow_account || account === l.principal_account)))
     const escrow = !!loan && (f.category === `escrow.${loan.key}` || account === loan.escrow_account)
     // Only what the report put on the loan's own account. A payment split by a statement or the schedule is counted there.
@@ -1174,9 +1207,9 @@ export function rebuild(setup: Setup, input: Paper[], resolutions: Resolution[] 
   }
 
   /** The days a payment may have reached the bank on a statement that is not here; null when every nearby statement is. */
-  function missingBank(c: Company, date: string): { from: string; to: string; statements: { subject: string; month: string }[] } | null {
+  function missingBank(c: Company, date: string): { from: string; to: string; missing: string; statements: { subject: string; month: string }[] } | null {
     const open = (d: string) => c.bank_accounts.filter((b) => b.from <= monthOf(d) && (!b.to || monthOf(d) <= b.to) && !covered(c, 'bank_statement', b.key, d, d))
-    if (!c.bank_accounts.length) return { from: date, to: addDays(date, 40), statements: [] }
+    if (!c.bank_accounts.length) return { from: date, to: addDays(date, 40), missing: date, statements: [] }
     for (let n = 0; n <= 25; n++) {
       const first = addDays(date, n)
       const without = open(first)
@@ -1188,7 +1221,7 @@ export function rebuild(setup: Setup, input: Paper[], resolutions: Resolution[] 
       // It may also be the line skipped on the statement that follows.
       const hides = (d: string) => open(d).length > 0 || shortBank.some((x) => x.company === c.id && x.from <= d && d <= x.to)
       while (to < addDays(date, 40) && hides(addDays(to, 1))) to = addDays(to, 1)
-      return { from, to, statements: without.map((b) => ({ subject: b.key, month: monthOf(first) })) }
+      return { from, to, missing: first, statements: without.map((b) => ({ subject: b.key, month: monthOf(first) })) }
     }
     return null
   }
@@ -1215,8 +1248,10 @@ export function rebuild(setup: Setup, input: Paper[], resolutions: Resolution[] 
     const inTransit = (d: string, days: number) => addDays(d, days) > end
     for (const p of loanPays.get(c.id)!) if (!p.done && !inTransit(p.f.date, 7)) skip(c.id, p.f.date, p.f.id, p.f.total_cents, 'the loan statement shows this payment but no bank or manager statement does', whoPaid(c, p.f.date))
     for (const r of remittances.get(c.id)!) if (!r.done) {
-      const h = missingBank(c, r.f.date)
-      if (!h || h.from > end) continue
+      const gap = missingBank(c, r.f.date)
+      // A statement the books do not reach is not missing: the money is on its way.
+      if (!gap || gap.missing > end) continue
+      const { missing: _, ...h } = gap
       // The manager's cash went down; where it arrived is on a statement nobody has. Held by name until that comes.
       r.done = post(c, h.from, 'manager_clearing', `${r.f.amount_cents > 0 ? 'Sent by' : 'Sent to'} ${r.m.name}, ${r.f.date}; not yet seen at the bank${r.f.paid_to ? '' : ` (${ASSUMED_BANK})`}`, r.f.paid_to ? 'manager statement; the bank statement is missing' : `manager statement; the bank statement is missing; assumption: ${ASSUMED_BANK}`, [
         { account: role(c, 'manager_clearing'), side: 'debit', parts: [whole(r.f.id)] }, { account: r.m.account, side: 'credit', parts: [whole(r.f.id)] }])
