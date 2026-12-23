@@ -1,7 +1,7 @@
 name: Maintenance schedules (daily)
 
 # Calls POST /api/cron/maintenance-schedules once a day, which creates the work orders that recurring
-# maintenance has made due (migration 0047). This is its only scheduled caller; staff can also run it
+# maintenance has made due (migration 0048). This is its only scheduled caller; staff can also run it
 # from the Work orders page.
 #
 # 12:25 UTC = 7:25 CDT / 6:25 CST: after midnight Central (the date the endpoint uses), before the
@@ -12,7 +12,7 @@ name: Maintenance schedules (daily)
 # creates 0. A missed day is caught up by the next run. It contacts no tenant and no vendor.
 #
 # GitHub runs schedules only from the default branch, so nothing starts before this is merged. The
-# endpoint needs the deployed app and migration 0047; until both are there every run FAILS and the log
+# endpoint needs the deployed app and migration 0048; until both are there every run FAILS and the log
 # says which is missing (scripts/maintenance-schedules.sh).
 #
 # workflow_dispatch has no inputs: the endpoint takes the date from the server clock.
