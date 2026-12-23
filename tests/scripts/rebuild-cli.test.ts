@@ -27,6 +27,28 @@ describe('private folders stay out of the repository', () => {
     mkdirSync(join(dir, 'private/.git'), { recursive: true }) // someone else's repository is fine
     expect(requireOutsideRepository(join(dir, 'private/papers'), 'data', join(main, 'scripts/rebuild'))).toBe(join(dir, 'private/papers'))
   })
+  it('refuses another copy of the repository, one below another repository, and links hidden inside a data or output folder', async () => {
+    const [mine, copy] = [join(dir, 'mine'), join(dir, 'copy')]
+    for (const [root, url] of [[mine, 'https://user@git.example.test/Acme/Books.git'], [copy, 'git@git.example.test:acme/books']]) {
+      mkdirSync(join(root, '.git'), { recursive: true }); mkdirSync(join(root, 'scripts/rebuild'), { recursive: true })
+      writeFileSync(join(root, '.git/config'), `[remote "origin"]\n\turl = ${url}\n`)
+    }
+    const at = join(mine, 'scripts/rebuild')
+    expect(() => requireOutsideRepository(join(copy, 'papers'), 'data', at)).toThrow(/inside this public repository/)
+    mkdirSync(join(copy, 'inner/.git'), { recursive: true })
+    expect(() => requireOutsideRepository(join(copy, 'inner/papers'), 'data', at)).toThrow(/inside this public repository/)
+    expect(() => requireOutsideRepository(join(mine, '..papers'), 'data', at)).toThrow(/inside this public repository/)
+    mkdirSync(join(dir, 'other/.git'), { recursive: true }); writeFileSync(join(dir, 'other/.git/config'), '[remote "origin"]\n\turl = git@git.example.test:acme/private-papers\n')
+    expect(requireOutsideRepository(join(dir, 'other/papers'), 'data', at)).toBe(join(dir, 'other/papers'))
+
+    const [data, out] = [join(dir, 'linked/data'), join(dir, 'linked/out')]
+    for (const d of [data, out]) mkdirSync(d, { recursive: true })
+    symlinkSync(join(ROOT, 'docs'), join(data, 'facts'))
+    await expect(run(['rebuild', '--data', data, '--out', out])).rejects.toThrow(/facts folder .* inside this public repository/)
+    rmSync(join(data, 'facts')); symlinkSync(join(ROOT, 'docs'), join(out, 'trial-balances'))
+    await expect(run(['rebuild', '--data', data, '--out', out])).rejects.toThrow(/output folder .* inside this public repository/)
+    await expect(run(['rebuild', '--data', dir, '--out', join(dir, '..out')])).rejects.toThrow(/must be separate/)
+  })
   it('applies to every folder of every command', async () => {
     const inside = join(ROOT, 'docs')
     await expect(run(['rebuild', '--data', inside, '--out', join(dir, 'o')])).rejects.toThrow(/data folder/)
@@ -51,6 +73,13 @@ describe('from papers to a score', () => {
     const withGaps = score(['tb', '--rebuilt', join(s, 'rebuilt/trial-balances'), '--hidden', join(s, 'answers'), '--gaps', join(s, 'rebuilt/gaps.json')]).join('\n')
     expect(withGaps).toMatch(/not tied and not explained: 0 of 0/)
     expect(() => score(['tb', '--rebuilt', join(s, 'answers'), '--hidden', join(s, 'answers')])).toThrow(/folder of their own/)
+    // A link inside the output folder, for one company or one file, must not carry results into the repository.
+    for (const [name, to] of [['trial-balances/c0', 'docs'], ['coverage.md', 'docs/leaked.md']]) {
+      const linked = join(s, `linked-${name.length}`)
+      mkdirSync(join(linked, 'trial-balances'), { recursive: true }); symlinkSync(join(ROOT, to), join(linked, name))
+      await expect(run(['rebuild', '--data', join(s, 'data'), '--out', linked])).rejects.toThrow(/inside this public repository|broken link/)
+    }
+    expect(readdirSync(join(ROOT, 'docs')).filter((f) => /\.csv$|leaked/.test(f))).toEqual([])
     expect(() => score(['tb', '--rebuilt', join(s, 'rebuilt/trial-balances'), '--hidden', s])).toThrow(/folder of their own/)
 
     await run(['detect', '--data', join(s, 'data'), '--books', join(s, 'books'), '--out', join(s, 'found')])
@@ -70,6 +99,15 @@ describe('from papers to a score', () => {
     try { score(args); expect.unreachable() } catch (err) { expect((err as Error).message).toMatch(/hidden trial balance number \d+ cannot be used: an amount cannot be read/); expect((err as Error).message).not.toMatch(/Secret|12\.x4/) }
   }, 60_000)
 
+  it('says which files in the facts folder it did not read', async () => {
+    const s = join(dir, 'odd')
+    await run(['sample', '--out', s, '--seed', '5'])
+    for (const f of ['late.JSON', 'notes.txt', '.DS_Store']) writeFileSync(join(s, 'data/facts', f), '{}')
+    const out = join(s, 'rebuilt')
+    await run(['rebuild', '--data', join(s, 'data'), '--out', out])
+    const refused = JSON.parse(readFileSync(join(out, 'papers-refused.json'), 'utf8')) as { file: string }[]
+    expect(refused.map((x) => x.file).sort()).toEqual(['late.JSON', 'notes.txt'])
+  })
   it('refuses a paper whose file no longer matches its hash, and a document name that climbs out', async () => {
     const s = join(dir, 'sample2')
     await run(['sample', '--out', s, '--seed', '2'])
@@ -164,6 +202,13 @@ describe('scorer', () => {
     expect(grade(40, 50, 'cent')).toEqual([0, 1, 0, 1]) // within a dollar is not to the cent
     expect(grade(60, 50)).toEqual([0, 0, 1, 1])
     expect(grade(90_000, 100_000)).toEqual([0, 0, 1, 1]) // a rebuild cannot excuse anything by claiming more rounding
+  })
+  it('reads an account in the stated gaps as it reads it in a trial balance, number and all', () => {
+    const [mine, theirs] = ['', '.40'].map((c) => new Map([['x/2024-01', readTrialBalance(`Account,Debit,Credit\n1010 · Bank,100${c},\n4000 · Income:4010 · Rent,,100${c}\n`)]]))
+    const rounding = [{ account: '1010 · Bank', cents: 50 }, { account: '4000 · Income:4010 · Rent', cents: 50 }]
+    expect(scoreExplained(mine, theirs, [{ company: 'x', month: '2024-01', grade: 'dollar', rounding, corrections: [], unplaced: [] }])).toMatchObject({ toTheDollar: 1, claimedWrongly: 0 })
+    const corrections = rounding.map((r, i) => ({ account: r.account, amount_cents: i ? -40 : 40, gaps: ['g'] }))
+    expect(scoreExplained(mine, theirs, [{ company: 'x', month: '2024-01', grade: 'not_proved', corrections, unplaced: [] }])).toMatchObject({ toTheCent: 1, unexplained: 0 })
   })
   it('gives one hit per error, and counts the rest as false alarms', () => {
     const f = (id: string, detector: string, entries: string[], month = '2024-01') => ({ id, detector, company: 'a', month, entries, amount_cents: 5, confidence: 0.9 })

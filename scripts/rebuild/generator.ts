@@ -365,9 +365,15 @@ export function generateWorld(seed: number, opts: WorldOptions = {}): World {
       if (remit !== 0) {
         held -= remit
         const bd = plus(rd, r.int(0, 6))
+        // One manager in five pays the members itself; the company's bank never sees it.
+        if (remit > 0 && (seed * 7 + ci * 13) % 5 === 0) {
+          mgr.get(m)!.push({ type: 'manager_remittance', date: rd, amount_cents: remit, paid_to: 'member', payee: owner })
+          T(rd, { type: 'Check', name: owner, memo: `Owner distribution paid by manager ${m}` }, [['Member Distributions', remit], ['Cash Held by Manager', -remit]])
+        } else {
         mgr.get(m)!.push({ type: 'manager_remittance', date: rd, amount_cents: remit })
         B(bd, remit, remit > 0 ? text(w.bank.mgr, manager) : text(w.bank.out[0], manager))
         T(bd, { type: remit > 0 ? 'Deposit' : 'Check', name: manager, memo: remit > 0 ? `Net remittance ${m}` : `Reserve funding ${m}` }, [['Operating Checking', remit], ['Cash Held by Manager', -remit]], remit > 0 ? 'remit' : undefined)
+        }
       }
       const fs = mgr.get(m)!.sort((a, b) => (String(a.date) < String(b.date) ? -1 : 1))
       paper(ci, 'manager_statement', m, `${id}-pm`, `${m}-01`, eom(m), [{ type: 'manager_balance', when: 'opening', date: `${m}-01`, amount_cents: opening }, ...fs, { type: 'manager_balance', when: 'closing', date: eom(m), amount_cents: held }])

@@ -1,7 +1,7 @@
 // The reviewer's own papers (tests/fixtures/rebuild-hand-papers.ts): right books worked out by hand,
 // written without reading the generator the engine was built against.
 import { describe, expect, it } from 'vitest'
-import { PaperSchema, SetupSchema, checkPaper, coverage, coverageMarkdown, gaps, ledgerLines, monthRange, rebuild, roundingAllowance, trialBalanceAt, type CompanyInput, type Paper } from '../../server/lib/rebuild'
+import { CLEARING_ACCOUNT, PaperSchema, SetupSchema, checkPaper, checkSetup, coverage, coverageMarkdown, gaps, ledgerLines, monthRange, rebuild, roundingAllowance, trialBalanceAt, type CompanyInput, type Paper } from '../../server/lib/rebuild'
 import { provedTrialBalanceCsv } from '../../scripts/rebuild/run'
 import { scoreExplained, type Balances } from '../../scripts/rebuild/score'
 import { THROUGH, handBalances, handWorld } from '../fixtures/rebuild-hand-papers'
@@ -64,7 +64,9 @@ describe('a missing paper', () => {
     expect(mar.state).toBe('incomplete')
     // Received 9,004.00 (sent February 28) and 9,005.00 from Birch, paid the 5,200.00 loan payment.
     expect(mar.corrections.find((c) => c.account === 'JB Checking')).toMatchObject({ amount_cents: 1_800_900 - 520_000 })
-    expect(mar.corrections.find((c) => c.account === 'Held by Birch')).toMatchObject({ amount_cents: -1_800_900 })
+    // Birch's own reports prove the money left, so it waits by name for the statement that shows it arriving.
+    expect(mar.corrections.find((c) => c.account === 'Held by Birch')).toBeUndefined()
+    expect(mar.corrections.find((c) => c.account === CLEARING_ACCOUNT)).toMatchObject({ amount_cents: -1_800_900 })
     for (const m of ['2022-04', '2022-08']) expect(jun.find((x) => x.month === m)).toMatchObject({ state: 'carried' })
     expect(jun.find((x) => x.month === '2022-08')!.corrections.find((c) => c.account === 'JB Checking')).toMatchObject({ amount_cents: 1_280_900 })
     expect(g.map((x) => x.paper).join('\n')).toContain('bank statement jb-op for 2022-03: not in the folder')
@@ -73,7 +75,11 @@ describe('a missing paper', () => {
   it('loan statement: principal and escrow are known from the balances on either side', () => {
     const { months } = without('cedar-2021-08')
     const at = (m: string, a: string) => months.find((x) => x.company === 'juniper' && x.month === m)!.corrections.find((c) => c.account === a)
-    for (const m of ['2021-08', '2022-06']) {
+    // At the end of the missing month they are counted back over the next statement's lines, and no balance shows that all of
+    // those were read: about. From the next balance the lender prints they are exact.
+    expect(at('2021-08', 'Cedar Loan')).toMatchObject({ amount_cents: null, about_cents: 139_167 + 3 * 580 })
+    expect(at('2021-08', 'Cedar Escrow')).toMatchObject({ amount_cents: null, about_cents: 110_000 })
+    for (const m of ['2021-09', '2022-06']) {
       expect(at(m, 'Cedar Loan')).toMatchObject({ amount_cents: 139_167 + 3 * 580 })
       expect(at(m, 'Cedar Escrow')).toMatchObject({ amount_cents: 110_000 })
     }
@@ -127,7 +133,7 @@ describe('reports in whole dollars', () => {
     expect(wrong.at('01').state).toBe('incomplete')
   })
   it('posts a month that has no date on its last day, and refuses to post a quarter', () => {
-    expect(books([jan()], {}, [], '2023-01').entries.map((e) => e.date)).toEqual(['2023-01-31', '2023-01-31', '2023-01-31'])
+    expect(books([jan()], {}, [], '2023-01').entries.map((e) => e.date)).toEqual(Array(4).fill('2023-01-31')) // rent, two costs and the money sent to the owner
     const q = sheet('q1', 'manager_statement', ['2023-01-01', '2023-03-31'], [{ type: 'manager_receipt', category: 'rent', amount_cents: 27_000_00, period: { from: '2023-01-01', to: '2023-03-31' } }], { subject: 'pine', amounts: 'whole_dollars' })
     expect(books([q]).rejected[0].problems[0]).toMatch(/more than one month.*use: "control"/)
   })
@@ -229,7 +235,10 @@ describe('control papers', () => {
     Object.assign(feb.facts[2], { amount_cents: 900_10 }); feb.facts[2].source.quote = 'opening 900.10'
     const lamp = sheet('x', 'manager_statement', month('02'), [{ type: 'manager_payment', category: 'utilities', amount_cents: 12_00, date: '2023-02-20' }], { subject: 'pine' }).facts[0]
     feb.facts.push({ ...lamp, id: 'f9', source: { ...lamp.source, document: feb.document, sha256: feb.sha256 } })
-    expect(books([all()[0], feb, all()[2], quarter(3_300_60, 258_00)]).controls.find((c) => c.category === 'utilities')).toMatchObject({ result: 'differs', stated_cents: 0, found_cents: 12_00 })
+    const lampOn = (prints?: Paper['prints']) => books([all()[0], feb, all()[2], { ...quarter(3_300_60, 258_00), prints }]).controls.find((c) => c.category === 'utilities')
+    expect(lampOn('profit_and_loss')).toMatchObject({ result: 'differs', stated_cents: 0, found_cents: 12_00 })
+    expect(lampOn(['utilities'])).toMatchObject({ result: 'differs' })
+    expect(lampOn()).toBeUndefined() // nothing says this report would print it
   })
   it('checks one account of the books against a yearly form', () => {
     const form = (cents: number) => sheet('form', 'tax_return', ['2023-01-01', '2023-03-31'], [{ type: 'control_total', account: 'Rent', side: 'credit', amount_cents: cents, period: { from: '2023-01-01', to: '2023-03-31' } }], { use: 'control' })
@@ -298,5 +307,135 @@ describe('schedules and closings', () => {
     expect(x.unposted[0].reason).toMatch(/if one line was not read, it is a credit of 30000\.00\. This is a check, not a fact/)
     const totals = (n: number): F[] => ['debit', 'credit'].map((side) => ({ type: 'closing_total', entry: 'x', date: '2023-01-10', side, amount_cents: n }))
     expect(books([close(totals(91_500_00))], op, [], '2023-01').unposted[0].reason).toMatch(/the debit lines not read must total 1500\.00, and the credit lines not read must total 31500\.00/)
+  })
+})
+
+describe('money a manager sends out', () => {
+  const op = { bank_accounts: [{ key: 'op', account: 'Bank', from: '2023-01' }] }
+  const stmt = (m: string, rent: number, sent: F[], held = 0) => sheet(`pine-${m}`, 'manager_statement', month(m), [{ type: 'manager_receipt', category: 'rent', amount_cents: rent, date: `2023-${m}-05` }, ...sent, { type: 'manager_balance', when: 'closing', date: month(m)[1], amount_cents: held }], { subject: 'pine' })
+  const sent = (m: string, n: number, over: object = {}): F => ({ type: 'manager_remittance', amount_cents: n, date: `2023-${m}-12`, ...over })
+  const bank = (m: string, txs: [string, number, string][], open = 0) => sheet(`bank-${m}`, 'bank_statement', month(m), [{ type: 'bank_balance', when: 'opening', date: month(m)[0], amount_cents: open }, ...txs.map(([date, amount_cents, description]) => ({ type: 'bank_transaction', date, amount_cents, description })), { type: 'bank_balance', when: 'closing', date: month(m)[1], amount_cents: open + txs.reduce((s, t) => s + t[1], 0) }], { subject: 'op' })
+  it('waits by name for a missing bank statement, ties the manager, and is never proved', () => {
+    const x = books([stmt('01', 900_00, [sent('01', 900_00)]), stmt('02', 800_00, [sent('02', 750_00)], 50_00)], op, [], '2023-02')
+    expect(x.tb()).toEqual({ Rent: -1_700_00, 'Held by Pinecrest': 50_00, [CLEARING_ACCOUNT]: 1_650_00 })
+    // The balance agrees with the report. Whether the money had left the manager by that day, only the bank shows.
+    expect(x.proof('02', 'Held by Pinecrest')).toMatchObject({ grade: 'not_proved', net_cents: 50_00, why: expect.stringMatching(/it agrees with pine-02\.txt.*\$750\.00 the manager says it sent.*needs bank statement op for 2023-02/) })
+    expect(x.proof('02', CLEARING_ACCOUNT)).toMatchObject({ grade: 'not_proved', why: expect.stringMatching(/2 payments the manager reports.*needs bank statement op for 2023-01, bank statement op for 2023-02/) })
+    expect(x.clearing.map((c) => [c.fact, c.amount_cents])).toEqual([['pine-01:f2', 900_00], ['pine-02:f2', 750_00]])
+    expect(x.months.map((m) => m.grade)).toEqual(['not_proved', 'not_proved'])
+    expect(coverageMarkdown(x.setup, x, x.months)).toMatch(/not yet seen at the bank\n[\s\S]*\$900\.00, pine-01\.txt/)
+  })
+  it('clears when the statement arrives', () => {
+    const papers = [stmt('01', 900_00, [sent('01', 900_00)]), stmt('02', 800_00, [sent('02', 750_00)], 50_00), bank('01', [['2023-01-13', 900_00, 'PINECREST MGMT']])]
+    expect(books(papers, op, [], '2023-02').tb()).toMatchObject({ Bank: 900_00, [CLEARING_ACCOUNT]: 750_00 })
+    const all = books([...papers, bank('02', [['2023-02-13', 750_00, 'PINECREST MGMT']], 900_00)], op, [], '2023-02')
+    expect(all.tb()[CLEARING_ACCOUNT]).toBeUndefined()
+    expect(all.months.map((m) => m.grade)).toEqual(['cent', 'cent'])
+  })
+  it('is not used to hide a payment the bank statement is there for and does not show', () => {
+    const x = books([stmt('01', 900_00, [sent('01', 900_00)]), bank('01', []), bank('02', [])], op, [], '2023-02')
+    expect(x.clearing).toEqual([])
+    expect(x.unposted.map((u) => u.amount_cents)).toEqual([900_00])
+  })
+  it('takes nothing but payments a manager states', () => {
+    const clear = (over: Partial<CompanyInput>) => checkSetup(setupOf(over)).join()
+    expect(clear({ categories: { rent: 'Rent', other: CLEARING_ACCOUNT } })).toMatch(/only payments a manager's report states may go there/)
+    const cpa = sheet('cpa', 'cpa_schedule', month('01'), [['Rent', 'debit'], [CLEARING_ACCOUNT, 'credit']].map(([account, side]) => ({ type: 'cpa_line', entry: 'e', date: '2023-01-31', account, side, amount_cents: 5_00, description: 'tidy up' }) as never))
+    const x = books([cpa], {}, [], '2023-01')
+    expect(x.entries).toEqual([])
+    expect(x.unposted[0].reason).toMatch(/takes only payments a manager's report states/)
+  })
+  it('posts a payment to a member as a distribution, from the report alone, once', () => {
+    const record = sheet('memo', 'owner_record', ['2023-01-12', '2023-01-12'], [{ type: 'owner_record', date: '2023-01-12', kind: 'distribution', amount_cents: 600_00, description: 'Quill Harrowgate' }])
+    const x = books([stmt('01', 900_00, [sent('01', 600_00, { paid_to: 'member', payee: 'Quill Harrowgate' })], 300_00), bank('01', []), record], op, [], '2023-01')
+    expect(x.tb()).toEqual({ Rent: -900_00, 'Held by Pinecrest': 300_00, Draws: 600_00 })
+    expect(x.unposted).toEqual([])
+    expect(x.at('01').grade).toBe('cent')
+    const back = books([stmt('01', 900_00, [sent('01', -100_00, { paid_to: 'member' })], 1_000_00), bank('01', [])], op, [], '2023-01')
+    expect(back.tb()).toMatchObject({ Capital: -100_00 })
+  })
+  it('lists one gap for a run of missing statements, and leaves out costs the manager pays', () => {
+    const cost: F = { type: 'manager_payment', category: 'repairs', amount_cents: 40_00, date: '2023-01-20' }
+    const x = books([stmt('01', 900_00, [cost], 860_00), stmt('02', 0 + 10_00, [], 870_00), stmt('03', 10_00, [], 880_00)], op)
+    const g = x.gapList.filter((y) => y.paper.startsWith('bank statement'))
+    expect(g).toHaveLength(1)
+    expect(g[0]).toMatchObject({ months: ['2023-01', '2023-02', '2023-03'], paper: expect.stringMatching(/op for 2023-01 to 2023-03 \(3 months\): not in the folder; a cost or rent paid straight through this account would not show/) })
+    expect(x.at('03').corrections.map((c) => c.account)).not.toContain('Repairs')
+    expect(x.months.every((m) => m.state === 'incomplete')).toBe(true)
+  })
+  it('calls a cost proved without the bank only when a document says the manager handles everything', () => {
+    const cost: F = { type: 'manager_payment', category: 'repairs', amount_cents: 40_00, date: '2023-01-20' }
+    const papers = [stmt('01', 900_00, [cost], 860_00), sheet('ytd', 'manager_statement', month('01'), [{ type: 'manager_payment', category: 'repairs', amount_cents: 40_00, period: { from: '2023-01-01', to: '2023-01-31' } }], { subject: 'pine', use: 'control' })]
+    expect(books(papers, op, [], '2023-01').proof('01', 'Repairs')).toMatchObject({ grade: 'not_proved', why: expect.stringContaining('for what went through the manager') })
+    const told = { ...op, managers: [{ ...willow().managers![0], handles_all: { document: 'Management agreement.pdf', reason: 'Section 4: all receipts and costs' } }] }
+    expect(books(papers, told, [], '2023-01').proof('01', 'Repairs')).toMatchObject({ grade: 'cent' })
+  })
+  it('lets cash printed on a later report prove the months before it', () => {
+    const plain = (m: string) => { const p = stmt(m, 100_00, []); return { ...p, facts: p.facts.filter((f) => f.type !== 'manager_balance') } }
+    const year = (cents: number) => sheet('year', 'manager_statement', ['2023-01-01', '2023-03-31'], [{ type: 'manager_receipt', category: 'rent', amount_cents: 300_00, period: { from: '2023-01-01', to: '2023-03-31' } }, { type: 'manager_balance', when: 'closing', date: '2023-03-31', amount_cents: cents }], { subject: 'pine', use: 'control' })
+    const x = books([plain('01'), plain('02'), plain('03'), year(300_00)])
+    expect(x.months.map((m) => [m.needs[0].status, m.grade])).toEqual(Array(3).fill(['present', 'cent']))
+    expect(x.proof('01', 'Held by Pinecrest')).toMatchObject({ grade: 'cent' })
+    const off = books([plain('01'), plain('02'), plain('03'), year(290_00)])
+    expect(off.months.map((m) => m.needs[0].status)).toEqual(['partial', 'partial', 'partial'])
+    // Balances on two year reports that the months between them do not lead to.
+    const opened = sheet('early', 'manager_statement', month('01'), [{ type: 'manager_receipt', category: 'rent', amount_cents: 100_00, period: { from: '2023-01-01', to: '2023-01-31' } }, { type: 'manager_balance', when: 'closing', date: '2023-01-31', amount_cents: 100_00 }], { subject: 'pine', use: 'control' })
+    const later = books([plain('01'), plain('02'), plain('03'), opened, year(290_00)])
+    expect(later.months.map((m) => m.grade)).toEqual(['cent', 'not_proved', 'not_proved'])
+    expect(later.gapList.map((g) => g.paper).join()).toMatch(/\$10\.00 was skipped or misread/)
+  })
+})
+
+describe('a loan whose papers show parts of it', () => {
+  const loan = { managers: [], bank_accounts: [{ key: 'op', account: 'Bank', from: '2023-01' }], roles: { ...willow().roles, amortization: 'Depr' }, accounts: [...willow().accounts, { name: 'Escrow', type: 'asset' as const }, { name: 'Tax', type: 'expense' as const }], categories: { ...willow().categories, tax: 'Tax' }, loans: [{ key: 'note', lender: 'Harborlight Bank', principal_account: 'Note', escrow_account: 'Escrow', from: '2023-01' }] }
+  const history = (facts: F[], id = 'escrow') => sheet(id, 'loan_statement', ['2023-01-01', '2023-02-28'], facts, { subject: 'note' })
+  const paid = sheet('bank', 'bank_statement', ['2023-01-01', '2023-02-28'], [{ type: 'bank_balance', when: 'opening', date: '2023-01-01', amount_cents: 0 }, { type: 'bank_transaction', date: '2023-01-04', amount_cents: -1_200_00, description: 'HARBORLIGHT BANK' }, { type: 'bank_balance', when: 'closing', date: '2023-02-28', amount_cents: -1_200_00 }], { subject: 'op' })
+  const plan = sheet('plan', 'amortization_schedule', ['2023-01-01', '2023-12-31'], [{ type: 'scheduled_payment', date: '2023-01-01', total_cents: 1_000_00, principal_cents: 700_00, interest_cents: 300_00 }], { subject: 'note' })
+  it('records an escrow balance with no principal, and expenses escrow when the lender pays', () => {
+    const x = books([paid, plan, history([{ type: 'escrow_deposit', date: '2023-01-04', amount_cents: 200_00 }, { type: 'escrow_payment', date: '2023-02-10', payee: 'Fairhaven Treasurer', category: 'tax', amount_cents: 150_00 }, { type: 'loan_balance', date: '2023-02-28', escrow_cents: 50_00 }])], loan, [], '2023-02')
+    expect(x.rejected).toEqual([])
+    expect(x.tb('01')).toEqual({ Bank: -1_200_00, Note: 700_00, Interest: 300_00, Escrow: 200_00 })
+    expect(x.tb('02')).toMatchObject({ Escrow: 50_00, Tax: 150_00 })
+    expect(x.proof('02', 'Escrow')).toMatchObject({ grade: 'cent' })
+    expect(x.at('02').needs.find((n) => n.kind === 'loan_statement')).toMatchObject({ status: 'partial', detail: expect.stringContaining('escrow account only') })
+    expect(checkPaper(history([{ type: 'loan_balance', date: '2023-02-28', quote: 'none' }]), x.setup).join()).toMatch(/give the principal, the escrow balance, or both/)
+  })
+  it('does not add a deposit the loan statement already splits, and lists one nobody explains', () => {
+    const real = sheet('stmt', 'loan_statement', month('01'), [{ type: 'loan_payment', date: '2023-01-02', total_cents: 1_200_00, principal_cents: 700_00, interest_cents: 300_00, escrow_cents: 200_00, fees_cents: 0 }], { subject: 'note' })
+    const x = books([paid, real, history([{ type: 'escrow_deposit', date: '2023-01-04', amount_cents: 200_00 }])], loan, [], '2023-02')
+    expect(x.tb().Escrow).toBe(200_00)
+    expect(x.notUsed.map((u) => u.reason).join()).toMatch(/already states this deposit/)
+    expect(books([history([{ type: 'escrow_deposit', date: '2023-01-04', amount_cents: 200_00 }])], loan, [], '2023-02').unposted[0].reason).toMatch(/received this escrow deposit/)
+  })
+  it('reports one missing opening entry once, and shows that later payments agree', () => {
+    const stmt = (m: string, principal: number, balance: number) => sheet(`note-${m}`, 'loan_statement', month(m), [{ type: 'loan_payment', date: `2023-${m}-02`, total_cents: 1_000_00, principal_cents: principal, interest_cents: 1_000_00 - principal, escrow_cents: 0, fees_cents: 0 }, { type: 'loan_balance', date: month(m)[1], principal_cents: balance }], { subject: 'note' })
+    const cash = sheet('b', 'bank_statement', ['2023-01-01', '2023-03-31'], [{ type: 'bank_balance', when: 'opening', date: '2023-01-01', amount_cents: 0 }, ...['01', '02', '03'].map((m) => ({ type: 'bank_transaction', date: `2023-${m}-03`, amount_cents: -1_000_00, description: 'HARBORLIGHT BANK' })), { type: 'bank_balance', when: 'closing', date: '2023-03-31', amount_cents: -3_000_00 }], { subject: 'op' })
+    const x = books([cash, stmt('01', 600_00, 49_400_00), stmt('02', 610_00, 48_790_00), stmt('03', 620_00, 48_170_00)], loan)
+    expect(x.tieouts.filter((t) => t.what === 'loan principal').map((t) => [t.unexplained_cents, t.unchanged_since])).toEqual([[-50_000_00, null], [-50_000_00, '2023-01-31'], [-50_000_00, '2023-01-31']])
+    expect(x.gapList.filter((g) => /Note/.test(g.paper))).toHaveLength(1)
+    expect(x.proof('03', 'Note')).toMatchObject({ grade: 'not_proved', why: expect.stringMatching(/\$50,000\.00 credit is missing.*the same difference as on 2023-01-31/) })
+    expect(x.months.map((m) => m.state)).toEqual(['incomplete', 'carried', 'carried'])
+  })
+})
+
+describe('leasing commissions', () => {
+  const rule = { accounts: [...willow().accounts, { name: 'Deferred Leasing', type: 'asset' as const }, { name: 'Leasing Expense', type: 'expense' as const }], categories: { ...willow().categories, commission: 'Deferred Leasing' }, leasing_commissions: { categories: ['commission'], asset: 'Deferred Leasing', expense: 'Leasing Expense' } }
+  const fee = (tenant?: string) => sheet('pine-02', 'manager_statement', month('02'), [{ type: 'manager_payment', category: 'commission', amount_cents: 2_400_00, date: '2023-02-10', ...(tenant ? { tenant } : {}) }], { subject: 'pine' })
+  const lease = (from: string, to: string) => sheet(`lease-${from}`, 'lease', [from, to], [{ type: 'lease_term', tenant: 'Zephyr Kiteworks Inc', from, to, quote: `Term: ${from} to ${to}` }])
+  it('spreads one over the lease, catching up months before it was paid', () => {
+    const x = books([fee('Zephyr Kiteworks'), lease('2023-01-01', '2024-12-31')], rule)
+    expect([x.tb('01'), x.tb('02'), x.tb('03')].map((t) => [t['Deferred Leasing'], t['Leasing Expense']])).toEqual([[undefined, undefined], [2_200_00, 200_00], [2_100_00, 300_00]])
+    expect(x.commissions).toEqual([])
+  })
+  it('expenses one for a lease of a year or less at once', () => {
+    expect(books([fee('Zephyr Kiteworks'), lease('2023-02-01', '2024-01-31')], rule).tb('03')).toMatchObject({ 'Leasing Expense': 2_400_00 })
+  })
+  it('keeps it whole and names the paper when the lease dates, or the tenant, are not known', () => {
+    const x = books([fee('Zephyr Kiteworks')], rule)
+    expect(x.tb('03')).toMatchObject({ 'Deferred Leasing': 2_400_00 })
+    expect(x.gapList.map((g) => g.paper).join()).toMatch(/the lease with Zephyr Kiteworks, for its start and end dates: \$2,400\.00 of leasing commission/)
+    expect(x.proof('03', 'Deferred Leasing')).toMatchObject({ grade: 'not_proved' })
+    expect(books([fee(), lease('2023-01-01', '2024-12-31')], rule).commissions[0].needs).toMatch(/which tenant and lease/)
+    expect(books([fee('Zephyr Kiteworks'), lease('2023-01-01', '2024-12-31'), lease('2022-06-01', '2023-05-31')], rule).commissions[0].needs).toMatch(/which of Zephyr Kiteworks's leases/)
   })
 })

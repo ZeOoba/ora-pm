@@ -40,21 +40,32 @@ const Facts = z.discriminatedUnion('type', [
   z.object({ ...base, type: z.literal('manager_charge'), ...undated, category: key, amount_cents: nonzero, tenant: text.optional() }).strict(),
   z.object({ ...base, type: z.literal('manager_receipt'), ...undated, category: key, amount_cents: nonzero, tenant: text.optional() }).strict(),
   /** Leave vendor out when the report does not print who was paid. */
-  z.object({ ...base, type: z.literal('manager_payment'), ...undated, category: key, amount_cents: nonzero, vendor: text.optional(), invoice_no: text.optional() }).strict(),
-  /** Positive: paid to the owner. Negative: the owner funded the manager. */
-  z.object({ ...base, type: z.literal('manager_remittance'), ...undated, amount_cents: nonzero }).strict(),
+  z.object({ ...base, type: z.literal('manager_payment'), ...undated, category: key, amount_cents: nonzero, vendor: text.optional(), invoice_no: text.optional(), tenant: text.optional() }).strict(),
+  /**
+   * Positive: paid out to the owner. Negative: the owner funded the manager. paid_to says whose hands it went to when
+   * the report says so: a member (a distribution) or the company's own bank account, which is also what leaving it out means.
+   */
+  z.object({ ...base, type: z.literal('manager_remittance'), ...undated, amount_cents: nonzero, paid_to: z.enum(['company_bank', 'member']).optional(), payee: text.optional() }).strict(),
   z.object({ ...base, type: z.literal('loan_payment'), date, total_cents: positive, principal_cents: notNegative, interest_cents: notNegative, escrow_cents: notNegative, fees_cents: notNegative }).strict(),
-  z.object({ ...base, type: z.literal('loan_balance'), date, principal_cents: notNegative, escrow_cents: cents.optional() }).strict(),
+  z.object({ ...base, type: z.literal('loan_balance'), date, principal_cents: notNegative.optional(), escrow_cents: cents.optional() }).strict(),
+  /** Money the lender's escrow history shows coming in. An asset until the lender pays a bill with it. */
+  z.object({ ...base, type: z.literal('escrow_deposit'), date, amount_cents: positive }).strict(),
   /** A row of an amortization schedule: what was expected, not what was received. */
   z.object({ ...base, type: z.literal('scheduled_payment'), date, total_cents: positive, principal_cents: notNegative, interest_cents: notNegative, balance_cents: notNegative.optional() }).strict(),
   z.object({ ...base, type: z.literal('escrow_payment'), date, payee: text, category: key, amount_cents: positive }).strict(),
   /** One line of a closing statement, as this company's debit or credit. category 'cash' = money wired. */
-  z.object({ ...base, type: z.literal('closing_line'), entry: key, date, category: key, side, amount_cents: positive, description: text }).strict(),
+  z.object({ ...base, type: z.literal('closing_line'), entry: key, date, category: key, side, amount_cents: positive, description: text,
+    /** Other companies this one line also pays for, when the statement does not say how it is split. It is never posted. */
+    shared_with: z.array(key).min(1).max(20).optional() }).strict(),
   /** The total a closing statement prints for one side. Checks the lines; posts nothing. */
   z.object({ ...base, type: z.literal('closing_total'), entry: key, date, side, amount_cents: positive }).strict(),
-  z.object({ ...base, type: z.literal('bill'), vendor: text, invoice_no: text.optional(), date, amount_cents: positive, category: key, description: text, service_from: date.optional(), service_to: date.optional() }).strict(),
+  z.object({ ...base, type: z.literal('bill'), vendor: text, invoice_no: text.optional(), date, amount_cents: positive, category: key, description: text, service_from: date.optional(), service_to: date.optional(), /** Whose lease a leasing commission is for. */ tenant: text.optional() }).strict(),
   /** Billed on the 1st of every month whose 1st falls in from..to. A partial month is its own fact. */
   z.object({ ...base, type: z.literal('lease_charge'), tenant: text, category: key, from: date, to: date, monthly_cents: positive }).strict(),
+  /** The dates the lease itself states, which a list of charges may not show. */
+  z.object({ ...base, type: z.literal('lease_term'), tenant: text, from: date, to: date }).strict(),
+  /** The lease ended on this day, before the end its term states. */
+  z.object({ ...base, type: z.literal('lease_end'), tenant: text, date }).strict(),
   z.object({ ...base, type: z.literal('lease_deposit'), tenant: text, date, amount_cents: positive }).strict(),
   /** One check or payment inside a bank deposit; items with the same batch add up to the deposit. */
   z.object({ ...base, type: z.literal('deposit_item'), batch: key, date, tenant: text, category: key, amount_cents: positive }).strict(),
@@ -82,13 +93,13 @@ export type FactOf<T extends Fact['type']> = Extract<Fact, { type: T }>
 export const PAPER_FACTS: Record<string, readonly Fact['type'][]> = {
   bank_statement: ['bank_balance', 'bank_transaction'],
   manager_statement: ['manager_balance', 'manager_charge', 'manager_receipt', 'manager_payment', 'manager_remittance', 'account_balance', 'control_total'],
-  loan_statement: ['loan_payment', 'loan_balance', 'escrow_payment', 'control_total'],
+  loan_statement: ['loan_payment', 'loan_balance', 'escrow_payment', 'escrow_deposit', 'control_total'],
   amortization_schedule: ['scheduled_payment'],
   closing_statement: ['closing_line', 'closing_total'],
   tax_bill: ['bill'],
   insurance_bill: ['bill'],
   invoice: ['bill'],
-  lease: ['lease_charge', 'lease_deposit'],
+  lease: ['lease_charge', 'lease_term', 'lease_end', 'lease_deposit'],
   deposit_detail: ['deposit_item'],
   owner_record: ['owner_record'],
   cpa_schedule: ['depreciation', 'cpa_line', 'account_balance', 'control_total'],
@@ -112,6 +123,13 @@ export const PaperSchema = z.object({
   period_end: date,
   /** control: a year, year-to-date or trailing report. It posts nothing and checks the months it covers. */
   use: z.enum(['post', 'control']).optional(),
+  /** The manager's report this one adds to: a second report for the same days, with other money on it. Without it, two reports that differ are rivals. */
+  adds_to: key.optional(),
+  /**
+   * What a control report is known to print, so that a category it leaves out is a zero: 'profit_and_loss' for every
+   * income and expense category, or the categories by name. Without it, nothing is said about what it does not print.
+   */
+  prints: z.union([z.literal('profit_and_loss'), z.array(key).min(1).max(200)]).optional(),
   /** How amounts are printed. spreadsheet: exact, but 450.00 shows as 450. whole_dollars: rounded. */
   amounts: z.enum(['cents', 'spreadsheet', 'whole_dollars']).optional(),
   /** How far one whole-dollar amount can be from the real one: 50 when rounded, 100 when cents are cut off. */
@@ -127,8 +145,10 @@ export type Paper = z.infer<typeof PaperSchema>
 /** Accounts the engine itself needs. Categories (rent, repairs, ...) are named per company. */
 export const ROLES = ['receivable', 'payable', 'deposits_held', 'prepaid', 'loan_interest', 'loan_fees', 'closing_deposits',
   'depreciation', 'accumulated_depreciation', 'amortization', 'accumulated_amortization', 'distributions', 'contributions',
-  'due_from_affiliates', 'due_to_affiliates', 'retained_earnings'] as const
+  'due_from_affiliates', 'due_to_affiliates', 'retained_earnings', 'manager_clearing'] as const
 export type Role = (typeof ROLES)[number]
+/** Holds what a manager's report says it sent to the company's bank while that bank statement is missing. Always listed payment by payment, never proved. */
+export const CLEARING_ACCOUNT = 'Payments from manager not yet seen at the bank'
 
 const span = { from: month, to: month.nullish() }
 const CompanySchema = z.object({
@@ -142,7 +162,18 @@ const CompanySchema = z.object({
   roles: z.record(z.enum(ROLES), text).default({}),
   categories: z.record(key, text).default({}),
   bank_accounts: z.array(z.object({ key, account: text, ...span }).strict()).default([]),
-  managers: z.array(z.object({ key, name: text, account: text, ...span }).strict()).default([]),
+  managers: z.array(z.object({
+    key, name: text, account: text, ...span,
+    /** Set only when a document says every rent and every cost goes through this manager, none through the company's own bank. */
+    handles_all: z.object({ document: text, reason: text }).strict().optional(),
+    /** The buildings this manager handles, each with its own months when they differ from the manager's. Left out: all of the company's. */
+    properties: z.array(z.object({ key, from: month.optional(), to: month.nullish() }).strict()).min(1).max(200).optional(),
+  }).strict()).default([]),
+  /**
+   * Commissions for leases longer than a year: held in `asset` and expensed evenly over the lease once a lease_term
+   * fact gives its dates. Leave it out when the CPA's amortization already covers them.
+   */
+  leasing_commissions: z.object({ categories: z.array(key).min(1), asset: text, expense: text }).strict().optional(),
   /** Properties of the company, when papers come one property at a time. */
   properties: z.array(z.object({ key, name: text, ...span }).strict()).default([]),
   loans: z.array(z.object({ key, lender: text, principal_account: text, escrow_account: text.optional(), ...span }).strict()).default([]),
@@ -153,7 +184,10 @@ const CompanySchema = z.object({
   /** Papers expected besides the monthly bank, manager and loan statements. */
   expects: z.array(z.object({ kind: z.enum(PAPER_KINDS), subject: key.optional(), every: z.enum(['year', 'once']), month: z.number().int().min(1).max(12).default(12) }).strict()).default([]),
   capitalize_over_cents: positive.default(500_000),
-}).strict()
+}).strict().transform((c) => (!c.managers.length || c.roles.manager_clearing ? c : {
+  ...c, roles: { ...c.roles, manager_clearing: CLEARING_ACCOUNT },
+  accounts: c.accounts.some((a) => a.name === CLEARING_ACCOUNT) ? c.accounts : [...c.accounts, { name: CLEARING_ACCOUNT, type: 'asset' as const }],
+}))
 export type Company = z.infer<typeof CompanySchema>
 export type CompanyInput = z.input<typeof CompanySchema>
 
@@ -173,6 +207,12 @@ export function quotedCents(quote: string): Set<number> {
     if (m[1] || m[3] || m[2].includes(',')) out.add(Number(m[2].replace(/,/g, '')) * 100 + (m[3] ? Number(m[3].slice(1)) : 0))
   }
   return out
+}
+
+/** Is one of these amounts printed with its cents? A rate such as 8.00% or $1.25 a foot does not show that amounts are exact. */
+const showsCents = (quote: string, amounts: number[]) => {
+  const plain = quote.replace(/,(?=\d{3})/g, '')
+  return amounts.some((n) => new RegExp(`(?<![\\d.])${Math.floor(Math.abs(n) / 100)}\\.${String(Math.abs(n) % 100).padStart(2, '0')}(?!\\d|\\s?%)`).test(plain))
 }
 
 const MONTH_WORD = /^(jan|feb|mar|apr|may|jun|jul|aug|sep|sept|oct|nov|dec)[a-z]*\.?,?$/i
@@ -202,10 +242,12 @@ export const roundingOf = (p: Pick<Paper, 'amounts' | 'rounding_cents'>) => (p.a
 /**
  * What rounding alone can add up to over these printed amounts. Different amounts do not all lean one way, so many of
  * them allow less than each could be off: 100 different amounts allow $15, not $50. The same amount printed again,
- * such as a rent, is off by the same cents every time, so repeats add up in full.
+ * such as a rent, is off by the same cents every time, so repeats add up in full. A report that cuts cents off is
+ * always short, by half a dollar on average: that half adds up in full too, and only the rest varies.
  */
 export function roundingAllowance(printed: readonly number[], each: number): number {
   if (!each) return 0
+  if (each > 50) return Math.min(printed.length * each, printed.length * (each - 50) + roundingAllowance(printed, 50))
   const times = new Map<number, number>()
   for (const n of printed) times.set(Math.abs(n), (times.get(Math.abs(n)) ?? 0) + 1)
   return Math.floor(Math.min(printed.length, 3 * Math.sqrt([...times.values()].reduce((s, n) => s + n * n, 0))) * each)
@@ -245,23 +287,42 @@ export function checkSetup(setup: Setup): string[] {
     const ROLE_TYPE: Record<Role, string[]> = {
       receivable: ['asset'], payable: ['liability'], deposits_held: ['liability'], prepaid: ['asset', 'liability'], loan_interest: ['expense'], loan_fees: ['expense'],
       closing_deposits: ['asset'], depreciation: ['expense'], accumulated_depreciation: ['asset'], amortization: ['expense'], accumulated_amortization: ['asset'],
-      distributions: ['equity'], contributions: ['equity'], due_from_affiliates: ['asset', 'liability'], due_to_affiliates: ['asset', 'liability'], retained_earnings: ['equity'],
+      distributions: ['equity'], contributions: ['equity'], due_from_affiliates: ['asset', 'liability'], due_to_affiliates: ['asset', 'liability'], retained_earnings: ['equity'], manager_clearing: ['asset'],
     }
     for (const [role, name] of Object.entries(c.roles)) need(name as string, `the ${role} role`, ROLE_TYPE[role as Role])
     if (!c.roles.retained_earnings) say('choose a retained_earnings account')
-    for (const [cat, name] of Object.entries(c.categories)) need(name, `category ${cat}`)
+    for (const [cat, name] of Object.entries(c.categories)) {
+      need(name, `category ${cat}`)
+      if (name === c.roles.manager_clearing) say(`category ${cat} uses "${name}"; only payments a manager's report states may go there`)
+    }
+    if (c.leasing_commissions) {
+      const x = c.leasing_commissions
+      need(x.asset, 'leasing commissions', ['asset'])
+      need(x.expense, 'leasing commissions', ['expense'])
+      for (const k of x.categories) if (c.categories[k] !== x.asset) say(`category ${k} is a leasing commission, so it must use "${x.asset}"`)
+    }
     for (const b of c.bank_accounts) need(b.account, `bank account ${b.key}`, ['asset'])
-    for (const m of c.managers) need(m.account, `manager ${m.key}`, ['asset'])
+    for (const m of c.managers) {
+      need(m.account, `manager ${m.key}`, ['asset'])
+      for (const x of m.properties ?? []) if (!c.properties.some((q) => q.key === x.key)) say(`manager ${m.key} lists property "${x.key}", which is not one of the company's`)
+    }
     for (const l of c.loans) { need(l.principal_account, `loan ${l.key}`, ['liability']); if (l.escrow_account) need(l.escrow_account, `loan ${l.key} escrow`, ['asset']) }
     // A rule for every "CHECK" would book lines nobody has looked at.
     for (const r of c.bank_rules) if (namesNobody(r.contains)) say(`the bank rule for "${r.contains}" names nobody; a rule must say whose charge it is`)
-    const held = [...c.bank_accounts, ...c.managers].map((x) => x.account)
-    if (new Set(held).size !== held.length) say('each bank account and manager needs its own ledger account')
+    const held = [...[...c.bank_accounts, ...c.managers].map((x) => x.account), ...(c.roles.manager_clearing ? [c.roles.manager_clearing] : [])]
+    if (new Set(held).size !== held.length) say('each bank account and manager needs its own ledger account, apart from the one for payments not yet seen at the bank')
     if (new Set(c.properties.map((x) => x.key)).size !== c.properties.length) say('a property is listed twice')
     const keys = [...c.bank_accounts, ...c.managers, ...c.loans].map((x) => x.key)
     if (new Set(keys).size !== keys.length) say('bank account, manager and loan keys must differ from each other')
   }
   return out
+}
+
+/** Buildings a manager handles in a month; with no list of its own, every building of the company. */
+export function handledBy(c: Company, subject: string | undefined, month: string): string[] {
+  const m = c.managers.find((x) => x.key === subject)
+  const on = (x: { from?: string; to?: string | null }) => (!x.from || x.from <= month) && (!x.to || month <= x.to)
+  return c.properties.filter((x) => on(x) && (!m?.properties || m.properties.some((q) => q.key === x.key && on(q)))).map((x) => x.key)
 }
 
 /** Problems that stop a paper from being used: wrong place, wrong hash, or an amount not in its quote. */
@@ -276,13 +337,21 @@ export function checkPaper(p: Paper, setup: Setup): string[] {
   const chart = new Map(c.accounts.map((a) => [a.name, a.type]))
   const known = new Set(c.properties.map((x) => x.key))
   for (const x of p.properties ?? []) if (!known.has(x)) out.push(`property "${x}" is not in this company's setup`)
+  const manager = p.kind === 'manager_statement' ? c.managers.find((x) => x.key === p.subject) : undefined
+  if (manager?.properties) for (const x of new Set([...(p.properties ?? []), ...p.facts.flatMap((f) => (f.property ? [f.property] : []))])) {
+    if (known.has(x) && !manager.properties.some((q) => q.key === x && (q.from ?? '') <= p.period_end.slice(0, 7) && (!q.to || p.period_start.slice(0, 7) <= q.to))) out.push(`manager ${manager.key} does not manage property "${x}" in these months; check the paper or the setup`)
+  }
   const control = isControl(p)
   if (control && !['manager_statement', 'loan_statement', 'cpa_schedule', 'tax_return'].includes(p.kind)) out.push(`a ${p.kind.replace(/_/g, ' ')} cannot be a control paper`)
+  if (p.adds_to && (p.kind !== 'manager_statement' || control)) out.push('only a manager statement that posts can add to another')
+  if (p.adds_to === p.id) out.push('it cannot add to itself')
+  if (p.prints && (!control || p.kind !== 'manager_statement')) out.push('prints is only for a manager report used as a control paper')
+  for (const k of Array.isArray(p.prints) ? p.prints : []) if (!c.categories[k]) out.push(`prints: "${k}" is not one of this company's categories`)
   if (p.rounding_cents && p.amounts !== 'whole_dollars') out.push('rounding_cents is only for a paper in whole dollars')
   if (p.amounts === 'whole_dollars' && p.kind === 'bank_statement') out.push('a bank statement prints cents; cash is never taken from a rounded amount')
   // Whole dollars that are not marked would pass as exact. Leases, bills and records often state one round amount; reports do not.
   if ((p.amounts ?? 'cents') === 'cents' && ['bank_statement', 'manager_statement', 'loan_statement', 'cpa_schedule', 'tax_return', 'opening_balance'].includes(p.kind)
-    && p.facts.length >= 3 && p.facts.some((f) => amountFields(f).some((k) => amountOf(f, k) !== 0)) && !p.facts.some((f) => /\d\.\d{2}(?!\d)/.test(f.source.quote))) out.push('no amount on it shows cents; say amounts: "whole_dollars" if it is rounded, or "spreadsheet" if its amounts are exact')
+    && p.facts.length >= 3 && p.facts.some((f) => amountFields(f).some((k) => amountOf(f, k) !== 0)) && !p.facts.some((f) => showsCents(f.source.quote, amountFields(f).map((k) => amountOf(f, k))))) out.push('no amount on it shows cents; say amounts: "whole_dollars" if it is rounded, or "spreadsheet" if its amounts are exact')
   if (p.status === 'readable' && !p.facts.length) out.push('nothing was read from it; mark it unreadable or partial and say why')
   if (p.status === 'unreadable' && p.facts.length) out.push('an unreadable paper cannot carry facts; mark it partial')
   const seen = new Set<string>()
@@ -324,6 +393,9 @@ export function checkPaper(p: Paper, setup: Setup): string[] {
     if (f.type === 'scheduled_payment' && f.principal_cents + f.interest_cents !== f.total_cents) out.push(`fact ${f.id}: principal and interest do not add up to the scheduled payment`)
     if (f.type === 'bill' && (!f.service_from !== !f.service_to || (f.service_from && f.service_to! < f.service_from))) out.push(`fact ${f.id}: give both service dates, in order`)
     if (f.type === 'depreciation' && (!f.monthly_from !== !f.monthly_to || (f.monthly_from && f.monthly_to! < f.monthly_from))) out.push(`fact ${f.id}: give both monthly_from and monthly_to, in order`)
+    if (f.type === 'loan_balance' && f.principal_cents === undefined && f.escrow_cents === undefined) out.push(`fact ${f.id}: give the principal, the escrow balance, or both`)
+    if (f.type === 'closing_line') for (const x of f.shared_with ?? []) if (x === p.company || !setup.companies.some((o) => o.id === x)) out.push(`fact ${f.id}: shared_with "${x}" is not another company in the setup file`)
+    if (f.type === 'lease_term' && f.to < f.from) out.push(`fact ${f.id}: the lease ends before it starts`)
     if (f.type === 'lease_charge' && f.to < f.from) out.push(`fact ${f.id}: the charge ends before it starts`)
   }
   return out

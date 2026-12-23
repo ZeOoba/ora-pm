@@ -6,8 +6,8 @@
 //
 // Both folders must be outside this repository. What goes in the data folder: docs/rebuild.md.
 import { createHash } from 'node:crypto'
-import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs'
-import { join } from 'node:path'
+import { existsSync, mkdirSync, readFileSync, readdirSync, statSync, writeFileSync } from 'node:fs'
+import { basename, join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import {
   PaperSchema, ResolutionsSchema, SetupSchema, bookCompany, checkSetup, coverage, coverageMarkdown, detect, gaps, monthRange, parseQbJournal, rebuild,
@@ -34,7 +34,9 @@ export function loadPapers(data: string): { papers: Paper[]; refused: { file: st
   const dir = join(data, 'facts')
   const papers: Paper[] = []
   const refused: { file: string; problems: string[] }[] = []
-  for (const file of readdirSync(dir, { recursive: true }).map(String).filter((f) => f.endsWith('.json')).sort()) {
+  for (const file of readdirSync(dir, { recursive: true }).map(String).sort()) {
+    if (basename(file).startsWith('.') || statSync(join(dir, file)).isDirectory()) continue
+    if (!file.endsWith('.json')) { refused.push({ file, problems: ['its name does not end in .json, so it was not read'] }); continue }
     let raw: unknown
     try { raw = readJson(join(dir, file)) } catch (e) { refused.push({ file, problems: [(e as Error).message] }); continue }
     const parsed = PaperSchema.safeParse(raw)
@@ -62,7 +64,8 @@ export function provedTrialBalanceCsv(rows: Proof[]): string {
   return `${['Account,Debit,Credit,Proof', ...rows.map((r) => `${cell(r.account)},${amount(r.net_cents)},${amount(-r.net_cents)},${cell(r.why)}`), `TOTAL,${amount(total)},${amount(total)},${open ? `${open} of ${rows.length} accounts NOT PROVED` : 'every account checked'}`].join('\n')}\n`
 }
 
-const write = (out: string, name: string, content: unknown) => writeFileSync(join(out, name), typeof content === 'string' ? content : `${JSON.stringify(content, null, 2)}\n`)
+/** A link left in the output folder could lead back into the repository, so every file is checked where it really lands. */
+const write = (out: string, name: string, content: unknown) => writeFileSync(requireOutsideRepository(join(out, name), 'output'), typeof content === 'string' ? content : `${JSON.stringify(content, null, 2)}\n`)
 
 export function runRebuild(data: string, out: string): string[] {
   const setup = loadSetup(data)
@@ -85,9 +88,15 @@ export function runRebuild(data: string, out: string): string[] {
   write(out, 'not-used.json', r.notUsed.map((u) => ({ ...u, source: r.facts.get(u.fact)?.source })))
   write(out, 'coverage.json', months)
   write(out, 'controls.json', r.controls)
+  write(out, 'payments-not-seen-at-bank.json', r.clearing.map((x) => ({ ...x, source: r.facts.get(x.fact)?.source })))
+  write(out, 'commissions-part-months.json', r.partMonths.map((x) => ({ ...x, source: r.facts.get(x.fact)?.source })))
+  write(out, 'commissions-waiting.json', r.commissions.map((x) => ({ ...x, source: r.facts.get(x.fact)?.source })))
+  const sheets = r.papers.filter((p) => p.amounts === 'spreadsheet')
+  write(out, 'spreadsheet-papers.json', sheets.map((p) => ({ paper: p.id, company: p.company, document: p.document, kind: p.kind, period_start: p.period_start, period_end: p.period_end })))
+  const assumed = r.clearing.filter((x) => x.assumed).length
   const loose = r.papers.filter((p) => !p.sha256)
   write(out, 'not-hashed.json', loose.map((p) => ({ paper: p.id, document: p.document, source_uri: p.source_uri })))
-  write(out, 'gaps.json', { gaps: gaps(setup, r, months).gaps, months: months.map(({ company, month, state, grade, corrections, unplaced, accounts }) => ({ company, month, state, grade, corrections, unplaced, rounding: accounts.filter((a) => a.rounding_cents).map((a) => ({ account: a.account, cents: a.rounding_cents })) })) })
+  write(out, 'gaps.json', { gaps: gaps(setup, r, months).gaps, months: months.map(({ company, month, state, grade, corrections, unplaced, accounts }) => ({ company, month, state, grade, corrections, unplaced, accounts: accounts.map((a) => ({ account: a.account, grade: a.grade })), rounding: accounts.filter((a) => a.rounding_cents).map((a) => ({ account: a.account, cents: a.rounding_cents })) })) })
   write(out, 'coverage.md', coverageMarkdown(setup, r, months) + (refused.length ? `\n## Facts files refused\n\n${refused.map((x) => `- ${x.file}: ${x.problems.join('; ')}`).join('\n')}\n` : ''))
   const written = new Set<string>()
   for (const c of setup.companies) {
@@ -102,6 +111,9 @@ export function runRebuild(data: string, out: string): string[] {
     `${r.entries.length} entries posted; ${r.unposted.length} amounts not posted; ${r.conflicts.filter((c) => !c.resolved).length} open conflicts`,
     `${months.filter((m) => m.state === 'complete').length} of ${months.length} company-months complete; ${months.filter((m) => m.state === 'carried').length} more lack only what an earlier month lacks`,
     `Tied to the cent: ${grade('cent')}. Tied to the dollar: ${grade('dollar')}. Not proved: ${grade('not_proved')}`,
+    ...(sheets.length ? [`${sheets.length} papers are taken as exact only because they are marked "spreadsheet"; check the list in ${join(out, 'coverage.md')}`] : []),
+    ...(assumed ? [`${assumed} manager payments are assumed to have gone to the company's bank: the report does not say who was paid`] : []),
+    ...(r.partMonths.length ? [`${r.partMonths.length} leasing commissions count a part-month as a full one, an assumption for the CPA to confirm`] : []),
     ...(loose.length ? [`${loose.length} papers are known only by their address and were not hashed`] : []),
     ...(unseen ? [`${unseen} papers are not in the papers folder, so their hashes were not checked`] : []),
     ...(stale ? [`${stale} trial balances in the output folder are from an earlier run; use an empty folder before scoring`] : []),
@@ -166,8 +178,10 @@ export async function writeSample(out: string, seed: number): Promise<string[]> 
 export async function main(args: string[]): Promise<string[]> {
   const need = (n: string) => { const v = option(args, n); if (!v) throw new Error(`--${n} is required`); return v }
   const out = requireOutsideRepository(need('out'), 'output')
+  requireOutsideRepository(join(out, 'trial-balances'), 'output')
   if (args[0] === 'sample') return writeSample(out, Number(option(args, 'seed') ?? 1))
   const data = requireOutsideRepository(need('data'), 'data')
+  for (const d of ['facts', 'papers']) requireOutsideRepository(join(data, d), d)
   if (isInside(out, data) || isInside(data, out)) throw new Error('the output folder and the data folder must be separate')
   if (args[0] === 'rebuild') return runRebuild(data, out)
   if (args[0] === 'detect') return runDetect(data, out, requireOutsideRepository(option(args, 'books') ?? join(data, 'books'), 'books'))
