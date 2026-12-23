@@ -113,6 +113,14 @@ describe('called proved, and was not', () => {
     expect(x.wrong).toEqual([])
     expect(x.months.find((m) => m.month === '2023-05')!.accounts.find((a) => a.account === 'Note1')!.grade).toBe('not_proved')
   })
+  it('the money a manager holds, when its payment may be the line skipped on the statement after the missing one', () => {
+    const w = duo(rng(1), { whole: false })
+    const p = w.papers.find((x) => x.id === 'ub-2024-05-31')!
+    const skipped = { ...p, facts: p.facts.filter((f) => f.type !== 'bank_transaction' || !/CRAKE/.test(f.description)) }
+    const x = claims(w, swap(w, p.id, [skipped]).filter((q) => q.id !== 'ub-2024-04-30'))
+    expect(x.wrong).toEqual([])
+    expect(x.months.find((m) => m.company === 'umbel' && m.month === '2024-04')!.accounts.find((a) => a.account === 'Crake Cash')!.why).toMatch(/may not have left by then/)
+  })
   it('a rounded balance, by more than the rounding stated, while a rounded payment is still on its way', () => {
     for (const s of [1, 8, 9]) expect(claims(duo(rng(s), {})).wrong).toEqual([])
   })

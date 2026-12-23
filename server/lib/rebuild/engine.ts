@@ -656,6 +656,8 @@ export function rebuild(setup: Setup, input: Paper[], resolutions: Resolution[] 
 
   // ── Bank lines ────────────────────────────────────────────────────────────────────────────
   const txs: Tx[] = []
+  /** Bank statements that do not add up: a line on them was skipped or misread. */
+  const shortBank: { company: string; subject: string; from: string; to: string }[] = []
   const covered = (c: Company, kind: string, subject: string, from: string, to: string) => {
     const ps = res.papers.filter((p) => p.company === c.id && p.kind === kind && p.subject === subject && p.status === 'readable' && !isControl(p) && (kind !== 'manager_statement' || p.facts.some((f) => f.type === 'manager_balance' || f.type === 'manager_remittance')))
     return kind === 'manager_statement' ? covers(c, ps, from, to) : covers({ ...c, properties: [] }, ps, from, to)
@@ -680,6 +682,7 @@ export function rebuild(setup: Setup, input: Paper[], resolutions: Resolution[] 
       const [open, close] = (['opening', 'closing'] as const).map((w) => p.facts.find((f): f is FactOf<'bank_balance'> => f.type === 'bank_balance' && f.when === w))
       if (open && close) {
         const sum = open.amount_cents + mine.reduce((s, f) => s + f.amount_cents, 0)
+        if (sum !== close.amount_cents) shortBank.push({ company: c.id, subject: b.key, from: p.period_start, to: p.period_end })
         if (sum !== close.amount_cents) conflict(c.id, p.period_end, 'bank_statement_does_not_add_up', `Opening balance plus the lines read is ${(sum / 100).toFixed(2)}, not the closing balance. A line was misread or skipped.`, [cite(open.id, open.amount_cents), cite(close.id, close.amount_cents)])
       }
     }
@@ -993,7 +996,9 @@ export function rebuild(setup: Setup, input: Paper[], resolutions: Resolution[] 
       const without = open(from)
       if (!without.length) continue
       let to = from
-      while (to < addDays(date, 40) && open(addDays(to, 1)).length) to = addDays(to, 1)
+      // It may also be the line skipped on the statement that follows.
+      const hides = (d: string) => open(d).length > 0 || shortBank.some((x) => x.company === c.id && x.from <= d && d <= x.to)
+      while (to < addDays(date, 40) && hides(addDays(to, 1))) to = addDays(to, 1)
       return { from, to, statements: without.map((b) => ({ subject: b.key, month: monthOf(from) })) }
     }
     return null
