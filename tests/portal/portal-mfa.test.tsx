@@ -1,7 +1,8 @@
 import { describe, it, expect } from 'vitest'
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { checkAal2Guard, guardReducer, guardStatus, type GuardAnswer, type GuardEvent } from '../../src/portal/lib/mfa-guard'
+import { keepDataOnlyFor } from '../../src/portal/lib/loaded-for'
+import { checkAal2Guard, guardReducer, guardStatus, readAal, type AalStatus, type GuardAnswer, type GuardEvent } from '../../src/portal/lib/mfa-guard'
 
 // OI-045: PortalAccount's "Set up two-factor authentication" button previously called
 // `mfa.enroll()` and discarded the result -- no `mfa.challenge`/`mfa.verify` call existed
@@ -198,7 +199,8 @@ describe('guardStatus: what may be shown while a session is checked', () => {
     let answer: GuardAnswer | null = null, user: string | null = null
     return events.map((e) => { answer = guardReducer(answer, e); if (e.is === 'session') user = e.userId; return user === null ? 'signed out' : guardStatus(user, answer) })
   }
-  const session = (userId: string | null): GuardEvent => ({ is: 'session', userId })
+  const fine: AalStatus = { currentLevel: 'aal2', nextLevel: 'aal2' }
+  const session = (userId: string | null, now: AalStatus | null = fine): GuardEvent => ({ is: 'session', userId, now: userId === null ? null : now })
   const checked = (userId: string, result: GuardAnswer['result']): GuardEvent => ({ is: 'checked', userId, result })
   it('coming back to the tab (a new session of the same sign-in) never shows the loading screen', () => {
     expect(see(session('u1'), checked('u1', 'session OK'), session('u1'), checked('u1', 'session OK'))).toEqual(['checking', 'session OK', 'session OK', 'session OK'])
@@ -213,6 +215,15 @@ describe('guardStatus: what may be shown while a session is checked', () => {
     // An answer that comes late, about whoever was signed in before.
     expect(see(session('u1'), session('u2'), checked('u1', 'session OK')).at(-1)).toBe('checking')
   })
+  it('a refreshed session that needs a challenge gets it at once, before its check has answered', () => {
+    expect(see(session('u1'), checked('u1', 'session OK'), session('u1', { currentLevel: 'aal1', nextLevel: 'aal2' })).at(-1)).toBe('challenge required')
+  })
+  it('a refreshed session that cannot be read waits for its check', () => {
+    expect(see(session('u1'), checked('u1', 'session OK'), session('u1', null)).at(-1)).toBe('checking')
+  })
+  it('a tenant without two-step sign-in keeps the page too', () => {
+    expect(see(session('u1'), checked('u1', 'session OK'), session('u1', { currentLevel: 'aal1', nextLevel: 'aal1' })).at(-1)).toBe('session OK')
+  })
   it('Try again starts from the loading screen', () => {
     expect(see(session('u1'), checked('u1', 'error'), { is: 'retry' }).at(-1)).toBe('checking')
   })
@@ -222,7 +233,39 @@ describe('guardStatus: what may be shown while a session is checked', () => {
     expect(source.match(/tell\(\{ is: '(\w+)'|tell\(\{\s*is: '(\w+)'/g)).toHaveLength(5)
     expect(source.match(/is: 'retry'/g)).toHaveLength(1) // the button, and nowhere else: it would bring the loading screen back
     expect(source).toMatch(/onClick=\{\(\) => \{ tell\(\{ is: 'retry' \}\)/)
-    expect(source).toMatch(/onAuthStateChange\(\(_event, session\) => \{\s*tell\(\{ is: 'session', userId: session\?\.user\.id \?\? null \}\)/)
+    expect(source).toMatch(/onAuthStateChange\(\(_event, session\) => \{\s*tell\(\{ is: 'session', userId: session\?\.user\.id \?\? null, now: session && readAal\(session\) \}\)/)
+    expect(source).toMatch(/if \(session !== undefined\) keepDataOnlyFor\(session\?\.user\.id \?\? null, queryClient\)\s*\}, \[session, queryClient\]\)/)
     expect(source).toMatch(/\}, \[session, aalRetryKey\]\)/)
   })
+})
+
+describe('readAal: what a session says about itself', () => {
+  // base64url, as in a real token; the name makes the encoded text contain both characters that differ from base64.
+  const token = (claims: object) => `h.${Buffer.from(JSON.stringify({ name: '~~~???ÿÿ', ...claims })).toString('base64url')}.s`
+  const read = (access_token: string, ...status: string[]) => readAal({ access_token, user: { factors: status.map((s) => ({ status: s })) } })
+  it('reads the level from the token and the reachable level from the verified factors', () => {
+    expect(token({ aal: 'aal1' })).toMatch(/[-_]/)
+    expect(read(token({ aal: 'aal1' }), 'verified')).toEqual({ currentLevel: 'aal1', nextLevel: 'aal2' })
+    expect(read(token({ aal: 'aal2' }), 'verified')).toEqual({ currentLevel: 'aal2', nextLevel: 'aal2' })
+    expect(read(token({ aal: 'aal1' }), 'unverified')).toEqual({ currentLevel: 'aal1', nextLevel: 'aal1' })
+    expect(readAal({ access_token: token({ aal: 'aal1' }), user: {} })).toEqual({ currentLevel: 'aal1', nextLevel: 'aal1' })
+  })
+  it('is null for anything it cannot read', () => {
+    for (const t of ['', 'garbage', 'h.!!.s', token({}), token({ aal: 'aal9' })]) expect(read(t, 'verified')).toBeNull()
+  })
+})
+
+describe('keepDataOnlyFor: nobody sees what was loaded for the person before them', () => {
+  it('clears for another person and at sign-out, not for the same person or a first sign-in', () => {
+    let cleared = 0
+    const seen = [null, 'u1', 'u1', 'u2', null, null, 'u1'].map((user) => { cleared = 0; keepDataOnlyFor(user, { clear: () => { cleared++ } }); return cleared })
+    expect(seen).toEqual([0, 0, 0, 1, 1, 0, 0])
+    keepDataOnlyFor(null, { clear: () => {} })
+  })
+})
+
+it('the charges cannot be changed while their payment is on its way', () => {
+  const source = readFileSync(join(__dirname, '../../src/portal/pages/PortalPayNow.tsx'), 'utf-8')
+  expect(source).toMatch(/onClick=\{toggleAll\} disabled=\{step === 'processing'\}/)
+  expect(source).toMatch(/checked=\{selected\.has\(ch\.id\)\}\s*disabled=\{step === 'processing'\}/)
 })

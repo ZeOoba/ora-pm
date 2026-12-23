@@ -1,7 +1,9 @@
 import { useState, useEffect, useReducer } from 'react'
+import { useQueryClient } from '@tanstack/react-query'
 import { PortalRouter } from './PortalRouter'
 import { portalSupabase } from './lib/supabase-portal'
-import { checkAal2Guard, guardReducer, guardStatus } from './lib/mfa-guard'
+import { checkAal2Guard, guardReducer, guardStatus, readAal } from './lib/mfa-guard'
+import { keepDataOnlyFor } from './lib/loaded-for'
 import { PortalMfaChallenge } from './components/PortalMfaChallenge'
 import type { Session } from '@supabase/supabase-js'
 import { Button } from '../components/ui/Button'
@@ -28,18 +30,25 @@ export function PortalApp() {
   // instead of hanging on the spinner forever -- and, like 'checking', it never falls
   // through to <PortalRouter, so the guard fails closed on error.
   // Kept with the user it is about (guardStatus): a refreshed session of the same tenant does not
-  // take the page away while it is checked again; any other session starts at 'checking'.
+  // take the page away while it is checked again, unless it says itself that it needs a challenge;
+  // any other session starts at 'checking'.
   const [answer, tell] = useReducer(guardReducer, null)
   const [aalRetryKey, setAalRetryKey] = useState(0)
+  const queryClient = useQueryClient()
 
   useEffect(() => {
     portalSupabase.auth.getSession().then(({ data: { session } }) => setSession(session))
     const { data: { subscription } } = portalSupabase.auth.onAuthStateChange((_event, session) => {
-      tell({ is: 'session', userId: session?.user.id ?? null })
+      tell({ is: 'session', userId: session?.user.id ?? null, now: session && readAal(session) })
       setSession(session)
     })
     return () => subscription.unsubscribe()
   }, [])
+
+  // Another person's pages cannot be on the screen yet when this runs: they wait for their own check.
+  useEffect(() => {
+    if (session !== undefined) keepDataOnlyFor(session?.user.id ?? null, queryClient)
+  }, [session, queryClient])
 
   // AAL2 guard (OI-045): thin call site around the pure checkAal2Guard decision in
   // lib/mfa-guard.ts. A tenant with a verified TOTP factor whose current session

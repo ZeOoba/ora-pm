@@ -158,7 +158,7 @@ export function PortalPayNow() {
           <Card className="overflow-hidden">
             <div className="px-4 py-3 border-b border-border flex justify-between items-center">
               <span className="text-sm font-medium text-navy">Open Charges</span>
-              <button onClick={toggleAll} className="text-xs text-navy underline-offset-2 hover:underline">
+              <button onClick={toggleAll} disabled={step === 'processing'} className="text-xs text-navy underline-offset-2 hover:underline">
                 {selected.size === openCharges.length ? 'Deselect all' : 'Select all'}
               </button>
             </div>
@@ -167,6 +167,7 @@ export function PortalPayNow() {
                 <input
                   type="checkbox"
                   checked={selected.has(ch.id)}
+                  disabled={step === 'processing'}
                   onChange={() => {
                     const next = new Set(selected)
                     if (next.has(ch.id)) {
