@@ -42,6 +42,19 @@ describe('a company whose books are kept apart', () => {
       expect(x.sure.filter((m) => x.off.some((o) => o.startsWith(m)))).toEqual([])
     }
   })
+  it.each(['skipped', 'misread'])('sees a charge of the last month, %s, by the two months before it', (how) => {
+    const w = skua(rng(5), { accrual: true })
+    const papers = w.papers.map((p) => {
+      if (p.id !== 'rook-2024-06') return p
+      const f = p.facts.find((x) => x.type === 'manager_charge')!
+      const more = f.type === 'manager_charge' ? f.amount_cents + 90000 : 0
+      return { ...p, facts: how === 'skipped' ? p.facts.filter((x) => x !== f) : p.facts.map((x) => (x === f ? { ...f, amount_cents: more, source: { ...f.source, quote: `rent printed ${(more / 100).toLocaleString('en-US', { minimumFractionDigits: 2 })}` } } : x)) } as Paper
+    })
+    const x = books(w, papers)
+    expect(x.r.rejected).toEqual([])
+    expect(x.sure).not.toContain('2024-06')
+    expect(x.months.at(-1)!.corrections.map((c) => c.account)).toEqual(expect.arrayContaining(['AR', 'Rent']))
+  })
   it('does not prove a manager\'s cash when its payment may be the line skipped on the statement before the missing one', () => {
     const w = skua(rng(907))
     const april = w.papers.find((p) => p.id === 'bk-2023-04')!

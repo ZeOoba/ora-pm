@@ -494,11 +494,14 @@ export function gaps(setup: Setup, r: RebuildResult, months: CoverageMonth[]): {
       }
       const after1 = (m: string) => monthOf(addDays(`${m}-28`, 5))
       for (const s of series.values()) for (const month of s.got.keys()) {
-        const usual = s.billed.get(after1(month)) ?? 0
-        const now = s.billed.get(month) ?? 0
+        const before1 = (m: string) => monthOf(addDays(`${m}-01`, -1))
         const first = ![...s.billed.keys()].some((m) => m < month)
-        if (usual <= 0 || now === usual || s.billed.get(first ? after1(after1(month)) : monthOf(addDays(`${month}-01`, -1))) !== usual || s.got.get(month) !== usual) continue
-        add({ month, status: 'does_not_agree', paper: `the ${s.category} charge for ${s.name} in ${month}: ${now ? `it was read as ${usd(now)}` : 'none was read'}, and the tenant was billed ${usd(usual)} ${first ? 'in the two months after' : 'the month before and the month after'} and paid ${usd(usual)} in this one; the line may have been ${now ? 'misread' : 'skipped'}`, document: null, effects: unknown([c.roles.receivable, c.categories[s.category]], `${month}-01`), unplaced: [] })
+        // The last month of the books has no month after it: the two before it speak.
+        const last = !first && month === setup.through
+        const usual = s.billed.get(last ? before1(month) : after1(month)) ?? 0
+        const now = s.billed.get(month) ?? 0
+        if (usual <= 0 || now === usual || s.billed.get(first ? after1(after1(month)) : last ? before1(before1(month)) : before1(month)) !== usual || s.got.get(month) !== usual) continue
+        add({ month, status: 'does_not_agree', paper: `the ${s.category} charge for ${s.name} in ${month}: ${now ? `it was read as ${usd(now)}` : 'none was read'}, and the tenant was billed ${usd(usual)} ${first ? 'in the two months after' : last ? 'in each of the two months before' : 'the month before and the month after'} and paid ${usd(usual)} in this one; the line may have been ${now ? 'misread' : 'skipped'}`, document: null, effects: unknown([c.roles.receivable, c.categories[s.category]], `${month}-01`), unplaced: [] })
       }
       // A tenant that keeps paying more than it was billed, next month's rent included: a charge on its lease was not read.
       const tenantsBilled = new Map<string, { name: string; billed: Map<string, number>; got: Map<string, number> }>()
