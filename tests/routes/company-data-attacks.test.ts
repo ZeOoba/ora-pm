@@ -47,6 +47,32 @@ const files = (lease: Record<string, string>, tenant: Record<string, string> = {
   leases: [{ lease_key: 'a', property: '10 Alder St', unit: '1', tenant: tenant.tenant ?? 'Cobalt Drones', start: '2025-01-01', end: '2028-12-31', base_rent_monthly: '1000', cam_monthly: '100', status: 'active', ...lease }],
 })
 
+describe('what must never get in', () => {
+  const refused = async (vendors: Table) => (await preview({ vendors })).refused.length
+  it('a short parcel number does not switch the number check off', async () => {
+    expect((await preview({ properties: [{ property: '10 Alder St', parcel: '5', quote: 'Tax id 123-45-6789' }, { property: '20 Alder St', parcel: '4', quote: '123-45-6789' }] })).refused).toHaveLength(2)
+  })
+  it('a confidential name split over two cells stops the load', async () => {
+    expect((await preview({ vendors: [{ vendor: 'Zzyzx', trade: 'Quarry' }] })).blocking).toHaveLength(1)
+    expect((await preview({ vendors: [{ vendor: 'Example', 'zzyzx quarry': 'x' }] })).blocking).toHaveLength(1)
+  })
+  it('a number in a file’s folder name stops the load', async () => {
+    const r = await post('preview', { files: [{ name: 'SSN 123-45-6789/vendors.csv', text: 'vendor\nExample' }] })
+    expect(r.body.data.blocking).toHaveLength(1)
+    expect(JSON.stringify(r.body)).not.toContain('6789')
+  })
+  it('a formula, markup or a path in a name is kept as plain text', async () => {
+    expect(await refused([{ vendor: '=1+1' }, { vendor: '<img src=x onerror=1>' }, { vendor: '../../etc' }])).toBe(0)
+  })
+  it('nobody but an admin reaches the property records or the sources', async () => {
+    for (const admin of [null, { id: uid(9, 9), email: 'tenant@example.com' }]) {
+      for (const [method, path] of [['GET', `company-data/sources/leases/${L}`], ['GET', `property-records/${P}`], ['PUT', `property-records/${P}/facts`], ['PUT', `property-records/company/${P}`], ['POST', `property-records/${P}/loans`], ['PUT', `property-records/loans/${P}`]]) {
+        expect([401, 403]).toContain((await sb.request(`/api/${path}`, { method, admin, ...(method === 'GET' ? {} : { body: {} }) })).status)
+      }
+    }
+  })
+})
+
 describe('the database function', () => {
   it('takes every lock at once or none, so it can never hold one that billing needs while waiting for another', async () => {
     // Found on real Postgres with two sessions: the billing run was the one Postgres ended.
