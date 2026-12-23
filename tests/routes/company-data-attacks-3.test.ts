@@ -146,3 +146,31 @@ describe('the names of papers', () => {
   })
 })
 
+describe('common costs beside a lease of 0 SF', () => {
+  const year = Number(monthStart(0).slice(0, 4))
+  const setup = async (sql: string) => {
+    await sb.pg.exec(`UPDATE properties SET cam_denominator_rsf = 30000 WHERE id = '${uid(2, 0)}'; UPDATE units SET sf = 0 WHERE id = '${uid(3, 1)}'; ${sql};
+      INSERT INTO expenses (property_id, expense_date, category, amount, recoverable) VALUES ('${uid(2, 0)}', '${year}-03-01', 'taxes', 20000, true)`)
+  }
+  const calc = async (n: number) => { const r = await sb.request('/api/cam/calculate', { body: { lease_id: uid(5, n), reconciliation_year: year } }); return [r.status, JSON.stringify(await r.json())] as const }
+  it('a roof or sign lease that pays no shared costs does not stop the other tenants, or show as a problem itself', async () => {
+    await setup(`UPDATE leases SET cam_reconciled = false, cam_exclusion_reason = 'Roof lease: no shared costs' WHERE id = '${uid(5, 1)}'`)
+    expect((await calc(0))[0]).toBe(200)
+    const pool = await (await sb.request(`/api/cam/pool?property_id=${uid(2, 0)}&year=${year}`)).json() as { data: { leases: { lease_id: string; share_error: string | null }[] } }
+    expect(pool.data.leases.find((l) => l.lease_id === uid(5, 1))!.share_error).toBeNull()
+    expect(await calc(1)).toEqual([422, expect.stringMatching(/Roof lease/)])
+  })
+  it('a net lease of 0 SF is refused by itself, and the others settle', async () => {
+    await setup('')
+    expect(await calc(1)).toEqual([422, expect.stringMatching(/0 SF/)])
+    expect((await calc(0))[0]).toBe(200)
+  })
+  it('a full gross lease of 0 SF settles: it owes nothing at any size', async () => {
+    await setup(`UPDATE leases SET rent_type = 'gross', cam_estimate_monthly = 0 WHERE id = '${uid(5, 1)}'; DELETE FROM charges WHERE lease_id = '${uid(5, 1)}'`)
+    expect((await calc(1))[0]).toBe(200)
+  })
+  it('a gross lease that pays over a base year is refused: a share of nothing would credit back every estimate', async () => {
+    await setup(`UPDATE leases SET rent_type = 'gross', base_year = ${year - 1}, base_year_expense_amount = 5000 WHERE id = '${uid(5, 1)}'`)
+    expect(await calc(1)).toEqual([422, expect.stringMatching(/0 SF/)])
+  })
+})

@@ -451,7 +451,7 @@ function build(parsed: ParsedFiles, state: AppState, decisions: Decisions, today
       // A lease loaded onto it below makes it occupied, as approving a lease does.
       const own = status === 'occupied' && !leaseUnits.has(unitAt(place, suite)) ? 'occupied' : status === 'occupied' ? 'vacant' : status ?? 'vacant'
       fresh(r, [{ field: 'suite', label: 'Unit', file: suite, app: null }, sf, { field: 'status', label: 'Status', file: status, app: null }])
-      if (cells.sf === null) r.warnings.push('The files give no square feet for this unit. It is stored as 0 SF, so it takes no share of common costs until someone enters it.')
+      if (cells.sf === null) r.warnings.push('The files give no square feet for this unit. It is stored as 0 SF, so a share of common costs cannot be worked out from it until someone enters it.')
       if (!agreed(r, g)) continue
       ref.id = w.insert('units', { property_id: pid, suite, sf: cells.sf ?? 0, status: own })
       placed.set(g, { table: 'units', id: ref.id })
