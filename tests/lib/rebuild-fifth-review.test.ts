@@ -28,6 +28,18 @@ describe('a company whose books are kept apart', () => {
     // Two managers pay one vendor the same amount: each one's payment settles its own bill.
     expect(books(skua(rng(2), { accrual: true })).off).toEqual([])
   })
+  it('gives the interest of every payment the lost manager reports held, and asks for those reports', () => {
+    const w = skua(rng(4))
+    const x = books(w, w.papers.filter((p) => !['lark-2024-05', 'lark-2024-06'].includes(p.id)))
+    const paid = w.papers.filter((p) => ['moth-2024-05', 'moth-2024-06'].includes(p.id)).flatMap((p) => p.facts).reduce((n, f) => n + (f.type === 'loan_payment' ? f.interest_cents : 0), 0)
+    expect(x.months.find((m) => m.month === '2024-06')!.corrections.find((c) => c.account === 'Interest')).toMatchObject({ amount_cents: paid })
+    expect(x.r.unposted.map((u) => u.needs)).toEqual(['the Lark Realty statement for 2024-05', 'the Lark Realty statement for 2024-06'])
+  })
+  it('on the accrual basis, does not give a payment to a bill dated the month after, when one before it is missing', () => {
+    const w = skua(rng(802), { accrual: true })
+    const x = books(w, w.papers.filter((p) => p.id !== 'rm-2023-05'))
+    expect(x.sure.filter((m) => x.off.some((o) => o.startsWith(m)))).toEqual([])
+  })
   it('names no skipped escrow line when the manager pays the mortgage by the schedule', () => {
     const x = books(skua(rng(3), { plan: true }))
     expect(x.off).toEqual([])

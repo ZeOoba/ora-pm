@@ -473,7 +473,10 @@ export function rebuild(setup: Setup, input: Paper[], resolutions: Resolution[] 
   /** The open bill or bills a payment settles: exact amount, or a run of one vendor's bills that adds up to it. */
   const findBills = (c: Company, date: string, cents: number, text: string, invoiceNo?: string, slack = 0, category?: string): { bills: Bill[]; strong: boolean; /** Bills of one amount for different costs: on the cash basis the books would depend on which was paid. */ unsure?: Bill[][] } | null => {
     const open = bills.get(c.id)!.filter((b) => b.open === b.f.amount_cents && within(date, b.f.date, 10, 180))
-    const mine = open.filter((b) => named(b.f.vendor, text))
+    // On the accrual basis, a payment made the month before a bill is dated is that bill's only when the vendor sent none of
+    // that amount before: otherwise the bill it paid may be one nobody read.
+    const early = (b: Bill) => c.basis === 'accrual' && monthOf(b.f.date) > monthOf(date) && bills.get(c.id)!.some((o) => o !== b && o.f.date < b.f.date && o.f.amount_cents === b.f.amount_cents && nameKey(o.f.vendor) === nameKey(b.f.vendor))
+    const mine = open.filter((b) => named(b.f.vendor, text) && !early(b))
     const is = (b: Bill) => b.open === cents || Math.abs(b.open - cents) <= slack + fuzz(b.f.id)
     if (invoiceNo) {
       const hit = mine.filter((b) => b.f.invoice_no && invoiceKey(b.f.invoice_no) === invoiceKey(invoiceNo))
@@ -1193,12 +1196,21 @@ export function rebuild(setup: Setup, input: Paper[], resolutions: Resolution[] 
     if (r) { r.done = true; settled.add(r.f.id); res.notUsed.push({ company: c.id, fact: r.f.id, amount_cents: r.f.amount_cents, reason: "the manager's report already records this payment to a member" }) }
   }
 
+  /** The papers that would show who paid the lender on a day: the ones that are not here, or neither. */
+  const whoPaid = (c: Company, date: string): string => {
+    const missing = <T extends { key: string; from: string; to?: string | null }>(kind: string, xs: T[], to: string) => xs.filter((x) => x.from <= monthOf(date) && (!x.to || monthOf(date) <= x.to) && !covered(c, kind, x.key, date, to))
+    const banks = missing('bank_statement', c.bank_accounts, [addDays(date, 7), end].sort()[0])
+    const managers = missing('manager_statement', c.managers, date)
+    if (banks.length || !managers.length) return banks.length || !c.bank_accounts.length ? 'the bank statement for that month' : 'the paper that shows who paid it; the bank statements are here and do not'
+    return managers.map((m) => `the ${m.name} statement for ${monthOf(date)}`).join(' or ')
+  }
+
   leasingCommissions()
   // ── What nothing on a bank or manager statement backed up ─────────────────────────────────
   for (const c of companies.values()) {
     // Still in transit when the books end: the next bank statement will show it. The tie-out lists it as waiting.
     const inTransit = (d: string, days: number) => addDays(d, days) > end
-    for (const p of loanPays.get(c.id)!) if (!p.done && !inTransit(p.f.date, 7)) skip(c.id, p.f.date, p.f.id, p.f.total_cents, 'the loan statement shows this payment but no bank or manager statement does', 'the bank statement for that month')
+    for (const p of loanPays.get(c.id)!) if (!p.done && !inTransit(p.f.date, 7)) skip(c.id, p.f.date, p.f.id, p.f.total_cents, 'the loan statement shows this payment but no bank or manager statement does', whoPaid(c, p.f.date))
     for (const r of remittances.get(c.id)!) if (!r.done) {
       const h = missingBank(c, r.f.date)
       if (!h || h.from > end) continue

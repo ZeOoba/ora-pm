@@ -373,7 +373,9 @@ export function gaps(setup: Setup, r: RebuildResult, months: CoverageMonth[]): {
       const s = f.source
       const cited = `${usd(u.amount_cents)} on ${s.document} ${placeOf(s)}`
       if (f.type !== 'bank_transaction') {
-        const h = viaBank.has(f.id) ? hole(date) : null
+        const seenLate = viaBank.has(f.id) ? hole(date) : null
+        // A lender's payment clears within days. A statement that is missing weeks later does not say when it was paid.
+        const h = seenLate && f.type === 'loan_payment' && seenLate.first > addDays(date, 10) ? null : seenLate
         // Which month the bank paid it is not known. When that could be in either of two years, neither is the year's own income or expense for it.
         const turn = h && h.first.slice(0, 4) < h.last.slice(0, 4) ? `${Number(h.last.slice(0, 4)) + 1}-01-01` : null
         const during = (a: string | undefined, n: number | null) => (turn && a && n !== null && ['income', 'expense'].includes(type.get(a) ?? '')
