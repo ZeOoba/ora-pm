@@ -102,8 +102,6 @@ DECLARE
   v_past BIGINT;
   v_flight BIGINT;
   v_out BIGINT;
-  v_held BIGINT;
-  v_drop BIGINT;
   r JSONB;
 BEGIN
   SELECT array_agg(DISTINCT x ORDER BY x) INTO v_ids FROM unnest(p_charge_ids) x WHERE x IS NOT NULL;
@@ -195,22 +193,18 @@ BEGIN
   IF v_flight IS NOT NULL THEN
     v_problems := v_problems || jsonb_build_object('message', 'An online or automatic payment of ' || deposit_usd(v_flight) || ' from this tenant is still on its way, and it may be paying these charges. Wait until it has cleared or failed, usually within a week.', 'page', '/payments');
   END IF;
-  SELECT coalesce(sum((x->>'amount_cents')::bigint) FILTER (WHERE x->>'books' IN ('posted', 'opening')), 0), coalesce(sum((x->>'paid_cents')::bigint), 0) INTO v_drop, v_part
+  SELECT coalesce(sum((x->>'paid_cents')::bigint), 0) INTO v_part
     FROM jsonb_array_elements(v_charges) x WHERE x->>'type' = 'security_deposit' AND x->>'problem' IS NULL;
-  IF v_g.accounting_basis = 'cash' THEN v_drop := v_part; END IF;
-  IF v_drop > 0 AND EXISTS (SELECT 1 FROM deposit_events d WHERE d.lease_id = v_lease AND d.voided_on IS NULL AND d.kind IN ('refunded', 'applied_rent', 'applied_damages', 'transferred_lease', 'transferred_owner')) THEN
-    SELECT coalesce(sum(m.cents), 0) INTO v_held FROM deposit_movements(v_g.id, v_lease) m;
-    IF v_held < v_drop THEN
-      v_problems := v_problems || jsonb_build_object('message', 'Part of this tenant''s deposit was already refunded, used or moved, so this deposit charge cannot come off: the books would show less than nothing held. Void that record first, under Books, Security deposits. If tenant activity has not been posted lately, post it and try again.', 'page', '/books/deposits');
-    END IF;
-  END IF;
-
-  -- 0053: the payment behind a refunded deposit came back, so on a cash basis none of this charge is paid and the check above passes,
-  -- but this charge is what asks the tenant for that money.
-  IF v_drop = 0 AND EXISTS (SELECT 1 FROM jsonb_array_elements(v_charges) x WHERE x->>'type' = 'security_deposit' AND x->'problem' = 'null')
-     AND EXISTS (SELECT 1 FROM deposit_owed_back o WHERE o.lease_id = v_lease) -- that decision stays on record after the refund itself is voided
+  -- While a refund, use or move of the deposit stands, no deposit charge on the lease comes off, whatever the books say is left. They are
+  -- only as new as the last posting, and a disputed payment or a charge entered late can still change what these charges cover: three
+  -- narrower versions of this rule each let a void through that stopped posting for the company, or left money owed with no bill.
+  IF EXISTS (SELECT 1 FROM jsonb_array_elements(v_charges) x WHERE x->>'type' = 'security_deposit' AND x->'problem' = 'null')
      AND EXISTS (SELECT 1 FROM deposit_events d WHERE d.lease_id = v_lease AND d.voided_on IS NULL AND d.kind IN ('refunded', 'applied_rent', 'applied_damages', 'transferred_lease', 'transferred_owner')) THEN
-    v_problems := v_problems || jsonb_build_object('message', 'This tenant''s deposit was refunded and the payment behind it came back, so the tenant owes that deposit back. This charge is what asks for it, so it cannot come off.', 'page', '/books/deposits');
+    IF EXISTS (SELECT 1 FROM deposit_owed_back o WHERE o.lease_id = v_lease) THEN -- 0053: voiding the refund would be wrong advice here
+      v_problems := v_problems || jsonb_build_object('message', 'This tenant''s deposit was already refunded and the payment behind it came back. A deposit charge is what asks the tenant for that money, so it cannot come off.', 'page', '/books/deposits');
+    ELSE
+      v_problems := v_problems || jsonb_build_object('message', 'Part of this tenant''s deposit was already refunded, used or moved, so a deposit charge cannot come off while that record stands. If that record is a mistake, void it first, under Books, Security deposits.', 'page', '/books/deposits');
+    END IF;
   END IF;
 
   -- What a person should know, though it does not stop them.
