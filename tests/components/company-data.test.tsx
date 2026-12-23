@@ -34,6 +34,19 @@ describe('company data records', () => {
     const bill = { month: '2027-01', before: 100, after: 200, lines: [], why: null, this_month: null }
     expect(html(rec({ bill }))).toMatch(/January 2027 bill:.*goes from.*\$1\.00.*to.*\$2\.00/)
   })
+  it('a weighed disagreement is told, an owner’s question can be answered there', () => {
+    const q = { key: 'c', column: 'rent', label: 'monthly rent', values: [{ text: '1', from: 'Lease' }, { text: '2', from: 'Roll' }], options: [], picked: 0, used: '1', why: 'Signed lease wins', question: null, stake: null, key_date: null, state: null }
+    const told = html(rec({ settled: [q] }))
+    expect(told).toMatch(/1 \(Lease\) or 2 \(Roll\)\. Used:.*1.*Signed lease wins/)
+    expect(told).not.toMatch(/Unconfirmed|Pick one/)
+    const asked = html(rec({ settled: [{ ...q, options: q.values, question: 'Which?', state: 'open' }] }))
+    expect(asked).toMatch(/Unconfirmed: Which\?.*Pick one/)
+  })
+  it('asks how a company keeps its books, with neither chosen', () => {
+    const out = html(rec({ kind: 'company', status: 'new', ask: true, needs_basis: true, fields: [] }))
+    expect(out).toMatch(/Accrual.*Cash/)
+    expect(out).not.toMatch(/type="radio"[^>]*checked/)
+  })
   it('a record that only waits for another does not ask twice', () => {
     expect(needsAnswer(rec({ status: 'cannot_match', can_be_new: false, answer: null }))).toBe(false)
     expect(needsAnswer(rec({ status: 'cannot_match', candidates: [{ id: 'a', label: 'A' }], answer: null }))).toBe(true)

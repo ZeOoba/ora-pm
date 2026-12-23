@@ -10,7 +10,9 @@
 // --start-from rows the app already has, put in when the database is first made: <table>.json files, each a list of rows
 //              as Supabase exports them (properties.json, units.json, tenants.json, leases.json, charges.json ...).
 // --terms      the confidential names, separated by commas or lines, checked as the app checks them.
-// --decisions  answers, as the page sends them: {"lease:...": {"fields": {"rent": "file"}}}.
+// --decisions  answers, as the page sends them, by the keys this prints: {"lease:...": {"fields": {"rent": "file"}}}.
+//              No paper states how a company keeps its books: {"company:*": {"basis": "accrual"}} answers for every new one,
+//              {"company:<name>": {"basis": "cash"}} for one. Without an answer that company is not added.
 // --load       write it. Without it, only the comparison is shown.
 //
 // What is printed holds counts and record names. Keep it, the database and the report out of this public repository:
@@ -156,7 +158,10 @@ function summarize(p: Preview, print: (s: string) => void): void {
   const list = (title: string, lines: string[]) => { if (lines.length) print(`\n${title} (${lines.length})\n${lines.map((l) => `  ${l}`).join('\n')}`) }
   list('Bill changes', p.records.filter((r) => r.bill && r.bill.before !== r.bill.after).map((r) => `${r.title}, ${r.where}: ${usd(r.bill!.before)} to ${usd(r.bill!.after)}`))
   list('Leases outside the files whose bill would change', p.other_effects.map((o) => `${o.label}: ${usd(o.before)} to ${usd(o.after)}`))
-  list('Needs an answer', p.records.filter(needsAnswer).map((r) => `${r.key}  ${r.problems.join(' ')}`))
+  list('New companies with no accounting basis (answer with --decisions)', p.records.filter((r) => r.needs_basis && !r.loads).map((r) => r.key))
+  list('Loads, but look at it', p.records.flatMap((r) => r.warnings.map((x) => `${r.title}, ${r.where}: ${x}`)))
+  list('Loads unconfirmed, for the owner', p.records.flatMap((r) => r.settled.filter((q) => q.question && q.state === 'open').map((q) => `${r.title}, ${r.where}: ${q.question} Used: ${q.used}`)))
+  list('Needs an answer', p.records.filter((r) => needsAnswer(r) && !r.needs_basis).map((r) => `${r.key}  ${r.problems.join(' ')}`))
   list('Cannot load', p.records.filter((r) => r.status === 'refused').map((r) => `${r.key}  ${r.problems.join(' ')}`))
   list('Rows left out', p.refused.map((r) => `${r.file} row ${r.row}: ${r.problem}`))
   list('Papers that disagree, matched to no record', p.loose_conflicts.map((c) => c.text))
