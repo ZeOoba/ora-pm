@@ -216,10 +216,13 @@ const mockDb = {
           })),
         }),
         update: vi.fn().mockReturnValue({
-          eq: vi.fn().mockImplementation(async () => ({
-            data: null,
-            error: supabaseMocks.tenantUpdateError,
-          })),
+          // Saved only where there is no customer yet: .eq('id').is('stripe_customer_id', null).select('id').
+          eq: vi.fn().mockReturnValue({
+            is: vi.fn().mockReturnValue({
+              select: vi.fn().mockImplementation(async () => (supabaseMocks.tenantUpdateError
+                ? { data: null, error: supabaseMocks.tenantUpdateError } : { data: [{ id: 'tenant-1' }], error: null })),
+            }),
+          }),
         }),
       }
     }
@@ -863,6 +866,7 @@ describe('POST /api/stripe/payment-intent', () => {
 
     const res1 = await post('/api/stripe/payment-intent', { ...validPayload, amount_cents: 250000, client_request_id: 'f1f1f1f1-f1f1-4f1f-8f1f-f1f1f1f1f1f1' })
     expect(res1.status).toBe(400)
+    expect(await res1.json()).toMatchObject({ failed: true }) // the portal may start a new payment
     expect(paymentsTable).toHaveLength(1)
     expect(paymentsTable[0].stripe_status).toBe('failed') // no money moved — released
 
@@ -870,6 +874,17 @@ describe('POST /api/stripe/payment-intent', () => {
     mockStripe.paymentIntents.create.mockResolvedValueOnce({ id: 'pi_retry_ok', status: 'processing' })
     const res2 = await post('/api/stripe/payment-intent', { ...validPayload, amount_cents: 250000, client_request_id: 'f2f2f2f2-f2f2-4f2f-8f2f-f2f2f2f2f2f2' })
     expect(res2.status).toBe(200)
+  })
+
+  it('OI-233c2. a rejection whose reservation could not be released does not say the try is over: the same id must ask again', async () => {
+    supabaseMocks.tenantSelectResult = { data: { id: 'tenant-1', stripe_customer_id: 'cus_test123' }, error: null }
+    supabaseMocks.arLedgerResult = { data: [{ balance: 2500 }], error: null }
+    supabaseMocks.paymentsUpdateError = { message: 'db down' }
+    mockStripe.paymentIntents.create.mockRejectedValueOnce(new Stripe.errors.StripeInvalidRequestError({ type: 'invalid_request_error', message: 'No such payment_method' } as never))
+    const res = await post('/api/stripe/payment-intent', { ...validPayload, amount_cents: 250000, client_request_id: 'f3f3f3f3-f3f3-4f3f-8f3f-f3f3f3f3f3f3' })
+    expect(res.status).toBe(400)
+    expect(await res.json()).not.toHaveProperty('failed')
+    expect(paymentsTable[0].stripe_status).toBe('pending')
   })
 
   it('OI-233d. an INDETERMINATE Stripe failure (connection error) leaves the reservation pending — money may have moved', async () => {

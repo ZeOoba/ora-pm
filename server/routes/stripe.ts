@@ -49,23 +49,37 @@ stripeRouter.post('/customer', async (c) => {
     return c.json({ customer_id: tenant.stripe_customer_id })
   }
 
+  // Two tabs, or a retry while the first request is still running, both arrive here with no customer saved. The key
+  // makes Stripe answer both with ONE customer. It covers the details sent, because Stripe refuses a key that comes
+  // back with other parameters (a contact email corrected in between).
+  const details = { email: tenant.contact_email ?? undefined, name: tenant.name ?? undefined }
   let customer: Stripe.Customer
   try {
-    customer = await stripe.customers.create({
-      email: tenant.contact_email ?? undefined,
-      name: tenant.name ?? undefined,
-      metadata: { tenant_id: tenant.id },
-    })
+    customer = await stripe.customers.create(
+      { ...details, metadata: { tenant_id: tenant.id } },
+      { idempotencyKey: `customer:${tenant.id}:${await sha256Hex(JSON.stringify([details.email ?? null, details.name ?? null]))}` },
+    )
   } catch (err) {
     if (err instanceof Stripe.errors.StripeError) return c.json({ error: err.message }, 400)
     throw err
   }
 
-  const { error: updateErr } = await db.from('tenants').update({ stripe_customer_id: customer.id }).eq('id', tenant.id)
+  // Only where there is none yet: a bank account may already be linked to the customer saved first.
+  const { data: saved, error: updateErr } = await db.from('tenants').update({ stripe_customer_id: customer.id }).eq('id', tenant.id).is('stripe_customer_id', null).select('id')
   if (updateErr) return c.json({ error: 'Failed to save customer ID' }, 500)
+  if (!saved?.length) {
+    const { data: now, error: nowErr } = await db.from('tenants').select('stripe_customer_id').eq('id', tenant.id).single()
+    if (nowErr || !now?.stripe_customer_id) return c.json({ error: 'Failed to save customer ID' }, 500)
+    return c.json({ customer_id: now.stripe_customer_id })
+  }
 
   return c.json({ customer_id: customer.id })
 })
+
+async function sha256Hex(text: string): Promise<string> {
+  const hash = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(text))
+  return [...new Uint8Array(hash)].map((b) => b.toString(16).padStart(2, '0')).join('')
+}
 
 // POST /api/stripe/setup-intent — create SetupIntent for Financial Connections bank linking
 //
@@ -426,7 +440,7 @@ async function handleStripeCreateFailure(
   // overwritten. If the release itself fails the row stays 'pending' and is
   // conservatively treated as in flight (over-refuse, never over-debit).
   const piFromError = (err as { payment_intent?: { id?: string } }).payment_intent?.id ?? null
-  const { error: releaseErr } = await db.from('payments')
+  const { data: released, error: releaseErr } = await db.from('payments')
     .update({ stripe_status: 'failed', stripe_payment_intent_id: piFromError, notes: `Stripe ${err.type}: ${err.message}` })
     .eq('client_request_id', clientRequestId)
     .eq('stripe_status', 'pending')
@@ -434,5 +448,7 @@ async function handleStripeCreateFailure(
   if (releaseErr) {
     console.error(`[ORA PM][OI-233] could not release reservation client_request_id=${clientRequestId} after definitive Stripe failure:`, releaseErr.code, releaseErr.message)
   }
-  return c.json({ error: err.message }, 400)
+  // `failed` tells the portal that this try is over, so its next one is a new payment. Only when the row was really
+  // released: otherwise the reservation still stands and the same id must be used to ask about it.
+  return c.json({ error: err.message, ...(released?.length ? { failed: true } : {}) }, 400)
 }

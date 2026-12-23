@@ -1,7 +1,7 @@
 import { describe, it, expect } from 'vitest'
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { checkAal2Guard } from '../../src/portal/lib/mfa-guard'
+import { checkAal2Guard, guardStatus } from '../../src/portal/lib/mfa-guard'
 
 // OI-045: PortalAccount's "Set up two-factor authentication" button previously called
 // `mfa.enroll()` and discarded the result -- no `mfa.challenge`/`mfa.verify` call existed
@@ -150,7 +150,7 @@ describe('PortalApp — AAL2 guard call site (OI-045)', () => {
     // the error path must set a status distinct from 'checking' (not just leave it
     // hanging), and that status must NOT be 'session OK' or 'challenge required'
     // literals reused to mean "error" -- it must be its own state.
-    expect(source).toMatch(/setAalStatus\(\s*['"]error['"]\s*\)/)
+    expect(source).toMatch(/setAnswer\(\{ userId, result: 'error' \}\)/)
   })
 
   it('FIX 1: the error state renders an actionable message and blocks the router (fails closed)', () => {
@@ -175,5 +175,29 @@ describe('PortalApp — AAL2 guard call site (OI-045)', () => {
     // the portal's error UI (text-status-danger token, per PortalAccount/PortalMfaChallenge)
     expect(errorBlock).toMatch(/text-status-danger/)
     expect(errorBlock).toMatch(/onClick/)
+  })
+})
+
+// Supabase sends a new session object for the same sign-in each time the tab comes back to the front. Waiting on
+// 'checking' for each of them rebuilt the portal, and with it the Pay page, in the middle of a payment.
+describe('guardStatus: what may be shown while a session is checked', () => {
+  const ok = { userId: 'u1', result: 'session OK' } as const
+  it('the same tenant keeps the page while a refreshed session is checked', () => {
+    expect(guardStatus('u1', ok)).toBe('session OK')
+  })
+  it('anyone else waits for their own check, whatever the last answer was', () => {
+    for (const result of ['session OK', 'challenge required', 'error'] as const) expect(guardStatus('u2', { userId: 'u1', result })).toBe('checking')
+    expect(guardStatus('u1', null)).toBe('checking')
+  })
+  it('a challenge or a failed check still blocks the same tenant', () => {
+    expect(guardStatus('u1', { userId: 'u1', result: 'challenge required' })).toBe('challenge required')
+    expect(guardStatus('u1', { userId: 'u1', result: 'error' })).toBe('error')
+  })
+  it('PortalApp drops the answer at sign-out and before a retry, and checks every new session', () => {
+    const source = readFileSync(join(__dirname, '../../src/portal/PortalApp.tsx'), 'utf-8')
+    expect(source).toMatch(/onAuthStateChange\(\(_event, session\) => \{\s*if \(!session\) setAnswer\(null\)/)
+    expect(source).toMatch(/if \(!session\) \{\s*setAnswer\(null\)\s*return/)
+    expect(source).toMatch(/onClick=\{\(\) => \{ setAnswer\(null\); setAalRetryKey/)
+    expect(source).toMatch(/\}, \[session, aalRetryKey\]\)/)
   })
 })

@@ -233,7 +233,7 @@ describe('prepareToPay: what must work before a payment is tried', () => {
   it.each([
     ['too many tries', new PortalApiError('Too many payment attempts', 429), 'Too many tries. Please wait a few minutes and try again.'],
     ['an expired sign-in', new PortalApiError('Invalid or expired token', 401), 'Please sign in again.'],
-    ['no sign-in at all', new Error('Not authenticated'), 'Please sign in again.'],
+    ['no sign-in at all', new PortalApiError('Not authenticated', 401), 'Please sign in again.'],
   ])('%s: says what to do', async (_n, fail, advice) => {
     await expect(prepareToPay(newTenant, { api: customer(fail), stripe: Promise.resolve(ready) })).rejects.toThrow(new Error(`The payment could not be started. This try made no charge. ${advice} If you tried before, check your payment history first.`))
   })
@@ -244,14 +244,19 @@ describe('prepareToPay: what must work before a payment is tried', () => {
   it.each([['is blocked', () => Promise.reject(new Error('Failed to load Stripe.js'))], ['gives nothing', () => Promise.resolve(null)]])('Stripe’s script %s: says to reload', async (_n, load) => {
     await expect(prepareToPay({ id: 't1', stripe_customer_id: 'cus_1' }, { api: customer(), stripe: load() })).rejects.toThrow('The payment service did not load. This try made no charge. Reload this page and try again. If you tried before, check your payment history first.')
   })
+  it('Stripe’s script never answers: stops waiting and says to reload', async () => {
+    vi.useFakeTimers()
+    try {
+      const said = prepareToPay({ id: 't1', stripe_customer_id: 'cus_1' }, { api: customer(), stripe: new Promise(() => {}) }).catch((e: Error) => e.message)
+      await vi.advanceTimersByTimeAsync(20_000)
+      expect(await said).toContain('The payment service did not load.')
+    } finally { vi.useRealTimers() }
+  })
   it('runs inside the page’s try, so a failure always ends the "Processing…" state', () => {
     const page = readFileSync(join(__dirname, '../../src/portal/pages/PortalPayNow.tsx'), 'utf8')
-    const pay = page.slice(page.indexOf('async function handlePay'), page.indexOf('chargesGate(step'))
-    const [before, inside] = [pay.slice(0, pay.indexOf('try {')), pay.slice(pay.indexOf('try {'))]
+    const press = page.slice(page.indexOf('async function handlePay'), page.indexOf('chargesGate(step'))
+    const [before, inside] = [press.slice(0, press.indexOf('try {')), press.slice(press.indexOf('try {'))]
     expect(before).not.toContain('await')
-    expect(inside).toContain('await prepareToPay(')
-    // The doubt about an earlier try is remembered until the payment is done or a different one is chosen.
-    expect(inside).toMatch(/startsWith\(PAYMENT_MAY_BE_PROCESSING_MSG\)\) unsureRef\.current = true/)
-    expect(inside).toContain('stripe: stripePromise }, unsureRef.current)')
+    expect(inside).toContain('await pay({')
   })
 })

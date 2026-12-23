@@ -8,11 +8,36 @@ import type { Charge as DBCharge, Lease as DBLease } from '../../types'
 // retry-softening relies on this distinction — see runPayAttempt.
 export class PortalApiError extends Error {
   readonly status: number
-  constructor(message: string, status: number) {
+  /** The server says this payment try is over and took nothing (`failed`): the next one is a new payment. */
+  readonly ended: boolean
+  /** The server knows of this try and cannot say yet how it ended. */
+  readonly inDoubt: boolean
+  constructor(message: string, status: number, body: { failed?: boolean; in_progress?: boolean; needs_reconciliation?: boolean } = {}) {
     super(message)
     this.name = 'PortalApiError'
     this.status = status
+    this.ended = body.failed === true
+    this.inDoubt = body.in_progress === true || body.needs_reconciliation === true
   }
+}
+
+/**
+ * A payment call that gets no answer stops waiting, so the page can say so. The server gives Stripe up to about 160
+ * seconds; past `ms` the outcome is unknown, never "failed" (isIndeterminateFailure: this is not a PortalApiError).
+ */
+async function fetchWithin(ms: number, url: string, init: RequestInit): Promise<{ ok: boolean; status: number; body: unknown }> {
+  const stop = new AbortController()
+  const timer = setTimeout(() => stop.abort(), ms)
+  try {
+    const res = await fetch(url, { ...init, signal: stop.signal })
+    // Read inside the limit: an answer that starts and never ends is no answer.
+    const text = await res.text()
+    let body: unknown = {}
+    try { body = JSON.parse(text) } catch { if (res.ok) throw new Error('The answer could not be read') }
+    return { ok: res.ok, status: res.status, body }
+  } catch (err) {
+    throw stop.signal.aborted ? new Error('No answer in time') : err
+  } finally { clearTimeout(timer) }
 }
 
 async function portalFetch<T>(path: string, init?: RequestInit): Promise<T> {
@@ -34,24 +59,20 @@ async function portalFetch<T>(path: string, init?: RequestInit): Promise<T> {
   return res.json() as Promise<T>
 }
 
-async function stripeFetch<T>(path: string, init?: RequestInit): Promise<T> {
+async function stripeFetch<T>(path: string, init: RequestInit, ms: number): Promise<T> {
   const { data: { session } } = await portalSupabase.auth.getSession()
   const jwt = session?.access_token
-  if (!jwt) throw new Error('Not authenticated')
+  if (!jwt) throw new PortalApiError('Not authenticated', 401) // nothing was sent
 
-  const res = await fetch(`/api/stripe${path}`, {
-    ...init,
-    headers: {
-      Authorization: `Bearer ${jwt}`,
-      ...init?.headers,
-    },
-  })
+  const res = await fetchWithin(ms, `/api/stripe${path}`, { ...init, headers: { Authorization: `Bearer ${jwt}`, ...init.headers } })
   if (!res.ok) {
-    const body = await res.json().catch(() => ({})) as { error?: string }
-    throw new PortalApiError(body.error ?? `HTTP ${res.status}`, res.status)
+    const body = (res.body ?? {}) as { error?: string; failed?: boolean; in_progress?: boolean; needs_reconciliation?: boolean }
+    throw new PortalApiError(typeof body.error === 'string' ? body.error : `HTTP ${res.status}`, res.status, body)
   }
-  return res.json() as Promise<T>
+  return res.body as T
 }
+const SHORT_MS = 30_000
+const PAYMENT_MS = 100_000
 
 export interface TenantMe {
   tenant: {
@@ -134,7 +155,7 @@ export const portalApi = {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ tenant_id }),
-    }),
+    }, SHORT_MS),
 
   createPaymentIntent: (body: {
     tenant_id: string
@@ -148,7 +169,7 @@ export const portalApi = {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(body),
-    }),
+    }, PAYMENT_MS),
 
   // OI-077: email/name are read server-side from the tenant's own record; not sent.
   ensureStripeCustomer: (tenant_id: string) =>
@@ -156,5 +177,5 @@ export const portalApi = {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ tenant_id }),
-    }),
+    }, SHORT_MS),
 }

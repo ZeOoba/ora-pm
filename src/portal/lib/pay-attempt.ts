@@ -1,5 +1,6 @@
 import type { Stripe } from '@stripe/stripe-js'
 import { PortalApiError, type portalApi } from './portal-api'
+import { payMemory, type PayAttempt, type PayMemory, type PaySelection } from './pay-memory'
 
 export const PAYMENT_MAY_BE_PROCESSING_MSG =
   'This payment may already be processing — check your payment history before retrying.'
@@ -41,10 +42,13 @@ export interface PayAttemptDeps {
   api: Pick<typeof portalApi, 'createSetupIntent' | 'createPaymentIntent'>
 }
 
+/** Long enough for a slow phone; a blocked script often never answers at all. */
+const STRIPE_LOAD_MS = 20_000
+
 /** What the tenant can do about a failed start. The raw error is never shown: it can be Stripe's own wording. */
 function startAdvice(err: unknown): string {
   if (err instanceof PortalApiError && err.status === 429) return 'Too many tries. Please wait a few minutes and try again.'
-  if ((err instanceof PortalApiError && err.status === 401) || (err as Error)?.message === 'Not authenticated') return 'Please sign in again.'
+  if (err instanceof PortalApiError && err.status === 401) return 'Please sign in again.'
   return 'Please try again in a minute.'
 }
 
@@ -70,7 +74,7 @@ export async function prepareToPay(
       throw fail('The payment could not be started.', startAdvice(err))
     }
   }
-  const stripe = await deps.stripe.catch(() => null)
+  const stripe = await Promise.race([deps.stripe.catch(() => null), new Promise<null>((done) => { setTimeout(() => done(null), STRIPE_LOAD_MS) })])
   if (!stripe) throw fail('The payment service did not load.', 'Reload this page and try again.')
   return stripe
 }
@@ -133,5 +137,55 @@ export async function runPayAttempt(
       throw new Error(`${PAYMENT_MAY_BE_PROCESSING_MSG} (${(err as Error).message})`)
     }
     throw err
+  }
+}
+
+export interface PayInput extends PaySelection {
+  tenant: { id: string; name: string; stripe_customer_id: string | null }
+  description: string
+}
+export interface PayDeps {
+  api: Pick<typeof portalApi, 'ensureStripeCustomer' | 'createSetupIntent' | 'createPaymentIntent'>
+  stripe: Promise<Stripe | null>
+  memory?: PayMemory
+}
+
+/**
+ * One press of Pay, from start to answer. The try is kept in this browser (pay-memory.ts) before anything can go
+ * wrong, and is dropped only when the server has said how it ended. So whatever happens in between (a reload, a
+ * sign-in that refreshes, another tab), pressing Pay for the same charges again asks about the same payment.
+ */
+export async function pay(input: PayInput, deps: PayDeps): Promise<{ payment_intent_id: string; deduped: boolean }> {
+  const memory = deps.memory ?? payMemory
+  let attempt: PayAttempt = memory.open(input)
+  const keep = (over: Partial<PayAttempt>) => { attempt = { ...attempt, ...over }; memory.save(input, attempt) }
+  const unsure = attempt.sentAt !== null
+
+  if (!attempt.paymentMethodId) {
+    const stripe = await prepareToPay(input.tenant, deps, unsure)
+    keep({ paymentMethodId: await linkBankAccount({ stripe, api: deps.api }, input.tenant) })
+  }
+  // Before the call, not after it: a page that is closed while waiting must not forget that it asked.
+  if (!unsure) keep({ sentAt: Date.now() })
+
+  try {
+    const result = await runPayAttempt(
+      { stripe: undefined as never, api: deps.api }, // the bank account is linked: nothing of Stripe's is used here
+      { tenant: input.tenant, leaseId: input.leaseId, amountCents: input.amountCents, description: input.description, clientRequestId: attempt.requestId },
+      { current: attempt.paymentMethodId },
+    )
+    if (!result.payment_intent_id) throw new Error(PAYMENT_MAY_BE_PROCESSING_MSG)
+    memory.close(input)
+    return { payment_intent_id: result.payment_intent_id, deduped: result.deduped === true }
+  } catch (err) {
+    if (!(err instanceof PortalApiError)) throw err // no clear answer: runPayAttempt has said so, and the try stays
+    if (err.ended) {
+      memory.close(input)
+      throw err.status === 409 ? new Error('The earlier try of this payment did not go through. Press Pay to start again.') : err
+    }
+    if (err.inDoubt) throw err
+    // Refused before it was taken up. If this was the first time it was sent, no payment exists.
+    if (!unsure) { keep({ sentAt: null }); throw err }
+    throw new Error(`${err.message.replace(/\.$/, '')}. An earlier try of this payment may still be processing: check your payment history first.`)
   }
 }

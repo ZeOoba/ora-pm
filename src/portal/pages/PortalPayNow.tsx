@@ -1,11 +1,12 @@
-import { useEffect, useRef, useState } from 'react'
+import { useState } from 'react'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { loadStripe } from '@stripe/stripe-js'
 import { portalApi } from '../lib/portal-api'
 import { formatCurrency, formatDate } from '../../lib/format'
 import type { Charge } from '../lib/portal-api'
 import { chargesGate, singleLeaseId } from '../lib/charges'
-import { PAYMENT_MAY_BE_PROCESSING_MSG, prepareToPay, runPayAttempt } from '../lib/pay-attempt'
+import { pay } from '../lib/pay-attempt'
+import { payMemory } from '../lib/pay-memory'
 import { Button } from '../../components/ui/Button'
 import { Card } from '../../components/ui/Card'
 import { Skeleton } from '../../components/ui/skeleton'
@@ -20,32 +21,7 @@ export function PortalPayNow() {
   const [errorMsg, setErrorMsg] = useState('')
   const qc = useQueryClient()
 
-  // client_request_id: one per pay attempt (OI-035). Generated lazily on the
-  // first Pay click for a given selection and reused verbatim across retries
-  // (e.g. clicking Pay again after a network error) so the server's
-  // idempotency key stays stable. Cleared whenever the selection changes —
-  // a different set of charges is a genuinely different attempt, and reusing
-  // the key across a changed amount would make Stripe reject the retry as an
-  // idempotency-key/parameter mismatch — and after a successful payment, so
-  // the next payment gets its own fresh id.
-  //
-  // paymentMethodIdRef (OI-064) is the same one-per-attempt unit as
-  // clientRequestIdRef, not a separate lifecycle: reusing the client_request_id
-  // on a retry only keeps Stripe's idempotency key stable if the PARAMS also
-  // match, and payment_method_id is one of those params. Always reset (and
-  // read) both refs together — see runPayAttempt in ../lib/pay-attempt.ts.
-  const paymentMethodIdRef = useRef<string | null>(null)
-  const clientRequestIdRef = useRef<string | null>(null)
-  // Whether a try of this payment may already have gone through; same lifetime as the two above.
-  const unsureRef = useRef(false)
-  // The customer record was made while this page was open. The cached profile does not know it yet, and asking for it
-  // again on every retry is one more call that can fail.
-  const customerMadeRef = useRef(false)
-  useEffect(() => {
-    paymentMethodIdRef.current = null
-    clientRequestIdRef.current = null
-  }, [selected])
-  useEffect(() => { unsureRef.current = false }, [selected])
+  const [alreadyHad, setAlreadyHad] = useState(false)
 
   const meQuery = useQuery({ queryKey: ['portal-me'], queryFn: portalApi.getMe })
   const { data: meData } = meQuery
@@ -82,39 +58,24 @@ export function PortalPayNow() {
     const leaseId = selectedLeaseId
     if (!leaseId) { setStep('error'); setErrorMsg('No lease found'); return }
 
+    // The request id of this try is not kept here: this page can be rebuilt while a payment is on its way, and a new
+    // id would be a second payment. pay() keeps it in the browser until the server says how the try ended.
     try {
-      const known = customerMadeRef.current ? { id: tenant.id, stripe_customer_id: 'made here' } : tenant
-      const stripe = await prepareToPay(known, { api: portalApi, stripe: stripePromise }, unsureRef.current)
-      customerMadeRef.current = true
-      if (!clientRequestIdRef.current) clientRequestIdRef.current = crypto.randomUUID()
-
-      const result = await runPayAttempt(
-        { stripe, api: portalApi },
-        {
-          tenant,
-          leaseId,
-          amountCents: totalCents,
-          description: `Rent payment — ${selectedCharges.length} charge(s)`,
-          clientRequestId: clientRequestIdRef.current,
-        },
-        paymentMethodIdRef
-      )
-
-      if (!result.payment_intent_id) throw new Error('Payment intent creation failed')
-
-      unsureRef.current = false
-      paymentMethodIdRef.current = null
-      clientRequestIdRef.current = null // this attempt is done — the next payment gets a fresh id
+      const result = await pay({
+        tenantId: tenant.id, tenant, leaseId, chargeIds: selectedCharges.map(ch => ch.id), amountCents: totalCents,
+        description: `Rent payment — ${selectedCharges.length} charge(s)`,
+      }, { api: portalApi, stripe: stripePromise })
+      setAlreadyHad(result.deduped)
       setStep('done')
       qc.invalidateQueries({ queryKey: ['portal-me'] })
       qc.invalidateQueries({ queryKey: ['portal-payments'] })
     } catch (err) {
-      const message = (err as Error).message
-      if (message.startsWith(PAYMENT_MAY_BE_PROCESSING_MSG)) unsureRef.current = true
       setStep('error')
-      setErrorMsg(message)
+      setErrorMsg((err as Error).message)
     }
   }
+
+  const unanswered = meData?.tenant ? payMemory.unanswered(meData.tenant.id) : []
 
   // A failed first load must not fall through to "no open charges - you are all caught up". Only the
   // select step is ever replaced (see chargesGate): the processing/done/error screens are never hidden
@@ -144,6 +105,7 @@ export function PortalPayNow() {
       <div className="bg-status-active/5 border border-status-active/30 rounded-lg p-6">
         <h2 className="font-display text-lg font-semibold text-status-active">Payment Initiated</h2>
         <p className="text-status-active mt-2 text-sm">
+          {alreadyHad && 'We already had this payment from your earlier try, and did not take it twice. '}
           Your ACH payment of {formatCurrency(totalCents / 100)} has been submitted.
           ACH payments typically settle in 3–5 business days.
           You will see the payment as "processing" in your payment history.
@@ -161,6 +123,13 @@ export function PortalPayNow() {
 
       {/* portal-me status only: makes a pending/failed profile read visible. Pay button logic is untouched. */}
       <QueryState query={meQuery} skeleton={<p className="text-xs text-status-neutral" aria-busy="true">Loading your account…</p>}>{null}</QueryState>
+
+      {step === 'select' && unanswered.length > 0 && (
+        <p role="status" className="rounded border border-border bg-gold/10 p-4 text-sm text-navy">
+          {unanswered.length === 1 ? `A payment of ${formatCurrency(unanswered[0].amountCents / 100)}` : `${unanswered.length} payments`} you started here may still be processing.
+          {' '}Check your payment history before you pay again. Choosing the same charges again asks about that same payment and does not pay twice.
+        </p>
+      )}
 
       {step === 'error' && (
         <div role="alert" className="bg-status-danger/5 border border-status-danger/30 rounded p-4 text-status-danger text-sm">{errorMsg}</div>

@@ -1,7 +1,7 @@
 import { useState, useEffect } from 'react'
 import { PortalRouter } from './PortalRouter'
 import { portalSupabase } from './lib/supabase-portal'
-import { checkAal2Guard, type AalGuardResult } from './lib/mfa-guard'
+import { checkAal2Guard, guardStatus, type GuardAnswer } from './lib/mfa-guard'
 import { PortalMfaChallenge } from './components/PortalMfaChallenge'
 import type { Session } from '@supabase/supabase-js'
 import { Button } from '../components/ui/Button'
@@ -27,12 +27,15 @@ export function PortalApp() {
   // so a failed check (network blip, Supabase outage) surfaces an actionable message
   // instead of hanging on the spinner forever -- and, like 'checking', it never falls
   // through to <PortalRouter, so the guard fails closed on error.
-  const [aalStatus, setAalStatus] = useState<AalGuardResult | 'checking' | 'error'>('checking')
+  // Kept with the user it is about (guardStatus): a refreshed session of the same tenant does not
+  // take the page away while it is checked again; any other session starts at 'checking'.
+  const [answer, setAnswer] = useState<GuardAnswer | null>(null)
   const [aalRetryKey, setAalRetryKey] = useState(0)
 
   useEffect(() => {
     portalSupabase.auth.getSession().then(({ data: { session } }) => setSession(session))
     const { data: { subscription } } = portalSupabase.auth.onAuthStateChange((_event, session) => {
+      if (!session) setAnswer(null) // signed out: whoever signs in next is checked from the start
       setSession(session)
     })
     return () => subscription.unsubscribe()
@@ -44,11 +47,11 @@ export function PortalApp() {
   // app; a tenant with no verified factor is unaffected.
   useEffect(() => {
     if (!session) {
-      setAalStatus('checking')
+      setAnswer(null)
       return
     }
+    const userId = session.user.id
     let cancelled = false
-    setAalStatus('checking')
     async function checkAal() {
       try {
         const { data, error } = await portalSupabase.auth.mfa.getAuthenticatorAssuranceLevel()
@@ -57,18 +60,19 @@ export function PortalApp() {
         // Supabase types currentLevel/nextLevel as an open string (room for future AAL
         // values); today it only ever emits 'aal1' | 'aal2' | null, which is what the
         // pure guard's narrower type expects.
-        setAalStatus(
-          checkAal2Guard({
+        setAnswer({
+          userId,
+          result: checkAal2Guard({
             currentLevel: (data?.currentLevel ?? null) as 'aal1' | 'aal2' | null,
             nextLevel: (data?.nextLevel ?? null) as 'aal1' | 'aal2' | null,
-          })
-        )
+          }),
+        })
       } catch {
         // Fail closed: an error here must NOT be treated as "AAL check passed" --
         // it blocks access with an actionable message + retry (below), same as
         // 'checking' blocks it while pending. Never falls through to <PortalRouter.
         if (cancelled) return
-        setAalStatus('error')
+        setAnswer({ userId, result: 'error' })
       }
     }
     checkAal()
@@ -79,13 +83,15 @@ export function PortalApp() {
 
   if (session === undefined) return <PortalLoading />
 
+  const aalStatus = session ? guardStatus(session.user.id, answer) : 'checking'
+
   if (session && aalStatus === 'checking') return <PortalLoading />
 
   if (session && aalStatus === 'error') {
     return (
       <div className="flex flex-col items-center justify-center min-h-screen text-status-neutral gap-3">
         <p role="alert" className="text-status-danger text-sm">Unable to verify your account's security status. Please try again.</p>
-        <Button variant="ghost" className="border border-border" onClick={() => setAalRetryKey(k => k + 1)}>
+        <Button variant="ghost" className="border border-border" onClick={() => { setAnswer(null); setAalRetryKey(k => k + 1) }}>
           Try again
         </Button>
       </div>
@@ -93,7 +99,7 @@ export function PortalApp() {
   }
 
   if (session && aalStatus === 'challenge required') {
-    return <PortalMfaChallenge onVerified={() => setAalStatus('session OK')} />
+    return <PortalMfaChallenge onVerified={() => setAnswer({ userId: session.user.id, result: 'session OK' })} />
   }
 
   return <PortalRouter session={session} />
