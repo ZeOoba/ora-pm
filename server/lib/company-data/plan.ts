@@ -118,7 +118,7 @@ const PORTAL = 'The tenant in the app has a portal login. Whoever uses it will s
 const MONTHLY = /month.?to.?month|month.?by.?month|\bmtm\b|\bm-t-m\b|\bm2m\b/i
 const mapWord = (list: [RegExp, string][], v: string | null) => (v === null ? null : list.find(([re]) => re.test(v))?.[1] ?? null)
 
-type Notes = { stuck: Map<string, string>; /** Leases that may not be ended here, and why. */ keep: Map<string, string>; /** A lease that could be ended, and the same tenant's current terms in the files. */ covers: Map<string, { key: string; from: string | null }[]> }
+type Notes = { stuck: Map<string, string>; /** Leases that may not be ended here, and why. */ keep: Map<string, { why: string; blocked: string }>; /** A lease that could be ended, and the current terms in the files that may be the same tenant's. */ covers: Map<string, { key: string; from: string | null; same: boolean; who: string }[]> }
 
 export function planCompanyData(parsed: ParsedFiles, state: AppState, decisions: Decisions, today: string): Plan {
   const covers: Notes['covers'] = new Map()
@@ -129,10 +129,13 @@ export function planCompanyData(parsed: ParsedFiles, state: AppState, decisions:
   for (const key of covers.keys()) ended[key] = { ...decisions[key], fields: { ...decisions[key]?.fields, status: 'file' } }
   const trial = planWith(parsed, state, ended, today, new Map(), new Map())
   const cut = `${nextMonth(today)}-01`
-  const keep = new Map<string, string>()
+  const keep: Notes['keep'] = new Map()
   for (const [key, terms] of covers) {
-    const failed = terms.map((t) => ({ t, r: trial.records.find((x) => x.key === t.key)! })).find(({ t, r }) => !r.bill || (r.bill.after <= 0 && !(t.from && t.from > cut)))
-    if (failed) keep.set(key, failed.r.problems[0] ?? (failed.r.bill ? 'It would bill nothing.' : 'It was left out.'))
+    const failed = terms.map((t) => ({ t, r: trial.records.find((x) => x.key === t.key)! })).find(({ t, r }) => !r.bill || (t.same && r.bill.after <= 0 && !(t.from && t.from > cut)))
+    if (!failed) continue
+    const why = failed.r.problems[0] ?? (failed.r.bill ? 'It would bill nothing.' : 'It was left out.')
+    keep.set(key, { why, blocked: failed.t.same ? `The files also have this tenant’s current term, and it would not load: ${why} Settle that first. Ending this lease now would leave the tenant without one.`
+      : `The files also have a current lease on this unit, for ${failed.t.who}, and it would not load: ${why} Settle that first, or leave that one out. If that is the same tenant, ending this lease now would leave them without one.` })
   }
   return keep.size ? planWith(parsed, state, decisions, today, keep, new Map()) : first
 }
@@ -694,11 +697,21 @@ function build(parsed: ParsedFiles, state: AppState, decisions: Decisions, today
       const lastDay = to !== null && to < l.end_date ? to : l.end_date
       const closed = l.status === 'expired' || l.status === 'terminated'
       const overBlocked = !term.ended || closed ? null : l.status !== 'active' ? 'The app has not started this lease. Change it on its own page.' : lastDay >= today ? 'Its end date has not passed.' : lastDay < (startOk ? from! : l.start_date) ? 'It would end before it starts.' : unpicked('end')
-        ?? (keep.has(g.key) ? `The files also have this tenant’s current term, and it would not load: ${keep.get(g.key)} Settle that first. Ending this lease now would leave the tenant without one.` : null)
+        ?? keep.get(g.key)?.blocked ?? null
       // The same tenant's current term on this unit, where this one lease of the app stands for both.
       const currents = term.ended && !closed ? spans.filter((x) => x.g !== g && x.u === unitAt(place, suite) && (x.e ?? '9999-12-31') >= today && sameName(nameKey(String(x.g.cells.tenant ?? '')), nameKey(who))) : []
       if (currents.length) coversBoth.add(l.id)
-      if (currents.length && !overBlocked) covers.set(g.key, currents.map((x) => ({ key: x.g.key, from: x.s })))
+      // Anyone else current there may be the same tenant under another name, unless a person left that row out. So may this
+      // tenant's term on a unit written another way, when the app has no other lease for them.
+      const alone = !state.leases.some((o) => o.id !== l.id && o.tenant_id === l.tenant_id && (o.status === 'active' || o.status === 'pending'))
+      const next = !term.ended || closed ? [] : spans.filter((x) => x.g !== g && (x.e ?? '9999-12-31') >= today).flatMap((x) => {
+        const name = String(x.g.cells.tenant ?? '')
+        const same = sameName(nameKey(name), nameKey(who))
+        const here = x.u === unitAt(place, suite)
+        const out = decided(x.g).load === false || decided(x.g).as === 'skip'
+        return (here && (same || !out)) || (same && alone && placeKey(String(x.g.cells.property ?? '')) === placeKey(place)) ? [{ key: x.g.key, from: x.s, same, who: name }] : []
+      })
+      if (next.length && !overBlocked) covers.set(g.key, next)
       if (term.ended && !closed && !overBlocked) r.ending = { lease_id: l.id, last_day: lastDay, answered: d.fields?.status !== undefined, facts: null }
       const isOver = term.ended && !closed && !overBlocked && wants('status')
       // Saying it ended is saying when.
@@ -710,7 +723,7 @@ function build(parsed: ParsedFiles, state: AppState, decisions: Decisions, today
       const longer = endTo > l.end_date
       const clash = clashAt(newStart, endTo)
       let extension: Seg[] = []
-      let endBlocked: string | null = unpicked('end') ?? (keep.has(g.key) ? overBlocked : null)
+      let endBlocked: string | null = unpicked('end') ?? (keep.get(g.key)?.blocked ?? null)
       if (longer && !endBlocked) {
         // The app's own schedule may already run past the lease's end; the files are needed only after it stops.
         const covered = app.scheduled ? app.live.map((x) => x.effective_end).reduce((a, b) => maxDate(a, b), l.end_date) : l.end_date
@@ -832,7 +845,7 @@ function build(parsed: ParsedFiles, state: AppState, decisions: Decisions, today
     const onIt = w.after.leases.filter((o) => o.unit_id === unit.id && (o.status === 'active' || o.status === 'pending'))
     const inWay = onIt.find((o) => o.start_date <= to && o.end_date >= from)
     if (inWay && inWay.tenant_id === tenant.id && coversBoth.has(inWay.id)) {
-      const why = [...keep].find(([k]) => placed.get(leases.find((x) => x.key === k)!)?.id === inWay.id)?.[1]
+      const why = [...keep].find(([k]) => placed.get(leases.find((x) => x.key === k)!)?.id === inWay.id)?.[1].why
       refuse(r, `The app has one lease for this tenant that covers both terms (${say(inWay.start_date)} to ${say(inWay.end_date)}). ${why ? `This term could not take its place: ${why}` : 'Answer on the earlier term that it ended, and this one loads with it.'}`)
       continue
     }

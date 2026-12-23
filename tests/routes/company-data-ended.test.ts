@@ -219,6 +219,20 @@ describe('a lease the app has as active and the file calls ended', () => {
       expect([again.writes, old(again).loads, old(again).bill!.after]).toEqual([0, false, 180000])
       if (why !== 'no rent') expect(old(await preview(f, { 'lease:current': { picks: { base_rent_monthly: 1 } } })).fields.find((x) => x.field === 'status')).toMatchObject({ blocked: null })
     })
+    it.each(['Inc', 'Group', 'dba Sparks'])('the current term is under the tenant’s name with “%s” and cannot load: ended is not offered, and an old yes does nothing', async (more) => {
+      const f = terms({ base_rent_monthly: '', tenant: `${tenantName(0)} ${more}` })
+      f.tenants.push({ ...f.tenants[0], tenant: `${tenantName(0)} ${more}`, email: '' })
+      const p = await preview(f)
+      expect(old(p).fields.find((x) => x.field === 'status')).toMatchObject({ use: 'keep', blocked: expect.stringMatching(/would not load.*If that is the same tenant/i) })
+      const again = await preview(f, { [old(p).key]: { fields: { status: 'file', end_date: 'file' } } })
+      expect([old(again).loads, old(again).bill!.after]).toEqual([false, 180000])
+      // A person who says that row is not to be loaded has settled it.
+      expect(old(await preview(f, { 'lease:current': { load: false } })).fields.find((x) => x.field === 'status')!.blocked).toBeNull()
+    })
+    it('the current term is on another unit of the property that the app does not have: ended is not offered', async () => {
+      const p = await preview(terms({ unit: '101-102 combined' }))
+      expect(old(p).fields.find((x) => x.field === 'status')!.blocked).toMatch(/current term.*would not load/i)
+    })
     it('left out by the person: ended is not offered', async () => {
       expect(old(await preview(terms(), { 'lease:current': { load: false } })).fields.find((x) => x.field === 'status')!.blocked).toMatch(/would not load/i)
     })
