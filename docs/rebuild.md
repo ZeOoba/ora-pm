@@ -243,7 +243,7 @@ About 5% of papers are then missing, unreadable, misread or duplicated, and one 
 
 The share of dollars given as exact fell from about half: the lines of an opening sheet that does not add up are now "about". The detectors also raised 3 false alarms on books with no errors at all.
 
-This was the tenth run on new seeds. Each earlier one showed something, which was then fixed, so its seeds count as tuning seeds:
+This was the eleventh run on new seeds. Each earlier one showed something, which was then fixed, so its seeds count as tuning seeds:
 
 | Seeds | Not explained, cents / reports | What it showed |
 |---|---|---|
