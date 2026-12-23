@@ -6,7 +6,7 @@ import { z } from 'zod'
 import type { Env } from '../index'
 import { getDb } from '../db/client'
 import { dbError } from '../lib/api-error'
-import { parseTerms } from '../lib/confidentiality'
+import { containsConfidentialTerm, parseTerms } from '../lib/confidentiality'
 import { isUuid } from '../lib/gl'
 import { forbiddenNumber, MAX_CHARS, MAX_FILES, readFiles } from '../lib/company-data/files'
 import { BY, planCompanyData, type Plan } from '../lib/company-data/plan'
@@ -100,6 +100,7 @@ companyDataRouter.post('/questions/:id/confirm', async (c) => {
   if (!isUuid(id) || !by) return c.json({ error: 'Not found' }, 404)
   const parsed = z.object({ answer: z.string().trim().max(500).refine((s) => forbiddenNumber(s, 'text') === null, 'This looks like an account or taxpayer number. Leave it out.').optional() }).strict().safeParse(await c.req.json().catch(() => undefined))
   if (!parsed.success) return c.json({ error: parsed.error.flatten().fieldErrors }, 422)
+  if (parsed.data.answer && containsConfidentialTerm(parsed.data.answer, parseTerms(c.env.CONFIDENTIAL_TERMS))) return c.json({ error: 'This appears to name a confidential matter. Leave it out.' }, 422)
   const { data, error } = await getDb(c.env).from('record_questions').update({ confirmed_at: new Date().toISOString(), confirmed_by: by, answer: parsed.data.answer || null }).eq('id', id).is('confirmed_at', null).select('id').maybeSingle()
   if (error) return dbError(c, error, 'Failed to save the answer')
   return data ? c.json({ data }) : c.json({ error: 'This was already confirmed. Reload the page.' }, 409)

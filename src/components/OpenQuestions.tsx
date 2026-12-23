@@ -33,7 +33,7 @@ function Item({ x, link }: { x: Question; link: boolean }) {
     <li className="space-y-2 py-3 text-sm first:pt-0 last:pb-0">
       <p className="break-words font-medium text-foreground">{x.question}</p>
       <p className="break-words text-muted-foreground">
-        In the app from the papers: {x.label} <span className="text-foreground">{x.value_used || 'none'}</span>. The papers say {x.choices.map((c) => `${c.text}${c.from ? ` (${c.from})` : ''}`).join(' or ')}{x.why_used ? `. ${x.why_used}` : ''}{x.money_at_stake ? `. At stake: ${x.money_at_stake}` : ''}{x.key_date ? `. Date that matters: ${x.key_date}` : ''}.
+        In the app when this was loaded: {x.label} <span className="text-foreground">{x.value_used || 'none'}</span>. The papers say {x.choices.map((c) => `${c.text}${c.from ? ` (${c.from})` : ''}`).join(' or ')}{x.why_used ? `. ${x.why_used}` : ''}{x.money_at_stake ? `. At stake: ${x.money_at_stake}` : ''}{x.key_date ? `. Date that matters: ${x.key_date}` : ''}.
         {link && PAGES[x.record_table] && <> <Link className="text-navy underline" to={`${PAGES[x.record_table]}/${x.record_id}`}>Open the record</Link></>}
       </p>
       <form className="flex flex-col gap-2 sm:flex-row" onSubmit={(e) => { e.preventDefault(); save.mutate({ answer }) }}>

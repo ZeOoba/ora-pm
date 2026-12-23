@@ -81,6 +81,11 @@ const PROPERTY_TYPES: [RegExp, string][] = [
 ]
 const RENT_TYPES: [RegExp, string][] = [[/^(nnn|triple|net)/i, 'nnn'], [/^(mg|modified)/i, 'modified_gross'], [/^(gross|full)/i, 'gross']]
 const RENT_WORDS: Record<string, string> = { nnn: 'NNN', gross: 'Gross', modified_gross: 'Modified gross' }
+/** The field a column is compared under, where the two are not called the same. */
+const FIELD: Record<string, string> = {
+  start: 'start_date', end: 'end_date', base_rent_monthly: 'rent', cam_monthly: 'extras', tax_monthly: 'extras', insurance_monthly: 'extras', other_monthly: 'extras', lease_type: 'rent_type', deposit: 'security_deposit', pro_rata_pct: 'proportionate_share_pct',
+  contact: 'contact_name', email: 'contact_email', phone: 'contact_phone', kind: 'property_type', building_sf: 'total_sf', type: 'company_type', basis: 'accounting_basis', active: 'is_active',
+}
 /** Stands for the person loading until the route puts their address in. */
 export const BY = '\u0001by'
 const EMAIL_NOTE = 'Other emails: '
@@ -615,7 +620,7 @@ function build(parsed: ParsedFiles, state: AppState, decisions: Decisions, today
       if (pick === 0 && usable) return bySteps
       return pick === 1 ? rentFromFiles([], base, begin, end, probe) : stepped
     }
-    const nowStep = fileSteps.filter((x) => x.from <= probe).at(-1)
+    const nowStep = fileSteps.filter((x) => x.from <= probe).sort((a, b) => a.from.localeCompare(b.from)).at(-1)
     const shareText = num(cells.pro_rata_pct)
     const share = shareText === null ? null : shareText / 100
     if (shareText !== null && shareText > 0 && shareText < 1) r.notes.push(`The share of costs reads ${shareText}%. If it was meant as a fraction, write it as ${(shareText * 100).toFixed(2)}.`)
@@ -980,7 +985,8 @@ function build(parsed: ParsedFiles, state: AppState, decisions: Decisions, today
   const together = (kind: RecordKind, x: Held, h: Holder) => { const [a, b] = [homesOf(kind, x).sort(), homes(h)]; return b.length ? a.join() === b.join() : a.length === 0 && x.entity_id === h.entity_id }
   /** Not the same properties, but some of them: the same paper may have been read twice. */
   const touches = (kind: RecordKind, x: Held, h: Holder) => !together(kind, x, h) && homesOf(kind, x).some((p) => homes(h).includes(p))
-  function plain<T extends { id: string }>(g: Group, r: PlanRecord, table: string, exact: T[], near: T[], label: (x: T) => string, ask: string, specs: (x: T | null) => Spec[], fixed: Row, h: Holder) {
+  const KIND_WORD: Partial<Record<RecordKind, string>> = { loan: 'loan', policy: 'policy', tax_bill: 'tax bill' }
+  function plain<T extends { id: string }>(g: Group, r: PlanRecord, table: string, exact: T[], near: T[], label: (x: T) => string, ask: string, specs: (x: T | null) => Spec[], fixed: Row, h: Holder, again?: T) {
     const inWords = Object.entries(g.words).map(([k, v]) => `${columnLabel(k)}: ${v}`).join('; ') || null
     const m = resolve(r, g, exact, near, label, ask)
     if (m.hit) {
@@ -991,7 +997,7 @@ function build(parsed: ParsedFiles, state: AppState, decisions: Decisions, today
     } else if (m.fresh) {
       const s = specs(null)
       fresh(r, s)
-      if (!agreed(r, g)) return
+      if (!agreed(r, g, again ? [`The same ${KIND_WORD[r.kind]} is already on another property (${label(again)}). If it is one that covers both, name both in one row, with a semicolon between them. Add it here only if there are two.`] : [])) return
       const row = { ...fixed, notes: inWords ? `In the papers: ${inWords}` : null, ...Object.fromEntries(s.map((x) => [x.field, x.file])) }
       const id = w.insert(table, row)
       claimed.set(`${r.kind}:${id}`, r.title)
@@ -1020,7 +1026,7 @@ function build(parsed: ParsedFiles, state: AppState, decisions: Decisions, today
       { field: 'start_date', label: 'Start', file: cells.start, app: x?.start_date ?? null, ...day }, { field: 'maturity_date', label: 'Matures', file: cells.maturity, app: x?.maturity_date ?? null, ...day },
       { field: 'payment_cents', label: 'Payment', file: num(cells.payment), app: cash(x?.payment_cents ?? null), ...money }, { field: 'prepayment', label: 'Prepayment', file: str(cells.prepayment), app: x?.prepayment ?? null },
       { field: 'balance_cents', label: 'Balance', file: num(cells.balance), app: cash(x?.balance_cents ?? null), ...money, note: 'For reference. The books are not changed.' }, { field: 'balance_on', label: 'Balance as of', file: cells.balance_on, app: x?.balance_on ?? null, ...day },
-    ], placeholder(h), h)
+    ], placeholder(h), h, cells.start !== null && cells.original_amount !== null ? w.after.loans.find((x) => !homesOf('loan', x).some((p) => homes(h).includes(p)) && homesOf('loan', x).length > 0 && sameName(nameKey(x.lender), nameKey(lender)) && x.start_date === cells.start && Number(x.original_cents) === cells.original_amount) : undefined)
   }
   for (const g of policies) {
     const cells = g.cells
@@ -1041,7 +1047,7 @@ function build(parsed: ParsedFiles, state: AppState, decisions: Decisions, today
       { field: 'carrier', label: 'Carrier', file: carrier, app: x?.carrier ?? null }, { field: 'kind', label: 'Kind', file: str(cells.kind), app: x?.kind ?? null }, { field: 'policy_last4', label: 'Policy ending', file: str(cells.policy_last4), app: x?.policy_last4 ?? null },
       { field: 'starts_on', label: 'Starts', file: cells.starts, app: x?.starts_on ?? null, ...day }, { field: 'ends_on', label: 'Ends', file: cells.ends, app: x?.ends_on ?? null, ...day },
       { field: 'premium_cents', label: 'Premium', file: num(cells.premium), app: cash(x?.premium_cents ?? null), ...money }, { field: 'limits_note', label: 'Limits', file: str(cells.limits), app: x?.limits_note ?? null }, { field: 'deductible_note', label: 'Deductible', file: str(cells.deductible), app: x?.deductible_note ?? null },
-    ], placeholder(h), h)
+    ], placeholder(h), h, cells.policy_last4 !== null && cells.starts !== null ? alike.find((x) => !homesOf('policy', x).some((p) => homes(h).includes(p)) && homesOf('policy', x).length > 0 && x.starts_on === cells.starts && x.policy_last4 !== null && number(x)) : undefined)
   }
   const taxRowsPer = new Map<string, number>()
   const taxYear = (g: Group) => [namesOf(g).map(placeKey).sort().join('+'), compact(String(g.cells.parcel ?? '')), g.cells.year].join('|')
@@ -1061,7 +1067,7 @@ function build(parsed: ParsedFiles, state: AppState, decisions: Decisions, today
     plain(g, r, 'property_tax_bills', onDay.length ? onDay : only ? here : [], onDay.length || only ? [] : [...here, ...again], (x) => `${x.tax_year}${x.due_on ? `, due ${say(x.due_on)}` : ''}${x.tax_cents ? `, ${usd(Number(x.tax_cents))}` : ''}`, 'The app has a bill for this parcel and year with another due date. Is it the same one, or another installment?', (x) => [
       { field: 'parcel', label: 'Parcel', file: str(cells.parcel), app: x?.parcel ?? null }, { field: 'assessed_cents', label: 'Assessed value', file: num(cells.assessed_value), app: cash(x?.assessed_cents ?? null), ...money },
       { field: 'tax_cents', label: 'Tax', file: num(cells.tax), app: cash(x?.tax_cents ?? null), ...money }, { field: 'due_on', label: 'Due', file: cells.due_on, app: x?.due_on ?? null, ...day },
-    ], { property_id: h.property_id, covers_several: h.several.length > 0, tax_year: cells.year }, h)
+    ], { property_id: h.property_id, covers_several: h.several.length > 0, tax_year: cells.year }, h, cells.parcel !== null ? bills.find((x) => !homesOf('tax_bill', x).some((p) => homes(h).includes(p)) && x.due_on === cells.due_on) : undefined)
   }
 
   // Questions for the owner stay on the record they are about, until someone confirms the figure used.
@@ -1071,10 +1077,13 @@ function build(parsed: ParsedFiles, state: AppState, decisions: Decisions, today
     for (const q of r.settled) {
       if (q.question === null) continue
       const held = at && state.questions.find((x) => x.record_table === at.table && x.record_id === at.id && x.conflict_key === q.key)
-      if (held) { q.state = held.confirmed_at ? 'confirmed' : 'open'; continue }
-      const answered = q.state === 'confirmed'
+      if (held) { q.state = held.confirmed_at ? 'confirmed' : 'open'; q.options = []; continue }
+      // Where the app keeps its own figure, that is the one in use, and picking the paper's has confirmed nothing.
+      const kept = q.column === null ? undefined : r.fields.find((f) => f.field === (FIELD[q.column!] ?? q.column) && f.status === 'different' && f.use === 'keep')
+      if (kept) q.used = `${kept.app ?? 'nothing'} (already in the app)`
+      const answered = q.state === 'confirmed' && !kept
       if (!answered) q.state = 'open'
-      if (!at || r.status === 'refused') continue
+      if (!at || r.status === 'refused' || w.after.questions.some((x) => x.record_table === at.table && x.record_id === at.id && x.conflict_key === q.key)) continue
       w.insert('record_questions', {
         record_table: at.table, record_id: at.id, conflict_key: q.key, field: q.column, label: q.label, question: q.question, value_used: q.used, choices: q.values, why_used: q.why, money_at_stake: q.stake, key_date: q.key_date,
         ...(answered ? { confirmed_at: 'now', confirmed_by: BY, answer: `Chosen when loaded: ${q.used}` } : {}),

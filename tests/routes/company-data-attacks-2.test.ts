@@ -29,6 +29,86 @@ const conflict = (n: number, over: Record<string, string>) => ({
 })
 const questions = () => rows('SELECT field, value_used, confirmed_by FROM record_questions ORDER BY question')
 
+describe('a settled disagreement', () => {
+  it('that says in words what was used does not pick the first paper when the rows differ', async () => {
+    const f = only(5)
+    f.leases.push({ ...f.leases[0], base_rent_monthly: '1700.00', source_name: 'Rent roll' })
+    f.conflicts = [conflict(5, { value_used: 'the newer one' })]
+    const p = await preview(f)
+    expect(lease(p, 5)).toMatchObject({ loads: false, ask: true, disputes: [{ column: 'base_rent_monthly', picked: null }] })
+    expect(lease(await preview(f, { [lease(p, 5).key]: { picks: { base_rent_monthly: 1 } } }), 5)).toMatchObject({ loads: true, bill: { after: 170000 + LEASES[5].cam * 100 } })
+  })
+  it('listed twice with two answers holds the lease until a person picks', async () => {
+    const f = only(5)
+    f.leases[0].base_rent_monthly = '1700.00'
+    f.conflicts = [conflict(5, { owner_must_answer: 'yes', question: 'Which?', value_used: '1685.00', id: 'a' }), conflict(5, { value_a: '1750.00', value_used: '1700.00', owner_must_answer: 'yes', question: 'Which now?', id: 'b' })]
+    const p = await preview(f)
+    expect(lease(p, 5)).toMatchObject({ loads: false, ask: true, disputes: [{ column: 'base_rent_monthly', picked: null }] })
+    const at = lease(p, 5).disputes[0].options.findIndex((o) => o.text === '1750.00')
+    const d: Decisions = { [lease(p, 5).key]: { picks: { base_rent_monthly: at } } }
+    expect(lease(await preview(f, d), 5)).toMatchObject({ loads: true, bill: { after: 175000 + LEASES[5].cam * 100 } })
+    await load(f, d)
+    expect((await questions()).map((q) => q.value_used)).toEqual(['1750.00', '1750.00'])
+  })
+  it('that names only a unit with two leases is not put on the first of them', async () => {
+    const f = only(5)
+    f.leases[0].end = monthEnd(3)
+    f.tenants.push({ ...f.tenants[0], tenant: 'Next Door Pottery', email: '' })
+    f.leases.push({ ...f.leases[0], lease_key: 'later', tenant: 'Next Door Pottery', start: monthStart(4), end: monthEnd(30), base_rent_monthly: '2000.00' })
+    f.conflicts = [conflict(5, { record: 'Rent of the suite', property: PROPERTIES[0].paper, unit: '106', owner_must_answer: 'yes', question: 'Which?', value_a: '2000.00', value_b: '2100.00', value_used: '2100.00' })]
+    const p = await preview(f)
+    expect(lease(p, 5).bill).toMatchObject({ after: (LEASES[5].rent + LEASES[5].cam) * 100 })
+    expect(find(p, 'unit', '106').settled).toMatchObject([{ question: 'Which?' }])
+  })
+})
+
+describe('a question for the owner', () => {
+  const asked = (over: Record<string, string> = {}) => conflict(0, { value_a: '1500.00', value_b: '1900.00', value_used: '1900.00', owner_must_answer: 'yes', question: 'Did the rent go up?', ...over })
+  it('on a lease the app has says what the app has, not the figure that was not taken', async () => {
+    const f = only(0)
+    f.conflicts = [asked()]
+    expect(lease(await preview(f), 0).settled[0].used).toMatch(/1,500\.00.*in the app/)
+    // Picking the paper's figure without accepting the change confirms nothing.
+    const d: Decisions = { [lease(await preview(f), 0).key]: { picks: { base_rent_monthly: 1 } } }
+    await load(f, d)
+    expect(await questions()).toEqual([{ field: 'base_rent_monthly', value_used: expect.stringMatching(/1,500\.00/), confirmed_by: null }])
+  })
+  it('accepted and picked is confirmed with the figure the app now has', async () => {
+    const f = only(0)
+    f.conflicts = [asked()]
+    await load(f, { [lease(await preview(f), 0).key]: { picks: { base_rent_monthly: 1 }, fields: { rent: 'file' } } })
+    expect(await questions()).toEqual([{ field: 'base_rent_monthly', value_used: '1900.00', confirmed_by: 'admin@example.com' }])
+  })
+  it('listed twice is one question, and the load goes through', async () => {
+    const f = only(0)
+    f.conflicts = [asked(), asked()]
+    await load(f)
+    expect(await questions()).toHaveLength(1)
+  })
+  it('is not hidden by another one confirmed under the same number in an older list', async () => {
+    const f = only(0)
+    f.conflicts = [asked({ id: '1' })]
+    await load(f)
+    const [q] = await rows<{ id: string }>('SELECT id FROM record_questions')
+    await sb.request(`/api/company-data/questions/${q.id}/confirm`, { body: {} })
+    f.conflicts = [asked({ id: '1', field: 'deposit', value_a: '1000.00', value_b: '2000.00', value_used: '1000.00', question: 'Which deposit?' }), asked({ id: '2' })]
+    await load(f)
+    expect((await questions()).map((x) => [x.field, x.confirmed_by])).toEqual([['base_rent_monthly', 'admin@example.com'], ['deposit', null]])
+  })
+  it('an answer cannot carry a confidential name, and only an admin confirms', async () => {
+    const f = only(0)
+    f.conflicts = [asked()]
+    await load(f)
+    const [q] = await rows<{ id: string }>('SELECT id FROM record_questions')
+    expect((await sb.request(`/api/company-data/questions/${q.id}/confirm`, { body: { answer: 'As agreed with Zzyzx Quarry' } })).status).toBe(422)
+    for (const admin of [null, { id: uid(9, 9), email: 'tenant@example.com' }]) {
+      expect([401, 403]).toContain((await sb.request(`/api/company-data/questions/${q.id}/confirm`, { body: {}, admin })).status)
+      expect([401, 403]).toContain((await sb.request('/api/company-data/questions', { admin })).status)
+    }
+    expect((await questions())[0].confirmed_by).toBeNull()
+  })
+})
+
 describe('the names of papers', () => {
   it.each(['W9_SSN_123456789.pdf', 'W9_EIN_123456789.pdf', '123_45_6789.pdf', 'EIN 12-3456789', 'scan 12-3456789.pdf', 'Statement account 123456789012.pdf', 'acct_00123456.pdf'])('%s: the number is left out, the row stays', async (name) => {
     const f = only(5)
@@ -41,5 +121,28 @@ describe('the names of papers', () => {
     const f = only(5)
     f.leases[0].source_uri = 'https://example.com/zzyzx_quarry/lease.pdf'
     expect((await preview(f)).blocking).toHaveLength(1)
+  })
+})
+
+describe('one paper listed under each property on its own row', () => {
+  it.each([['loans', 'loan', 'First Example'], ['insurance', 'policy', 'Example Mutual'], ['property_tax', 'tax_bill', 'property tax']] as const)('%s: the second is asked about, so its amount is not counted twice', async (file, kind, title) => {
+    const f = only(0, 6)
+    const one = { ...paperFiles()[file][0], company: '' }
+    f[file] = [one, { ...one, property: PROPERTIES[1].paper }]
+    const p = await preview(f)
+    const both = p.records.filter((r) => r.kind === kind && r.title.includes(title))
+    expect(both.map((r) => [r.loads, r.ask])).toEqual([[true, false], [false, true]])
+    await load(f, { [both[1].key]: { load: true } })
+    expect((await preview(f)).writes).toBe(0)
+  })
+})
+
+describe('rent steps out of order in the file', () => {
+  it('a lease already over keeps the last rent, not the last row', async () => {
+    const f = only(100)
+    f.leases[0].base_rent_monthly = ''
+    f.rent_steps = [{ lease_key: leaseKey(100), from: monthStart(-12), to: '', base_rent_monthly: '2200.00' }, { lease_key: leaseKey(100), from: LEASES[100].start, to: monthEnd(-13), base_rent_monthly: '2000.00' }]
+    await load(f)
+    expect(await rows('SELECT base_rent_monthly::text r FROM leases WHERE base_rent_monthly IN (2000, 2200)')).toEqual([{ r: '2200' }])
   })
 })

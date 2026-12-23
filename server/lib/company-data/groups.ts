@@ -81,13 +81,15 @@ export function attachConflicts(rows: FileRow[], groups: Group[], decisions: Dec
     }
   }
   const loose: LooseConflict[] = []
+  const weighed: { g: Group; column: string | null; rows: FileRow[] }[] = []
   const lookup = (r: FileRow): Group[] => {
     const c = r.cells
     const at = (...parts: Value[]) => (parts.every((x) => x !== null && x !== undefined && x !== '') ? index.get(compact(parts.join(' '))) ?? [] : [])
     // The record as named; else the lease, unit, tenant or property the row spells out.
     const placed = groups.filter((g) => g.kind === 'leases' && c.unit && g.cells.unit && unitKey(String(c.unit)) === unitKey(String(g.cells.unit)) && c.property && placeKey(String(c.property)) === placeKey(String(g.cells.property ?? ''))
       && (!c.tenant || nameKey(String(c.tenant)).core === nameKey(String(g.cells.tenant ?? '')).core))
-    return [...new Set([...at(c.record), ...placed, ...at(c.property, c.unit), ...at(c.tenant), ...(c.unit || c.tenant ? [] : at(c.property))])]
+    // A unit can have two leases, one after the other: with no tenant named, neither is guessed.
+    return [...new Set([...at(c.record), ...(placed.length === 1 ? placed : []), ...at(c.property, c.unit), ...at(c.tenant), ...(c.unit || c.tenant ? [] : at(c.property))])]
   }
   for (const r of rows) {
     const c = r.cells
@@ -99,7 +101,12 @@ export function attachConflicts(rows: FileRow[], groups: Group[], decisions: Dec
     const column = columnFor(target.kind, String(c.field ?? ''))
     const type = column ? COLUMNS[target.kind][column] : null
     const spelled = column ? SPELLED[target.kind]?.includes(column) : false
-    if ('owner_must_answer' in r.raw) { settle(target, r, column && type && !spelled ? column : null, decisions); continue }
+    if ('owner_must_answer' in r.raw) {
+      const about = column && type && !spelled ? column : null
+      const with0 = about ? weighed.find((x) => x.g === target && x.column === about) : undefined
+      if (with0) with0.rows.push(r); else weighed.push({ g: target, column: about, rows: [r] })
+      continue
+    }
     if (!column || !type || spelled) {
       target.notes.push(`The papers disagree: ${text}`)
       target.disputes.push({ column: `note${target.disputes.length}`, label: String(c.field ?? 'a figure'), options: [{ text: String(c.value_a ?? 'blank'), from: String(c.source_a ?? '') }, { text: String(c.value_b ?? 'blank'), from: String(c.source_b ?? '') }], picked: null })
@@ -129,39 +136,61 @@ export function attachConflicts(rows: FileRow[], groups: Group[], decisions: Dec
     // Unsettled: the first paper's figure is shown, and a billed figure waits for a person.
     target.unsettled = target.disputes.some((x) => x.picked === null && BILLED.has(x.column))
   }
+  for (const x of weighed) settle(x.g, x.rows, x.column, decisions)
   return loose
 }
 
-/** The combined list has weighed this one: use its figure or the row's, and say so. Only a question for the owner is left open. */
-function settle(g: Group, r: FileRow, column: string | null, decisions: Decisions): void {
-  const c = r.cells
+/** A short name for what a question is about, from its content: a list made again may number its rows differently. */
+function questionKey(c: Record<string, Value>): string {
+  const s = [c.field, c.value_a, c.value_b].map((x) => compact(String(x ?? ''))).join('|')
+  if (s.length <= 200) return s
+  let h = 0
+  for (const ch of s) h = (Math.imul(h, 31) + ch.codePointAt(0)!) | 0
+  return `${s.slice(0, 200)}|${s.length}|${h >>> 0}`
+}
+
+/**
+ * The combined list has weighed these, all about one column of one record: use its figure or the row's, and say so. Only a
+ * question for the owner is left open. Where the list gives two answers, or none that can be read while the rows
+ * themselves differ, it has settled nothing: a person picks.
+ */
+function settle(g: Group, rows: FileRow[], column: string | null, decisions: Decisions): void {
   const type = column ? COLUMNS[g.kind][column] : null
   const read = (v: Value): Value => { if (v === null || !type) return null; const x = readCell(String(v), type); return 'value' in x ? x.value : null }
-  const question = /^y(es)?$|^true$|^1$/i.test(String(c.owner_must_answer ?? '')) ? String(c.question ?? '') || `Which is right for the ${column ? columnLabel(column) : String(c.field ?? 'value')}?` : null
-  const values = [[c.value_a, c.source_a], [c.value_b, c.source_b]].filter(([v]) => v !== null).map(([v, s]) => ({ text: String(v), from: String(s ?? '') }))
+  const valuesOf = (c: FileRow['cells']) => [[c.value_a, c.source_a], [c.value_b, c.source_b]].filter(([v]) => v !== null).map(([v, s]) => ({ text: String(v), from: String(s ?? '') }))
   const options: { value: Value; text: string; from: string }[] = []
   const offer = (v: Value, text: string, source: string) => { if (v !== null && type && !options.some((o) => same(type, o.value, v))) options.push({ value: v, text, from: source }) }
-  for (const v of values) offer(read(v.text), v.text, v.from)
+  for (const r of rows) for (const v of valuesOf(r.cells)) offer(read(v.text), v.text, v.from)
   const dispute = column ? g.disputes.find((d) => d.column === column) : undefined
   for (const o of dispute?.options ?? []) offer(read(o.text), o.text, o.from)
-  const row = column ? g.cells[column] ?? read(dispute?.options[0]?.text ?? null) : null
-  if (column) offer(row, g.rows.map((x) => x.raw[column]).find(Boolean) ?? '', 'the row')
-  const used = read(c.value_used)
-  offer(used, String(c.value_used ?? ''), 'the list')
+  const row = column && !dispute ? g.cells[column] : null
+  const rowText = column ? g.rows.map((x) => x.raw[column]).find(Boolean) ?? '' : ''
+  if (column) offer(row, rowText, 'the row')
+  for (const r of rows) offer(read(r.cells.value_used), String(r.cells.value_used ?? ''), 'the list')
+  const asks = (c: FileRow['cells']) => /^y(es)?$|^true$|^1$/i.test(String(c.owner_must_answer ?? ''))
   // Settled: the row's own figure, unless the rows themselves differ. For the owner: the figure the list used.
-  const start = question === null && !dispute && row !== null ? row : used ?? row
+  const starts: Value[] = []
+  for (const r of rows) { const used = read(r.cells.value_used); const v = !asks(r.cells) && row !== null ? row : used ?? row; if (v !== null && type && !starts.some((x) => same(type, x, v))) starts.push(v) }
   const given = column ? decisions[g.key]?.picks?.[column] : undefined
-  const at = given !== undefined && options[given] ? given : options.findIndex((o) => type && same(type, o.value, start))
-  if (column && at >= 0) {
-    g.cells[column] = options[at].value
+  const picked = given !== undefined && options[given] ? given : null
+  const open = starts.length > 1 || (starts.length === 0 && !!dispute)
+  const at = picked ?? (open || !type ? -1 : options.findIndex((o) => same(type, o.value, starts[0] ?? null)))
+  if (column) {
     if (dispute) g.disputes.splice(g.disputes.indexOf(dispute), 1)
+    if (open) g.disputes.push({ column, label: columnLabel(column), options: options.map(({ text: t, from: f }) => ({ text: t, from: f })), picked })
+    if (at >= 0) g.cells[column] = options[at].value
     g.unsettled = g.disputes.some((x) => x.picked === null && BILLED.has(x.column))
   }
-  if (question === null && used !== null && row !== null && !dispute && type && !same(type, used, row)) g.notes.push(`The list of disagreements used ${String(c.value_used)} for the ${columnLabel(column!)}, but the row says ${g.rows.map((x) => x.raw[column!]).find(Boolean)}. The row is used.`)
-  const text = (k: string) => (c[k] === null ? null : String(c[k]))
-  g.settled.push({
-    key: text('id') ?? [c.record, c.field, c.value_a, c.value_b].map((x) => compact(String(x ?? ''))).join('|').slice(0, 300), column, label: column ? columnLabel(column) : String(c.field ?? 'a figure'), values,
-    options: question !== null && options.length > 1 ? options.map(({ text: t, from: f }) => ({ text: t, from: f })) : [], picked: at,
-    used: at >= 0 ? options[at].text : String(c.value_used ?? row ?? ''), why: text('why_used'), question, stake: text('money_at_stake'), key_date: text('key_date'), state: question === null ? null : given !== undefined && options[given] ? 'confirmed' : 'new',
-  })
+  for (const r of rows) {
+    const c = r.cells
+    const used = read(c.value_used)
+    const question = asks(c) ? String(c.question ?? '') || `Which is right for the ${column ? columnLabel(column) : String(c.field ?? 'value')}?` : null
+    if (question === null && !open && used !== null && row !== null && type && !same(type, used, row)) g.notes.push(`The list of disagreements used ${String(c.value_used)} for the ${columnLabel(column!)}, but the row says ${rowText}. The row is used.`)
+    const text = (k: string) => (c[k] === null ? null : String(c[k]))
+    g.settled.push({
+      key: questionKey(c), column, label: column ? columnLabel(column) : String(c.field ?? 'a figure'), values: valuesOf(c),
+      options: question !== null && !open && options.length > 1 ? options.map(({ text: t, from: f }) => ({ text: t, from: f })) : [], picked: at,
+      used: at >= 0 ? options[at].text : String(c.value_used ?? row ?? ''), why: text('why_used'), question, stake: text('money_at_stake'), key_date: text('key_date'), state: question === null ? null : picked !== null ? 'confirmed' : 'new',
+    })
+  }
 }
