@@ -631,7 +631,9 @@ export function gaps(setup: Setup, r: RebuildResult, months: CoverageMonth[]): {
       // An amount is exact only when nothing else on the account is rounded, or on its way between the manager and the bank.
       for (const [account, s] of sums) if (s.amount !== null && (s.amount || s.vague)) {
         const holds = r.clearing.some((x) => x.company === c.id && x.from <= e && `${monthOf(x.to)}-01` > e && c.managers.some((m) => m.key === x.manager && m.account === account))
-        if (s.vague || holds || roundedFrom.some((x) => x.date <= e && (x.account === account || (account === re && x.date < year && ['income', 'expense'].includes(type.get(x.account)!))))) { s.about = s.amount; s.amount = null }
+        // An amount of an earlier year on an account nobody can name is most likely in retained earnings by now.
+        const loose = account === re && list.some((g) => g.unplaced.some((x) => !x.waiting && x.from < year && (x.to === null || x.to > e)))
+        if (s.vague || holds || loose || roundedFrom.some((x) => x.date <= e && (x.account === account || (account === re && x.date < year && ['income', 'expense'].includes(type.get(x.account)!))))) { s.about = s.amount; s.amount = null }
       }
       const corrections = [...sums].filter(([, s]) => s.amount !== 0).map(([account, s]) => ({ account, amount_cents: s.amount, ...(s.about !== undefined ? { about_cents: s.about } : {}), gaps: [...s.gaps] }))
       const unplaced = list.flatMap((g) => g.unplaced.filter((x) => x.from <= e && (x.to === null || x.to > e)).map((x) => ({ amount_cents: x.amount_cents, gap: g.id, ...(x.waiting ? { waiting: x.waiting } : {}), ...(x.rounding_cents ? { rounding_cents: x.rounding_cents } : {}) })))

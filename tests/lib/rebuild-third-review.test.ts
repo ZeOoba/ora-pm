@@ -112,6 +112,13 @@ describe('called proved, and was not', () => {
 })
 
 describe('an amount called exact that was wrong', () => {
+  it('retained earnings, when another line of that year was skipped and nobody knows its account', () => {
+    const w = duo(rng(1), { whole: false })
+    const skip = (id: string, text: RegExp) => { const p = w.papers.find((x) => x.id === id)!; const f = p.facts.find((x) => x.type === 'bank_transaction' && text.test(x.description))!; return { ...p, facts: p.facts.filter((x) => x !== f) } }
+    const x = claims(w, swap({ ...w, papers: swap(w, 'sb-2023-08-31', [skip('sb-2023-08-31', /AVOCET/)]) }, 'sb-2023-07-31', [skip('sb-2023-07-31', /GREBE/)]))
+    expect(x.wrong.filter((s) => /RE said/.test(s))).toEqual([])
+    expect(x.months.find((m) => m.company === 'sorrel' && m.month === '2024-01')!.corrections.find((c) => c.account === 'RE')).toMatchObject({ amount_cents: null })
+  })
   it('the cost of two missing months, when a line of the year report was read twice', () => {
     const w = duo(rng(1), { whole: false })
     const mgmt = damages(w.papers.find((p) => p.id === 'cy-2024')!).find((x) => /r3 manager_payment read twice/.test(x.name))!
