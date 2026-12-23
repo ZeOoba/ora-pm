@@ -87,6 +87,8 @@ export function proofs(setup: Setup, r: RebuildResult, months: MonthGaps[]): Map
         const plan = c.loans.filter((l) => l.principal_account === a.name).flatMap((l) => r.papers.filter((p) => p.company === c.id && p.kind === 'amortization_schedule' && p.subject === l.key).flatMap((p) => p.facts.flatMap((f) => (f.type === 'scheduled_payment' && f.balance_cents !== undefined && f.date <= e ? [f] : [])))).sort((p, q) => (p.date < q.date ? 1 : -1))[0]
         const group = here.find((t) => !t.unexplained_cents)
         if (group) return no(`${source(group.fact)} states only its sum with ${group.accounts.filter((n) => n !== a.name).join(', ')}, and the sum agrees`)
+        const assumed = c.leasing_commissions && [c.leasing_commissions.asset, c.leasing_commissions.expense].includes(a.name) && r.byDay.some((x) => x.company === c.id && r.entries.some((q) => q.company === c.id && q.kind === 'leasing' && q.date <= e && q.lines.some((l) => l.account === a.name && l.parts.some((k) => k.fact === x.fact))))
+        if (assumed) return no('a commission on a lease that is not a whole number of months is spread by day, an assumption for the CPA to confirm')
         const last = stated.filter((t) => t.accounts.length === 1 && t.accounts[0] === a.name && t.date < e && !t.unexplained_cents).pop()
         if (last) {
           const moved = lines.some((l) => l.account === a.name && l.date > last.date && l.date <= e)

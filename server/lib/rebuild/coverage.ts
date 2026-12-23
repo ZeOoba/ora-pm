@@ -198,6 +198,10 @@ export function coverageMarkdown(setup: Setup, r: RebuildResult, months: Coverag
     out.push('', '## Payments from a manager not yet seen at the bank', '', "A manager's report states each of these, and the bank statement that would show it is missing. They wait in one account, never proved, until it comes.", '')
     for (const x of r.clearing) { const s = r.facts.get(x.fact)!.source; out.push(`- ${name.get(x.company)}: ${usd(x.amount_cents)}, ${s.document} ${placeOf(s)}; needs ${missingStatements(x)}${x.assumed ? `. ASSUMPTION: ${ASSUMED_BANK}` : ''}`) }
   }
+  if (r.byDay.length) {
+    out.push('', '## Leasing commissions spread by day', '', 'ASSUMPTION for the CPA to confirm: these leases do not run a whole number of months, so each month carries its days of the lease.', '')
+    for (const x of r.byDay) { const s = r.facts.get(x.fact)!.source; out.push(`- ${name.get(x.company)}: ${usd(x.amount_cents)}, ${x.tenant}, ${x.from} to ${x.to}, ${s.document} ${placeOf(s)}`) }
+  }
   if (r.commissions.length) {
     out.push('', '## Leasing commissions waiting for a lease', '', 'They stay whole on the balance sheet.', '')
     for (const x of r.commissions) { const s = r.facts.get(x.fact)!.source; out.push(`- ${name.get(x.company)}: ${usd(x.amount_cents)}, ${s.document} ${placeOf(s)}; needs ${x.needs}`) }

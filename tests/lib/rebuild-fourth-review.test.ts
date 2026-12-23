@@ -1,6 +1,7 @@
 // Fourth reading of the rebuild engine: what the fixes of the third one let through. Everything is invented.
 import { describe, expect, it } from 'vitest'
-import { bank, doc, held, pl, run } from '../fixtures/rebuild-review-papers'
+import { SetupSchema, coverageMarkdown, rebuild } from '../../server/lib/rebuild'
+import { bank, doc, held, kestrel, pl, run } from '../fixtures/rebuild-review-papers'
 
 const NO_MANAGER = { managers: [] }
 const owner = (d: string, n: number) => doc(`own-${d}`, 'owner_record', d, d, [{ type: 'owner_record', date: d, kind: 'contribution', amount_cents: n, description: 'Owner contribution' }])
@@ -101,5 +102,59 @@ describe('managers who each have their own buildings', () => {
   it('a report for a building its manager does not have is refused, and so is a building the setup does not list', () => {
     expect(run([rep('marlin', '2023-01', 'south', 0, 1011)], two(), '2023-01').rejected[0].problems[0]).toMatch(/marlin does not manage property "south" in these months/)
     expect(() => run([], two({ a: [{ key: 'east' }] }), '2023-01')).toThrow(/manager marlin lists property "east", which is not one of the company's/)
+  })
+})
+
+describe('leasing commissions and their terms', () => {
+  const over = { managers: [], leasing_commissions: { categories: ['lc'], asset: 'Escrow', expense: 'Fee' }, categories: { rent: 'Rent', repairs: 'Repairs', fee: 'Fee', lc: 'Escrow' } }
+  const term = (id: string, from: string, to: string) => doc(id, 'lease', from, to, [{ type: 'lease_term', tenant: 'Lynx Tiles', from, to }])
+  const fee = (more: object = {}) => doc('C1', 'invoice', '2023-01-12', '2023-01-12', [{ type: 'bill', vendor: 'Fennel Brokerage', invoice_no: 'C1', date: '2023-01-12', amount_cents: 360036, category: 'lc', description: 'Renewal commission', tenant: 'Lynx Tiles', ...more }])
+  const go = (papers: Parameters<typeof run>[0], through = '2024-03') => run([owner('2023-01-03', 900011), bank('2023-01', 0, [IN, ['2023-01-25', -360036, 'CHECK 7 FENNEL BROKERAGE']]), ...papers], over, through)
+  it('a renewal signed more than a year ahead is spread over the renewed term when the lease names it, or the invoice does', () => {
+    for (const x of [go([fee(), term('L1', '2020-02-01', '2024-01-31'), term('L2', '2024-02-01', '2027-01-31')]), go([fee(), term('L2', '2024-02-01', '2027-01-31')]), go([fee({ service_from: '2024-02-01', service_to: '2027-01-31' })]),
+      go([fee({ service_from: '2024-02-01', service_to: '2027-01-31' }), term('L1', '2022-06-01', '2024-01-31'), term('L2', '2024-02-01', '2027-01-31')])]) {
+      expect(x.commissions).toEqual([])
+      expect(x.tb('2024-01')).toMatchObject({ Escrow: 360036 })
+      expect(x.tb('2024-03')).toMatchObject({ Escrow: 340034, Fee: 20002 })
+    }
+  })
+  it('and waits when nothing says which of two terms it is for', () => {
+    expect(go([fee(), term('L2', '2024-02-01', '2027-01-31'), term('L3', '2027-02-01', '2030-01-31')]).commissions[0].needs).toMatch(/which of Lynx Tiles's leases/)
+    expect(go([fee(), term('L1', '2020-02-01', '2024-01-31')]).commissions[0].needs).toMatch(/the renewal or amendment/)
+  })
+  it('a term that is not a whole number of months is spread by day, and said to be an assumption', () => {
+    // January 15 2023 to December 31 2024: 717 days, 17 of them in January.
+    const x = go([fee(), term('L', '2023-01-15', '2024-12-31')], '2024-12')
+    expect(x.commissions).toEqual([])
+    expect(Math.abs(x.tb('2023-01').Fee - (360036 * 17) / 717)).toBeLessThan(18)
+    expect(x.tb('2024-12')).not.toHaveProperty('Escrow')
+    expect(x.byDay).toMatchObject([{ tenant: 'Lynx Tiles', from: '2023-01-15', to: '2024-12-31' }])
+    expect(x.at('2023-01').accounts.find((a) => a.account === 'Fee')!.why).toMatch(/spread by day.*assumption.*CPA/)
+    expect(coverageMarkdown(x.setup, x, x.months)).toMatch(/spread by day[\s\S]*ASSUMPTION[\s\S]*Lynx Tiles, 2023-01-15 to 2024-12-31/)
+    // A year or less is a cost at once, whole months or not.
+    expect(go([fee(), term('L', '2023-01-15', '2023-12-31')], '2023-12').tb('2023-01')).toMatchObject({ Fee: 360036 })
+  })
+})
+
+describe('papers that say one thing twice, or share a name', () => {
+  it('escrow the manager pays is the deposit the lender\'s history shows', () => {
+    const over = { bank_accounts: [], loans: [{ key: 'n', lender: 'Fernhill Bank', principal_account: 'Mortgage', escrow_account: 'Escrow', from: '2023-01' }] }
+    const pay = (category: string, amount_cents: number) => ({ type: 'manager_payment', date: '2023-01-30', category, amount_cents, vendor: 'Fernhill Bank' })
+    const m1 = pl('2023-01', [['rent', 100011]], {}, [held('2023-01', 0, 'opening'), pay('escrow.n', 20011), held('2023-01', 80000)])
+    const m2 = pl('2023-02', [['rent', 100011]], {}, [held('2023-02', 80000, 'opening'), held('2023-02', 180011)])
+    const history = doc('h', 'loan_statement', '2023-01-01', '2023-02-28', [{ type: 'loan_balance', date: '2023-01-31', escrow_cents: 0 }, { type: 'escrow_deposit', date: '2023-02-02', amount_cents: 20011 }, { type: 'loan_balance', date: '2023-02-28', escrow_cents: 20011 }], { subject: 'n' })
+    const x = run([m1, m2, history], over, '2023-02')
+    expect(x.unposted).toEqual([])
+    expect(x.notUsed.find((u) => u.fact === 'h:r2')?.reason).toMatch(/the manager's report already states this deposit/)
+    expect(x.tb('2023-02')).toMatchObject({ Escrow: 20011, 'Held by Marlin': 180011 })
+    expect(x.tieouts.filter((t) => t.what === 'loan escrow').map((t) => t.unexplained_cents)).toEqual([0, 0])
+    // Another amount is another deposit.
+    const other = { ...history, facts: history.facts.map((f) => (f.type === 'escrow_deposit' ? { ...f, amount_cents: 20012, source: { ...f.source, quote: 'escrow 200.12' } } : f)) } as typeof history
+    expect(run([m1, m2, other], over, '2023-02').unposted.map((u) => u.amount_cents)).toEqual([20012])
+  })
+  it('a second paper with an id already used says whose the first one is', () => {
+    const setup = SetupSchema.parse({ format: 'rebuild-setup/1', through: '2023-01', companies: [kestrel(NO_MANAGER), kestrel({ ...NO_MANAGER, id: 'osprey', name: 'Osprey Yard LLC' })] })
+    const r = rebuild(setup, [bank('2023-01', 0, []), { ...bank('2023-01', 0, []), company: 'osprey' }], [], '2024-12-31')
+    expect(r.rejected.map((p) => [p.company, p.problems])).toEqual([['osprey', ['its id chk-2023-01 is already used by chk-2023-01.pdf of company kestrel; ids must differ across all companies in the folder, so give this paper another id']]])
   })
 })
