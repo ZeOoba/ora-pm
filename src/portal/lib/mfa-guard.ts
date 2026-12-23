@@ -1,3 +1,5 @@
+import type { Session } from '@supabase/supabase-js'
+
 export type AuthenticatorAssuranceLevel = 'aal1' | 'aal2' | null
 
 export interface AalStatus {
@@ -26,6 +28,22 @@ export function checkAal2Guard({ currentLevel, nextLevel }: AalStatus): AalGuard
   return 'session OK'
 }
 
+/**
+ * What a session says about itself, read without a call: the `aal` claim of its access token and its user's factors.
+ * `mfa.getAuthenticatorAssuranceLevel()` reads the same two (@supabase/auth-js 2.107.0), so a session that needs a
+ * challenge can be blocked in the render that receives it. `null` when it cannot be read: not trusted.
+ */
+export function readAal(session: Pick<Session, 'access_token'> & { user: { factors?: { status: string }[] } }): AalStatus | null {
+  try {
+    const claims = session.access_token.split('.')[1].replace(/-/g, '+').replace(/_/g, '/')
+    const { aal } = JSON.parse(atob(claims)) as { aal?: unknown }
+    if (aal !== 'aal1' && aal !== 'aal2') return null
+    return { currentLevel: aal, nextLevel: session.user.factors?.some((f) => f.status === 'verified') ? 'aal2' : aal }
+  } catch {
+    return null
+  }
+}
+
 /** The last answer of the guard, and whose sign-in it was about. */
 export interface GuardAnswer { userId: string; result: AalGuardResult | 'error' }
 
@@ -43,12 +61,19 @@ export function guardStatus(userId: string, last: GuardAnswer | null): GuardAnsw
 }
 
 export type GuardEvent =
-  | { is: 'session'; userId: string | null }
+  /** `now`: what the new session says about itself (readAal). */
+  | { is: 'session'; userId: string | null; now: AalStatus | null }
   | { is: 'checked'; userId: string; result: GuardAnswer['result'] }
   | { is: 'retry' }
-/** Every change of the answer. The same tenant's refreshed session changes nothing until its check has answered. */
+/**
+ * Every change of the answer. The same tenant's refreshed session changes nothing until its check has answered, with
+ * two exceptions: one that needs a challenge gets it at once, and one that cannot be read waits for its check.
+ */
 export function guardReducer(last: GuardAnswer | null, e: GuardEvent): GuardAnswer | null {
   if (e.is === 'checked') return { userId: e.userId, result: e.result }
-  if (e.is === 'session' && e.userId !== null && last?.userId === e.userId) return last
+  if (e.is === 'session' && e.userId !== null && e.now) {
+    if (checkAal2Guard(e.now) === 'challenge required') return { userId: e.userId, result: 'challenge required' }
+    if (last?.userId === e.userId) return last
+  }
   return null
 }
