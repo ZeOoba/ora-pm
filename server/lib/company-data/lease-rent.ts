@@ -98,7 +98,7 @@ export function appTerms(s: AppState, l: Lease, from: string) {
 }
 
 const dollars = (c: number) => c / 100
-const insertRent = (w: Writer, leaseId: string, s: Seg, note: string) => w.insert('lease_rent_schedule', { lease_id: leaseId, effective_start: s.from, effective_end: s.to, base_rent_monthly: dollars(s.cents), source: 'manual', note })
+const insertRent = (w: Writer, leaseId: string, s: Seg, note: string): string => w.insert('lease_rent_schedule', { lease_id: leaseId, effective_start: s.from, effective_end: s.to, base_rent_monthly: dollars(s.cents), source: 'manual', note })
 
 export function insertNewLeaseCharges(w: Writer, leaseId: string, segs: Seg[], extras: Extra[], from: string, end: string): void {
   for (const s of segs) insertRent(w, leaseId, s, 'Loaded from company data')
@@ -106,29 +106,54 @@ export function insertNewLeaseCharges(w: Writer, leaseId: string, segs: Seg[], e
   for (const e of extras) if (e.type === 'other') w.insert('lease_recurring_charges', { lease_id: leaseId, type: 'other', description: e.description, amount_monthly: dollars(e.cents), effective_start: from, effective_end: end, source: 'manual' })
 }
 
-/** Changes what an existing lease bills from `cut` on. Rows that billed before then are kept as they are, or cut short and continued. */
-export function changeLeaseCharges(w: Writer, before: AppState, l: Lease, cut: string, end: string, change: { rent: Seg[] | null; extension: Seg[]; extras: Extra[] | null }): void {
+/**
+ * A lease that ends before the first bill a load may change. With no schedule at all, a repeated or catch-up run for a
+ * month it still covers would bill it from the rent on the lease. One row for its last day leaves the rest of that month
+ * without a rent, which billing refuses, and leaves the lease able to be extended. A last day on the 1st is a whole
+ * month's worth by itself, so that row is retired at once: a schedule with no live rent bills nothing either.
+ */
+export function neverBills(w: Writer, leaseId: string, end: string, cents: number): void {
+  const id = insertRent(w, leaseId, { from: end, to: end, cents }, 'Rent at the end of the term. Billed before this lease was loaded, not here.')
+  if (end.endsWith('-01')) w.update('lease_rent_schedule', id, { superseded_at: 'now' })
+}
+
+/** Changes what an existing lease bills from `cut` on. `was` is the term the app had: a day before `cut` that only the new
+ * term covers gets no rent, so no earlier month can bill because of it. Rows that billed before then are kept as they are, or cut short and continued. */
+export function changeLeaseCharges(w: Writer, before: AppState, l: Lease, cut: string, end: string, was: { start: string; end: string }, change: { rent: Seg[] | null; extension: Seg[]; extras: Extra[] | null }): void {
   const app = appTerms(before, l, cut)
   const from = maxDate(cut, l.start_date)
   const stop = addDays(cut, -1)
-  const keepPast = (r: RentRow | RecurringRow, table: string) => {
+  const keepPast = (r: RecurringRow) => {
     if (r.effective_end < cut) return
-    w.update(table, r.id, { superseded_at: 'now' })
+    w.update('lease_recurring_charges', r.id, { superseded_at: 'now' })
     if (r.effective_start >= cut) return
     const { id: _id, superseded_at: _s, ...rest } = r
-    w.insert(table, { ...rest, effective_end: stop })
+    w.insert('lease_recurring_charges', { ...rest, effective_end: stop })
   }
+  // A rent row's days before `cut`, less those that only the new term would bill.
+  const billedPast = (r: RentRow) => clip([{ from: r.effective_start, to: r.effective_end, cents: 0 }], l.start_date < was.start ? was.start : r.effective_start, end > was.end ? minDate(stop, was.end) : stop)[0]
+  const retire = (r: RentRow, future: boolean) => {
+    const past = billedPast(r)
+    const later = future ? clip([{ from: r.effective_start, to: r.effective_end, cents: 0 }], cut, r.effective_end)[0] : undefined
+    w.update('lease_rent_schedule', r.id, { superseded_at: 'now' })
+    const { id: _id, superseded_at: _s, ...rest } = r
+    for (const p of [past, later]) if (p) w.insert('lease_rent_schedule', { ...rest, effective_start: p.from, effective_end: p.to })
+  }
+  const reachesBack = (r: RentRow) => { const p = billedPast(r); return r.effective_start < cut && (!p || p.from !== r.effective_start || p.to !== minDate(stop, r.effective_end)) }
   if (!app.scheduled) {
-    const past = minDate(stop, l.end_date)
-    if (l.start_date <= past) insertRent(w, l.id, { from: l.start_date, to: past, cents: toCents(l.base_rent_monthly) }, 'Rent before the company data load')
+    const past = minDate(stop, was.end)
+    if (was.start <= past) insertRent(w, l.id, { from: was.start, to: past, cents: toCents(l.base_rent_monthly) }, 'Rent before the company data load')
     for (const s of clip([...(change.rent ?? app.segs), ...(change.rent ? [] : change.extension)], from, end)) insertRent(w, l.id, s, change.rent ? 'Loaded from company data' : 'Rent when company data was loaded')
   } else if (change.rent) {
-    for (const r of app.live) keepPast(r, 'lease_rent_schedule')
+    for (const r of app.live) if (r.effective_end >= cut || reachesBack(r)) retire(r, false)
     for (const s of clip(change.rent, from, end)) insertRent(w, l.id, s, 'Loaded from company data')
-  } else for (const s of change.extension) insertRent(w, l.id, s, 'Loaded from company data')
+  } else {
+    for (const r of app.live) if (reachesBack(r)) retire(r, true)
+    for (const s of change.extension) insertRent(w, l.id, s, 'Loaded from company data')
+  }
 
   if (change.extras) {
-    for (const r of app.rec) if (r.type === 'cam_estimate' || r.type === 'other') keepPast(r, 'lease_recurring_charges')
+    for (const r of app.rec) if (r.type === 'cam_estimate' || r.type === 'other') keepPast(r)
     const cam = change.extras.find((e) => e.type === 'cam_estimate')?.cents ?? 0
     const flat = toCents(l.cam_estimate_monthly)
     if (app.cam.length === 0 && (l.start_date >= cut || cam === flat)) {

@@ -13,7 +13,7 @@ import { billsFor, type Bill } from './billing-effect'
 import { COLUMNS, type FileKind, type FileRow, type ParsedFiles, type Source, type Value } from './files'
 import { attachConflicts, group, type Decision, type Decisions, type Dispute, type Group, type LooseConflict } from './groups'
 import {
-  addDays, appTerms, changeLeaseCharges, clip, EXTRA_COLUMNS, extrasFromFiles, insertNewLeaseCharges, maxDate, minDate, rentFromFiles, sameSegs, say, sayExtras, saySegs, toCents, totalOf, unbillableMonth, usd,
+  addDays, appTerms, changeLeaseCharges, clip, EXTRA_COLUMNS, extrasFromFiles, insertNewLeaseCharges, maxDate, minDate, neverBills, rentFromFiles, sameSegs, say, sayExtras, saySegs, toCents, totalOf, unbillableMonth, usd,
   type FileStep, type Seg,
 } from './lease-rent'
 import { compact, nameKey, nearName, nearPlace, placeKey, sameName, unitKey, unitPart, type NameKey } from './match'
@@ -74,6 +74,8 @@ const RENT_TYPES: [RegExp, string][] = [[/^(nnn|triple|net)/i, 'nnn'], [/^(mg|mo
 const RENT_WORDS: Record<string, string> = { nnn: 'NNN', gross: 'Gross', modified_gross: 'Modified gross' }
 /** The app has one due day and one late fee for every lease (billing.ts, cron.ts). */
 const TERM_ONLY = 'Kept as a lease term to read. Billing still uses the app’s own due day and late fee.'
+const PORTAL = 'The tenant in the app has a portal login. Whoever uses it will see every lease, bill and payment kept under this tenant, so match them only if they are the same tenant.'
+const MONTHLY = /month.?to.?month|month.?by.?month|\bmtm\b|\bm2m\b/i
 const mapWord = (list: [RegExp, string][], v: string | null) => (v === null ? null : list.find(([re]) => re.test(v))?.[1] ?? null)
 
 export function planCompanyData(parsed: ParsedFiles, state: AppState, decisions: Decisions, today: string): Plan {
@@ -243,11 +245,16 @@ function build(parsed: ParsedFiles, state: AppState, decisions: Decisions, today
       w.log('gl_entities', ref.id, 'added', { name, accounting_basis: basis, ...d }, g.sources)
     }
   }
+  /** The first list that holds anything decides; two different records in it are not chosen between. */
+  const pickRef = (lists: { ref: Ref }[][]): Ref | 'several' | null => {
+    const refs = new Set(lists.find((l) => l.length)?.map((e) => e.ref))
+    return refs.size > 1 ? 'several' : [...refs][0] ?? null
+  }
   const companyRef = (name: string | null): Ref | null => {
     if (!name) return null
     const k = nameKey(name)
-    const at = companyRefs.find((e) => e.k.full === k.full) ?? companyRefs.find((e) => sameName(e.k, k))
-    if (at) return at.ref
+    const at = pickRef([companyRefs.filter((e) => e.k.full === k.full), companyRefs.filter((e) => sameName(e.k, k))])
+    if (at) return at === 'several' ? { id: null, record: null, label: name } : at
     const app = companyKeys.filter((e) => sameName(e.k, k))
     return app.length === 1 ? { id: app[0].x.id, record: null, label: app[0].x.name } : { id: null, record: null, label: name }
   }
@@ -418,7 +425,7 @@ function build(parsed: ParsedFiles, state: AppState, decisions: Decisions, today
 
   // ── tenants ──
   const tenantKeys = state.tenants.map((x) => ({ x, keys: [x.name, x.legal_name, x.dba].filter((n): n is string => !!n).map(nameKey) }))
-  const tenantRefs: { k: NameKey; ref: Ref }[] = []
+  const tenantRefs: { k: NameKey; ref: Ref; legal: boolean }[] = []
   const keyOfTenant = new Map<Group, NameKey>(tenants.map((g) => [g, nameKey(String(g.cells.tenant ?? ''))]))
   const isTenant = (g: Group, t: (typeof tenantKeys)[number]) => {
     const names = [keyOfTenant.get(g)!, ...(g.cells.legal_name ? [nameKey(String(g.cells.legal_name))] : [])]
@@ -437,14 +444,19 @@ function build(parsed: ParsedFiles, state: AppState, decisions: Decisions, today
     const held = mine.flatMap((l) => { const u = unitRef(String(l.cells.property ?? ''), String(l.cells.unit ?? '')); return u?.id ? openOn(u.id).map((a) => ({ l, a })) : [] })
     let exact = tenantKeys.filter((t) => isTenant(g, t)).map((t) => t.x)
     if (exact.length > 1) { const here = exact.filter((t) => held.some((h) => h.a.tenant_id === t.id)); if (here.length === 1) exact = here }
+    // The same name on leases at no property in common: perhaps two businesses, and one login must not open both.
+    const at = new Set(mine.map((l) => propertyRef(str(l.cells.property))?.id))
+    const theirs = exact.length === 1 ? state.leases.filter((l) => l.tenant_id === exact[0].id).map((l) => state.units.find((u) => u.id === l.unit_id)?.property_id) : []
+    const apart = mine.length > 0 && theirs.length > 0 && !theirs.some((x) => at.has(x))
     // The same suite on the same dates under another name: renamed, or replaced? Only a person knows.
     const renamed = held.filter(({ l, a }) => a.start_date === l.cells.start || a.end_date === l.cells.end).map(({ a }) => state.tenants.find((t) => t.id === a.tenant_id)).filter((t): t is Tenant => !!t && !sureTenants.has(t.id))
     const near = exact.length ? [] : claimNear('tenant', [...new Set([...renamed, ...tenantKeys.filter((t) => !sureTenants.has(t.x.id) && t.keys.some((n) => nearName(n, k))).map((t) => t.x)])])
     const m = resolve(r, g, exact, near, (t) => { const l = state.leases.find((x) => x.tenant_id === t.id && x.status === 'active'); const u = l && state.units.find((x) => x.id === l.unit_id); return `${t.name}${u ? `, unit ${u.suite}, ${state.properties.find((p) => p.id === u.property_id)?.name ?? ''}` : ''}` },
-      renamed.length && !exact.length ? `The app has ${renamed[0].name} in this tenant's unit on the same lease dates. Is it the same tenant under a new name?` : exact.length > 1 ? 'The app has more than one tenant with this name. Which one is it?' : 'The app has a tenant with a similar name. Is it this one?')
+      renamed.length && !exact.length ? `The app has ${renamed[0].name} in this tenant's unit on the same lease dates. Is it the same tenant under a new name?` : exact.length > 1 ? 'The app has more than one tenant with this name. Which one is it?' : apart ? 'The app has this name at another property. Is it the same tenant, or another one with the same name?' : 'The app has a tenant with a similar name. Is it this one?', { forceAsk: apart })
+    if (!m.hit && r.candidates.some((x) => state.tenants.find((t) => t.id === x.id)?.auth_user_id)) r.notes.push(PORTAL)
     const ref: Ref = { id: null, record: r, label: name }
-    tenantRefs.push({ k, ref })
-    if (cells.legal_name) tenantRefs.push({ k: nameKey(String(cells.legal_name)), ref })
+    tenantRefs.push({ k, ref, legal: false })
+    if (cells.legal_name) tenantRefs.push({ k: nameKey(String(cells.legal_name)), ref, legal: true })
     const guarantors = [...new Map(mine.map((l) => str(l.cells.guarantor)).filter((x): x is string => !!x).map((x) => [compact(x), x])).values()].join('; ') || null
     const specs = (t: Tenant | null): Spec[] => [
       { field: 'name', label: 'Name', file: name, app: t?.name ?? null, note: t ? 'Shown on statements and in the tenant portal.' : null },
@@ -459,6 +471,7 @@ function build(parsed: ParsedFiles, state: AppState, decisions: Decisions, today
       if (!claim(r, m.hit.id)) continue
       ref.id = m.hit.id
       const take = compare(r, g, specs(m.hit))
+      if (m.hit.auth_user_id && nameKey(m.hit.name).core !== k.core) r.notes.push(PORTAL)
       w.update('tenants', m.hit.id, take)
       if (r.loads) w.log('tenants', m.hit.id, 'changed', take, g.sources)
     } else if (m.fresh) {
@@ -472,11 +485,12 @@ function build(parsed: ParsedFiles, state: AppState, decisions: Decisions, today
       w.log('tenants', ref.id, 'added', row, g.sources)
     }
   }
-  const tenantRef = (name: string): Ref | null => {
+  const tenantRef = (name: string): Ref | 'several' | null => {
     const k = nameKey(name)
-    const at = tenantRefs.find((e) => e.k.full === k.full) ?? tenantRefs.find((e) => sameName(e.k, k))
-    if (at) return at.ref
+    const at = pickRef([false, true].flatMap((legal) => { const l = tenantRefs.filter((e) => e.legal === legal); return [l.filter((e) => e.k.full === k.full), l.filter((e) => sameName(e.k, k))] }))
+    if (at) return at
     const app = tenantKeys.filter((t) => t.keys.some((n) => sameName(n, k)))
+    if (app.length > 1) return 'several'
     return app.length === 1 ? { id: app[0].x.id, record: null, label: app[0].x.name } : null
   }
 
@@ -498,13 +512,15 @@ function build(parsed: ParsedFiles, state: AppState, decisions: Decisions, today
     if (g.errors.length) { r.problems = [...g.errors]; r.status = 'refused'; continue }
     const picks = pickNeeded(g)
     if (g.unsettled && picks.length) { r.ask = true; r.problems.push(`The papers disagree about the ${picks.map((p) => p.label).join(', ')}. Choose the right one.`) } else if (g.unsettled) { r.ask = true; r.problems.push('The papers disagree about where or who this is. Read the note, then say to load it.') }
-    const [from, to] = [str(cells.start), str(cells.end)]
+    const from = str(cells.start)
+    let to = str(cells.end)
     if (from && to && to < from) { refuse(r, `The lease ends (${say(to)}) before it starts (${say(from)}).`); continue }
     const pid = needProperty(r, place)
     if (!pid) continue
     const unit = unitRef(place, suite)
     if (!unit) { refuse(r, `The unit “${suite}” is not in the files and not in the app at ${place}.`); continue }
     const tenant = tenantRef(who)
+    if (tenant === 'several') { refuse(r, `“${who}” could be more than one tenant. Write the full name, as tenants.csv has it.`); continue }
     if (!tenant) { refuse(r, `The tenant “${who}” is not in the files and not in the app.`); continue }
     if (!unit.id || !tenant.id) { r.status = 'cannot_match'; r.can_be_new = false; r.problems.push(`Waits for the ${!unit.id ? `unit ${unit.label}` : `tenant ${tenant.label}`} above.`); continue }
 
@@ -652,7 +668,8 @@ function build(parsed: ParsedFiles, state: AppState, decisions: Decisions, today
         const newRent = take.rent !== undefined ? rentSegs : null
         const newExtras = take.extras !== undefined ? extras : null
         const flatIsEnough = !app.scheduled && l.end_date >= addDays(cut, -1) && extension.every((s) => s.cents === toCents(l.base_rent_monthly))
-        if (newRent || newExtras || (grown && !flatIsEnough)) changeLeaseCharges(w, state, { ...l, start_date: newStart }, cut, end, { rent: newRent, extension: newRent || !grown ? [] : extension, extras: newExtras })
+        const earlier = take.start_date !== undefined && newStart < l.start_date && newStart < cut
+        if (newRent || newExtras || (grown && !flatIsEnough) || earlier) changeLeaseCharges(w, state, { ...l, start_date: newStart }, cut, end, { start: l.start_date, end: l.end_date }, { rent: newRent, extension: newRent || !grown ? [] : extension, extras: newExtras })
         w.update('leases', l.id, row)
         const stuck = (newRent || newExtras || grown || take.start_date !== undefined) ? unbillableMonth(w.after, l.id, cut) : null
         if (stuck) stuckLeases.set(g.key, stuck)
@@ -678,13 +695,23 @@ function build(parsed: ParsedFiles, state: AppState, decisions: Decisions, today
       { field: 'proportionate_share_pct', label: 'Share of costs', file: share || null, app: null, show: (v) => `${+(Number(v) * 100).toFixed(4)}%` },
       { field: 'late_fee', label: 'Late fee', file: late, app: null, note: TERM_ONLY }, { field: 'due_day', label: 'Due day', file: due, app: null, note: TERM_ONLY },
     ])
+    // A month-to-month tenant has no end date and the app needs one: a year of bills, if a person agrees, with the
+    // lease listed as expiring 90 days before.
+    const ask: string[] = []
+    if (from && !to && !g.disputes.some((x) => x.column === 'end') && MONTHLY.test(`${statusText ?? ''} ${cells.lease_type ?? ''}`)) {
+      to = addDays(`${Number(cut.slice(0, 4)) + 1}${cut.slice(4)}`, -1)
+      const until = to
+      r.fields.splice(1, 0, { field: 'end_date', label: 'Bills to', app: null, file: say(until), status: 'new', use: 'file', blocked: null, note: null })
+      ask.push(`Month to month, so there is no end date, and the app needs one. If you add it, it bills until ${say(until)}. It is listed as expiring 90 days before, so you can extend it. For another day, put it in the end column.`)
+      if (from > until) { refuse(r, 'It starts more than a year from now. Give it an end date.'); continue }
+    }
     if (!from || !to) {
       if (g.unsettled) continue
-      refuse(r, `The files have no ${!from ? 'start' : 'end'} date for this lease, and the app needs one.${!to ? ' For a month-to-month tenant, enter the lease by hand with the end date you want billed to.' : ''}`)
+      refuse(r, `The files have no ${!from ? 'start' : 'end'} date for this lease, and the app needs one.${!to ? ' If it is month to month, write month to month in the status column.' : ''}`)
       continue
     }
-    const twin = spans.find((x) => x.g !== g && x.u === unitAt(place, suite) && x.s && x.e && x.s <= to && x.e >= from)
-    if (twin) { refuse(r, `The files have two leases on this unit at the same time: this one and ${String(twin.g.cells.tenant)} (${say(twin.s!)} to ${say(twin.e!)}).`); continue }
+    const twin = spans.find((x) => x.g !== g && x.u === unitAt(place, suite) && x.s && x.s <= to! && (x.e ?? '9999-12-31') >= from)
+    if (twin) { refuse(r, `The files have two leases on this unit at the same time: this one and ${String(twin.g.cells.tenant)} (${say(twin.s!)} to ${twin.e ? say(twin.e) : 'no end'}).`); continue }
     const onIt = w.after.leases.filter((o) => o.unit_id === unit.id && (o.status === 'active' || o.status === 'pending'))
     const inWay = onIt.find((o) => o.start_date <= to && o.end_date >= from)
     if (inWay) { refuse(r, `${tenantName(inWay.tenant_id)} already has a lease on this unit from ${say(inWay.start_date)} to ${say(inWay.end_date)}. End that lease first, then load this one.`); continue }
@@ -700,11 +727,11 @@ function build(parsed: ParsedFiles, state: AppState, decisions: Decisions, today
     r.fields.splice(2, 0, { field: 'rent', label: bills ? `Rent from ${say(begin)}` : 'Rent', app: null, file: segs.length ? saySegs(segs) : base !== null ? usd(base) : usd(nowStep?.cents ?? 0), status: 'new', use: 'file', blocked: null, note: null },
       ...(extras ? [{ field: 'extras', label: 'Charges on top of rent', app: null, file: sayExtras(extras), status: 'new' as const, use: 'file' as const, blocked: null, note: null }] : []))
     if (from < begin && bills) r.notes.push(`Billing starts ${say(begin)}. Nothing earlier is billed.`)
-    if (!bills) r.notes.push('Past its end date, so the app will list it and not bill it until someone sets the terms.')
+    if (!bills) r.notes.push(to < today ? 'Past its end date, so the app will list it and not bill it until someone sets the terms.' : `It ends ${say(to)}, before the first bill a load can change, so nothing is billed.`)
     const later = onIt.some((o) => o.status === 'active')
     const status = from > today || later ? 'pending' : 'active'
     if (later) r.notes.push('The unit’s earlier lease has ended but is still open. The next billing run closes it and starts this one.')
-    if (g.unsettled) { r.loads = picks.length === 0 && decided(g).load === true; if (!r.loads) continue } else if (!agreed(r, g)) continue
+    if (g.unsettled) { r.loads = picks.length === 0 && decided(g).load === true; if (!r.loads) continue } else if (!agreed(r, g, ask)) continue
     const today0 = segs[0]?.cents ?? base ?? 0
     const cam = extras?.find((e) => e.type === 'cam_estimate')?.cents ?? 0
     const unknownType = rentType === null
@@ -715,7 +742,7 @@ function build(parsed: ParsedFiles, state: AppState, decisions: Decisions, today
       ...(unknownType ? { cam_reconciled: false, cam_exclusion_reason: 'Lease type not known when it was loaded' } : {}),
     })
     leaseRefs.get(compact(String(cells.lease_key)))!.id = id
-    if (bills) insertNewLeaseCharges(w, id, segs, extras ?? [], begin, to)
+    if (bills) insertNewLeaseCharges(w, id, segs, extras ?? [], begin, to); else neverBills(w, id, to, base ?? nowStep?.cents ?? 0)
     const stuck = unbillableMonth(w.after, id, cut)
     if (stuck) stuckLeases.set(g.key, stuck)
     w.insert('renewals', { lease_id: id, expiration_date: to, status: 'tracking' })
@@ -955,6 +982,7 @@ function build(parsed: ParsedFiles, state: AppState, decisions: Decisions, today
     const [before, after, was, is] = [b1.get(ref.id) ?? none, a1.get(ref.id) ?? none, b0.get(ref.id) ?? none, a0.get(ref.id) ?? none]
     ref.record.bill = { month: next, before: before.cents, after: after.cents, lines: after.lines, why: after.cents === 0 ? after.why : null, this_month: was.cents === is.cents ? null : { month: today.slice(0, 7), before: was.cents, after: is.cents } }
   }
+  for (const l of state.leases) if (l.autopay_enabled) for (const ref of leaseRefs.values()) if (ref.id === l.id && ref.record.bill!.before !== ref.record.bill!.after) ref.record.notes.push('This tenant pays by autopay, so the next automatic draw follows the new bill. Tell them first.')
   const labelLease = (l: Lease) => { const u = w.after.units.find((x) => x.id === l.unit_id); return `${tenantName(l.tenant_id)}, unit ${u?.suite ?? '?'}, ${w.after.properties.find((p) => p.id === u?.property_id)?.name ?? ''}` }
   const other = w.after.leases.filter((l) => !shown.has(l.id) && (b1.get(l.id)?.cents ?? 0) !== (a1.get(l.id)?.cents ?? 0)).map((l) => ({ label: labelLease(l), before: b1.get(l.id)?.cents ?? 0, after: a1.get(l.id)?.cents ?? 0 }))
   const sum = (m: Map<string, Bill>) => [...m.values()].reduce((n, x) => n + x.cents, 0)
