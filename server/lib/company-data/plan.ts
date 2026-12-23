@@ -591,7 +591,9 @@ function build(parsed: ParsedFiles, state: AppState, decisions: Decisions, today
 
     // Match: this tenant's open lease on this unit; else an open lease of theirs elsewhere here that the files never mention.
     const theirs = state.leases.filter((l) => l.tenant_id === tenant.id && (l.status === 'active' || l.status === 'pending' || (term.ended && l.unit_id === unit.id && from && to && l.start_date <= to && l.end_date >= from)) && !matchedLeases.has(l.id))
-    const onUnit = theirs.filter((l) => l.unit_id === unit.id)
+    // A term that ended is not the lease another row describes from its first day: answering that it ended would end that one.
+    const current = (l: Lease) => term.ended && spans.some((x) => x.g !== g && x.u === unitAt(place, suite) && x.s === l.start_date && (x.e ?? '9999-12-31') >= today && sameName(nameKey(String(x.g.cells.tenant ?? '')), nameKey(who)))
+    const onUnit = theirs.filter((l) => l.unit_id === unit.id && !current(l))
     const meets = onUnit.filter((l) => from && to ? l.start_date <= to && l.end_date >= from : true)
     const sameStart = meets.filter((l) => l.start_date === from)
     const exact = sameStart.length === 1 ? sameStart : meets
@@ -661,7 +663,7 @@ function build(parsed: ParsedFiles, state: AppState, decisions: Decisions, today
       const startOk = from !== null && wants('start_date') && !unpicked('start')
       const lastDay = to !== null && to < l.end_date ? to : l.end_date
       const closed = l.status === 'expired' || l.status === 'terminated'
-      const overBlocked = !term.ended || closed ? null : l.status !== 'active' ? 'The app has not started this lease. Change it on its own page.' : lastDay >= today ? 'Its end date has not passed.' : unpicked('end')
+      const overBlocked = !term.ended || closed ? null : l.status !== 'active' ? 'The app has not started this lease. Change it on its own page.' : lastDay >= today ? 'Its end date has not passed.' : lastDay < (startOk ? from! : l.start_date) ? 'It would end before it starts.' : unpicked('end')
       const isOver = term.ended && !closed && !overBlocked && wants('status')
       // Saying it ended is saying when.
       if (isOver && l.end_date >= today) decisions = { ...decisions, [g.key]: { ...d, fields: { ...d.fields, end_date: 'file' } } }
@@ -756,9 +758,9 @@ function build(parsed: ParsedFiles, state: AppState, decisions: Decisions, today
         if (stuck) stuckLeases.set(g.key, stuck)
         if (take.end_date !== undefined) {
           const renewal = state.renewals.find((x) => x.lease_id === l.id)
-          if (renewal) w.update('renewals', renewal.id, { expiration_date: end }); else if (!isOpenEnd(end)) w.insert('renewals', { lease_id: l.id, expiration_date: end, status: 'tracking' })
+          if (renewal) w.update('renewals', renewal.id, { expiration_date: end }); else if (!isOpenEnd(end) && !isOver) w.insert('renewals', { lease_id: l.id, expiration_date: end, status: 'tracking' })
           const expiry = state.criticalDates.find((x) => x.lease_id === l.id && x.kind === 'expiration' && x.source === 'derived')
-          if (expiry) w.update('lease_critical_dates', expiry.id, { critical_date: end }); else if (!isOpenEnd(end)) w.insert('lease_critical_dates', { lease_id: l.id, provision_id: null, critical_date: end, kind: 'expiration', description: 'Lease expiration', source: 'derived' })
+          if (expiry) w.update('lease_critical_dates', expiry.id, { critical_date: end }); else if (!isOpenEnd(end) && !isOver) w.insert('lease_critical_dates', { lease_id: l.id, provision_id: null, critical_date: end, kind: 'expiration', description: 'Lease expiration', source: 'derived' })
         }
         // A reminder only where the rent moves, not where the same rent carries on.
         const rentBefore = (newRent ? app.segs[0] : app.segs.at(-1))?.cents ?? toCents(l.base_rent_monthly)

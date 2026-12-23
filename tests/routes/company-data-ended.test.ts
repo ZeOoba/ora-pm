@@ -114,6 +114,33 @@ describe('a lease the app has as active and the file calls ended', () => {
     expect(await rows(`SELECT l.status FROM leases l WHERE unit_id = '${uid(3, 0)}' ORDER BY start_date`)).toEqual([{ status: 'expired' }, { status: 'active' }])
     expect(await rows(`SELECT status FROM units WHERE id = '${uid(3, 0)}'`)).toEqual([{ status: 'occupied' }])
   })
+  it('a month-to-month lease that ended is not put up for renewal', async () => {
+    await sb.pg.exec(`UPDATE leases SET end_date = '2099-12-31' WHERE id = '${uid(5, 0)}'`)
+    const f = endedFile(0)
+    await load(f, { [lease(await preview(f), 0).key]: { fields: { status: 'file' } } })
+    expect(await now()).toEqual([{ status: 'expired', e: monthEnd(-2), unit: 'vacant' }])
+    expect(await rows(`SELECT id FROM renewals WHERE lease_id = '${uid(5, 0)}'`)).toEqual([])
+    expect(await rows(`SELECT id FROM lease_critical_dates WHERE lease_id = '${uid(5, 0)}'`)).toEqual([])
+  })
+  it.each(['first', 'last'])('an old term listed %s, ending the day the current one starts: only the current one is the app’s lease', async (order) => {
+    await sb.pg.exec(`UPDATE leases SET start_date = '${monthStart(-1)}' WHERE id = '${uid(5, 0)}'`)
+    const f = only(0)
+    const current = f.leases[0]
+    const old = { ...current, lease_key: 'old', end: monthStart(-1), status: 'ended' }
+    current.start = monthStart(-1)
+    f.leases = order === 'first' ? [old, current] : [current, old]
+    const both = (await preview(f)).records.filter((x) => x.kind === 'lease')
+    // Asked to end, it would have ended the tenant who is still there.
+    expect(both.flatMap((r) => r.fields).filter((x) => x.field === 'status')).toEqual([])
+    expect(both.find((r) => r.sources.length && r.fields.some((x) => x.field === 'start_date' && x.status === 'same'))).toMatchObject({ bill: { after: 180000 } })
+  })
+  it('a term that ended before the app’s lease starts cannot end that lease', async () => {
+    await sb.pg.exec(`UPDATE leases SET start_date = '${monthStart(-1)}' WHERE id = '${uid(5, 0)}'`)
+    const f = endedFile(0)
+    const p = await preview(f, { [lease(await preview(f), 0).key]: { as: uid(5, 0), fields: { status: 'file' } } })
+    expect(field(p, 0, 'status')).toMatchObject({ use: 'keep', blocked: 'It would end before it starts.' })
+    expect(lease(p, 0).loads).toBe(false)
+  })
   it('the database lets a load end a lease only after its last day, and set no other status', async () => {
     const call = async (id: string, row: object) => (await sb.pg.query<{ s: string }>('SELECT company_load_state() s').then(async ({ rows: [{ s }] }) => sb.pg.query('SELECT apply_company_load($1::jsonb)', [JSON.stringify({ state: s, loaded_by: 'x@example.com', plan_hash: 'a'.repeat(64), files: [], items: [], ops: [{ op: 'update', table: 'leases', id, row }] })]).then(() => 'ok', (e: Error) => e.message)))
     expect(await call(uid(5, 0), { status: 'expired' })).toMatch(/may not write leases.status/)
