@@ -1,7 +1,9 @@
 import { Hono } from 'hono'
 import { getDb } from '../db/client'
-import { ChargeInsertSchema } from '../lib/schemas'
+import type { Context } from 'hono'
+import { ChargeInsertSchema, ChargeVoidPreviewSchema, ChargeVoidSchema } from '../lib/schemas'
 import { dbError } from '../lib/api-error'
+import { glRuleMessage } from '../lib/gl'
 import { parseListQuery, listErrorResponse } from '../lib/list-query'
 
 type Env = { SUPABASE_URL: string; SUPABASE_SERVICE_ROLE_KEY: string }
@@ -19,7 +21,7 @@ chargesRouter.get('/', async (c) => {
     defaultSort: 'charge_date',
     defaultDir: 'desc',
   })
-  const base = db.from('charges').select('*, leases(tenant_id, tenants(name))', { count: 'exact' })
+  const base = db.from('charges').select('*, leases(tenant_id, tenants(name)), charge_voids(voided_by)', { count: 'exact' })
   const { data, error, count, status: httpStatus } = await (leaseId ? base.eq('lease_id', leaseId) : base)
     .order(lq.sort, { ascending: lq.ascending })
     .order('id')
@@ -55,20 +57,57 @@ chargesRouter.post('/', async (c) => {
         + 'Post an adjustment as type "other" instead.',
     }, 422)
   }
+  // Work-order chargebacks are posted only from the work order (0048); a hand-made key would block one.
+  if (parsed.data.idempotency_key?.startsWith('work_order:')) {
+    return c.json({ error: 'Repair charges are added from the work order itself.' }, 422)
+  }
   const idempotencyKey = parsed.data.idempotency_key ?? `manual:${crypto.randomUUID()}`
   const { data, error } = await db
     .from('charges')
     .insert({ ...parsed.data, idempotency_key: idempotencyKey })
     .select()
     .single()
+  // Each key is taken once: a retry after a lost answer, or a second correction of one voided charge (0058).
+  if (error?.code === '23505' && parsed.data.idempotency_key) return c.json({ error: 'This charge was already added. Nothing was added twice.' }, 409)
   if (error) return dbError(c, error, 'Failed to create charge')
   return c.json({ data }, 201)
 })
 
+// ── Void (0058) ────────────────────────────────────────────────────────────────────────────────
+// One database function decides, checks that nothing changed since the preview, and voids, all or nothing.
+type Ctx = Context<{ Bindings: Env }>
+async function body(c: Ctx): Promise<unknown> {
+  try { return await c.req.json() } catch { return undefined }
+}
+function voidError(c: Ctx, err: { message: string; code?: string }, publicMsg: string) {
+  const rule = glRuleMessage(err)
+  return rule ? c.json({ error: rule }, err.code === 'P0002' ? 404 : err.code === '23505' ? 409 : 422) : dbError(c, err, publicMsg)
+}
+
+/** What voiding these charges would do. Reads only (POST because the list can be long). */
+chargesRouter.post('/void/preview', async (c) => {
+  const p = ChargeVoidPreviewSchema.safeParse(await body(c))
+  if (!p.success) return c.json({ error: 'Choose between 1 and 200 charges' }, 422)
+  const { data, error } = await getDb(c.env).rpc('charge_void_preview', { p_charge_ids: p.data.charge_ids, p_fee_ids: p.data.late_fee_ids })
+  if (error) return voidError(c, error, 'Failed to check these charges')
+  return c.json({ data })
+})
+
+chargesRouter.post('/void', async (c) => {
+  const by = c.get('adminEmail')
+  if (!by) return c.json({ error: 'Voiding a charge needs an admin email on the session' }, 403)
+  const p = ChargeVoidSchema.safeParse(await body(c))
+  if (!p.success) return c.json({ error: 'Choose the charges, look at the preview, and say why in up to 500 characters' }, 422)
+  const { data, error } = await getDb(c.env).rpc('void_charges', {
+    p_charge_ids: p.data.charge_ids, p_fee_ids: p.data.late_fee_ids, p_token: p.data.token, p_reason: p.data.reason, p_by: by,
+  })
+  if (error) return voidError(c, error, 'Failed to void. Nothing was changed')
+  return c.json({ data })
+})
+
 // DELETE is NOT the void path. Voiding (voided_at + void_reason, migration 0016) keeps the row as
-// an audit record and is reversible; deletion is neither. Auto charges stay undeletable — the
-// OI-278 population was retired via migration 0017's guarded UPDATE, and any future void action
-// should set the two columns, never call this route. Already-voided charges are undeletable too
+// an audit record; deletion does not. Auto charges stay undeletable — the OI-278 population was
+// retired via migration 0017's guarded UPDATE, and POST /void above sets the two columns. Already-voided charges are undeletable too
 // (OI-310), so the audit record a void creates cannot be erased through this door.
 chargesRouter.delete('/:id', async (c) => {
   const db = getDb(c.env)
@@ -97,7 +136,11 @@ chargesRouter.delete('/:id', async (c) => {
   if (camGuard.kind === 'db_error') return dbError(c, camGuard.error, 'Failed to load CAM reconciliation')
   if (camGuard.kind === 'refuse') return c.json({ error: camGuard.reason }, camGuard.status)
   const { error } = await db.from('charges').delete().eq('id', c.req.param('id'))
-  if (error) return dbError(c, error, 'Failed to delete charge')
+  if (error) {
+    // The ledger's and the work order's own refusals (0028, 0048) say what to do instead.
+    const rule = glRuleMessage(error)
+    return rule ? c.json({ error: rule }, 409) : dbError(c, error, 'Failed to delete charge')
+  }
   return c.json({ success: true })
 })
 
@@ -117,8 +160,8 @@ type CamGuard =
 // would otherwise reach the uuid column filter and 500 (22P02) on every delete attempt (REFUTE D2).
 const CAM_KEY = /^cam_true_up:([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}):(\d{4})$/
 
-// There is no in-app void action yet (no route or UI writes voided_at); a void is a manual DB
-// operation, so the refusals say so instead of pointing at a button that does not exist (REFUTE D1).
+// The Void button refuses a CAM true-up (0058 V5), so for one of these a void is still a manual DB
+// operation, and the refusals say so instead of pointing at a button that would refuse (REFUTE D1).
 const VOID_HOW = 'Void the charge instead: an administrator sets voided_at and void_reason on it in the '
   + 'database (migration 0016). The charge stays on record as an audit row.'
 

@@ -5,6 +5,7 @@
 // autopay or balance code reads these tables. See supabase/migrations/0022_collections_workflow.sql.
 import { Hono, type Context } from 'hono'
 import { getDb } from '../db/client'
+import { ledgerToday } from '../lib/gl'
 import { dbError } from '../lib/api-error'
 import {
   CollectionsListQuerySchema,
@@ -13,7 +14,6 @@ import {
   PromiseInsertSchema,
   PromiseResolveSchema,
   isUuid,
-  todayUtc,
   withLapsed,
 } from '../lib/collections'
 
@@ -50,7 +50,7 @@ function list(kind: Kind) {
     const { data, error } = await q
     if (error) return dbError(c, error, `Failed to load ${kind}`)
     const rows = (data ?? []) as Record<string, unknown>[]
-    if (kind === 'promises') return c.json({ data: withLapsed(rows as (Record<string, unknown> & { status: string; promised_date: string })[], todayUtc()) })
+    if (kind === 'promises') return c.json({ data: withLapsed(rows as (Record<string, unknown> & { status: string; promised_date: string })[], ledgerToday()) })
     return c.json({ data: rows })
   }
 }
@@ -77,7 +77,7 @@ collectionsRouter.post('/promises', async (c) => {
     .select()
     .single()
   if (error) return dbError(c, error, 'Failed to record promise')
-  return c.json({ data: withLapsed([data as { status: string; promised_date: string }], todayUtc())[0] }, 201)
+  return c.json({ data: withLapsed([data as { status: string; promised_date: string }], ledgerToday())[0] }, 201)
 })
 
 collectionsRouter.post('/disputes', async (c) => {

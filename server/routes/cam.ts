@@ -1,11 +1,12 @@
-import { Hono } from 'hono'
+import { Hono, type Context } from 'hono'
 import { getDb } from '../db/client'
 import {
   assertBaseYearCategoriesMatch, assertCamReconciled, assertDenominatorCoversPool, assertNoStaleClosedLeases, assertValidCategories, calculateCAMTrueUp,
   chargeTypesToReview, computeCamPool, CAMTermsError, describeOtherCharges, EXPENSE_CATEGORIES, otherChargesToReview, overRecoveryWarningByCategory, peakConcurrentLeasedSF, poolExpensesLabel, poolForCategories,
   resolvePriorEstimates, resolveTenantShare, sameMonths, unbilledEstimateMonths, type CAMPool, type CAMRentType, type ExpenseCategory, type OtherCharge, type ResolvedShare,
 } from '../lib/cam'
-import { CamApproveSchema, CamCalculateSchema, CamPriorEstimatesSchema, CamRecoverableQuerySchema } from '../lib/schemas'
+import { CamApproveSchema, CamCalculateSchema, CamPriorEstimatesSchema, CamRecoverableQuerySchema, CamSettleSchema } from '../lib/schemas'
+import { glRuleMessage, isUuid, ledgerToday } from '../lib/gl'
 import { dbError } from '../lib/api-error'
 import { fetchAllPages, fetchChunked, POSTGREST_MAX_ROWS } from '../lib/postgrest-paging'
 
@@ -29,6 +30,57 @@ camRouter.get('/', async (c) => {
     .order('reconciliation_year', { ascending: false })
   if (error) return dbError(c, error, 'Failed to load CAM reconciliations')
   return c.json({ data })
+})
+
+// Reconciliations already billed whose costs have changed since (a voided or credited bill, a late one, an
+// edited expense). Billing is never undone by itself, so a person has to credit the tenants (0054, E5).
+camRouter.get('/changed-since-billed', async (c) => {
+  const { data, error } = await getDb(c.env).rpc('cam_billed_cost_changes')
+  if (error) return dbError(c, error, 'Failed to check billed reconciliations')
+  return c.json({ data })
+})
+
+// Settling one of those (0052): a reason and, when the tenant was credited or charged, that payment or charge.
+const settleError = (c: Context<{ Bindings: Env }>, error: PgErr, publicMsg: string) => {
+  const rule = glRuleMessage(error)
+  return rule ? c.json({ error: rule }, error.code === 'P0002' ? 404 : error.code === '23505' ? 409 : 422) : dbError(c, error, publicMsg)
+}
+
+camRouter.get('/changed-since-billed/settled', async (c) => {
+  const { data, error } = await getDb(c.env).rpc('cam_settled_cost_changes')
+  if (error) return dbError(c, error, 'Failed to load settled changes')
+  return c.json({ data })
+})
+
+camRouter.get('/changed-since-billed/:id/links', async (c) => {
+  const id = c.req.param('id')
+  if (!isUuid(id)) return c.json({ error: 'id must be a uuid' }, 422)
+  const { data, error } = await getDb(c.env).rpc('cam_settlement_links', { p_reconciliation_id: id })
+  if (error) return dbError(c, error, "Failed to load the tenant's account")
+  return c.json({ data })
+})
+
+camRouter.post('/changed-since-billed/settle', async (c) => {
+  const parsed = CamSettleSchema.safeParse(await c.req.json().catch(() => undefined))
+  if (!parsed.success) return c.json({ error: parsed.error.flatten().fieldErrors }, 422)
+  const by = c.get('adminEmail')
+  if (!by) return c.json({ error: 'Settling this requires an identified admin' }, 403)
+  const { reconciliation_ids, current_total, reason, link } = parsed.data
+  const { data, error } = await getDb(c.env).rpc('cam_settle_cost_changes', {
+    p_ids: reconciliation_ids, p_current_total: current_total, p_reason: reason, p_link_kind: link?.kind ?? null, p_link_id: link?.id ?? null, p_by: by,
+  })
+  if (error) return settleError(c, error, 'Failed to settle this')
+  return c.json({ data: { settled: data } })
+})
+
+camRouter.post('/changed-since-billed/settled/:id/undo', async (c) => {
+  const id = c.req.param('id')
+  if (!isUuid(id)) return c.json({ error: 'id must be a uuid' }, 422)
+  const by = c.get('adminEmail')
+  if (!by) return c.json({ error: 'Undoing this requires an identified admin' }, 403)
+  const { error } = await getDb(c.env).rpc('cam_undo_settlement', { p_id: id, p_by: by })
+  if (error) return settleError(c, error, 'Failed to undo this')
+  return c.json({ data: { ok: true } })
 })
 
 // Total recoverable expenses for a property/year. Computed here, not in the browser: GET /expenses
@@ -87,6 +139,9 @@ type PoolLeaseRow = {
   recoverable_categories: string[] | null
   cam_reconciled: boolean
   cam_exclusion_reason: string | null
+  /** Either one makes a gross lease pay part of the costs. */
+  base_year: number | string | null
+  expense_stop_amount: number | string | null
 }
 
 /** NUMERIC columns can arrive from PostgREST as strings; null stays null. A non-numeric value
@@ -141,7 +196,7 @@ async function loadCamPool(db: Db, propertyId: string, year: number): Promise<
     units.map((u) => u.id),
     UNIT_ID_CHUNK,
     (chunk) => db.from('leases')
-      .select('id, unit_id, status, start_date, end_date, rent_type, proportionate_share_pct, recoverable_categories, cam_reconciled, cam_exclusion_reason')
+      .select('id, unit_id, status, start_date, end_date, rent_type, proportionate_share_pct, recoverable_categories, cam_reconciled, cam_exclusion_reason, base_year, expense_stop_amount')
       .in('unit_id', chunk)
       .in('status', POOL_LEASE_STATUSES)
       .lte('start_date', `${year}-12-31`)
@@ -156,7 +211,7 @@ async function loadCamPool(db: Db, propertyId: string, year: number): Promise<
   // (REFUTE C4, 2026-11-10). A lease counts as holding over during `year` when its end_date is
   // before both today and the year's last day — which includes leases that ended before the year
   // began and so are not in the pool at all (they would otherwise vanish from the CAM page).
-  const today = new Date().toISOString().slice(0, 10)
+  const today = ledgerToday()
   const yearEnd = `${year}-12-31`
   const holdoverCutoff = today < yearEnd ? today : yearEnd
   const { data: heldOver, error: heldOverErr } = await fetchChunked<{ id: string; unit_id: string; end_date: string }>(
@@ -197,7 +252,7 @@ async function loadCamPool(db: Db, propertyId: string, year: number): Promise<
     // Runs after computeCamPool so a same-unit overlap (C4b) reports its more specific message.
     assertNoStaleClosedLeases(
       leases.filter((l) => pool.byLease[l.id] !== undefined).map((l) => ({ id: l.id, unit_id: unitLabel.get(l.unit_id) ?? l.unit_id, status: l.status, end_date: l.end_date })),
-      new Date().toISOString().slice(0, 10),
+      today,
     )
     // Ruling 2026-11-08: a denominator smaller than the SF leased on any day of the year means the
     // RSF (or a unit's SF) is wrong and every computed share is overstated — fail closed (422).
@@ -212,6 +267,11 @@ async function loadCamPool(db: Db, propertyId: string, year: number): Promise<
 /** Resolve one pool lease's Proportionate Share (see resolveTenantShare in server/lib/cam.ts). */
 function shareForPoolLease(pool: CAMPool, lease: PoolLeaseRow, denominatorRSF: number | null): ResolvedShare {
   const inPool = pool.byLease[lease.id]
+  // A size nobody has entered (0005, 0056) is not a share of nothing: that true-up would credit back every estimate.
+  if (inPool.sf === 0 && numOrNull(lease.proportionate_share_pct) === null && denominatorRSF !== null && lease.cam_reconciled !== false
+    && (lease.rent_type !== 'gross' || lease.base_year != null || lease.expense_stop_amount != null)) {
+    throw new CAMTermsError(`Lease ${lease.id}: its unit is 0 SF, so its share cannot be worked out. Enter the unit's square feet or the share the lease states, or mark the lease as not reconciled.`)
+  }
   return resolveTenantShare({
     leaseId: lease.id,
     statedPct: numOrNull(lease.proportionate_share_pct),
@@ -482,6 +542,9 @@ async function computeReconciliation(db: Db, lease_id: string, reconciliation_ye
   let total_property_recoverable_expenses: number
   try {
     total_property_recoverable_expenses = poolForCategories(recoverable.byCategory, recoverableCategories)
+    if (total_property_recoverable_expenses < 0) {
+      return refused(`Vendor credits dated in ${reconciliation_year} come to more than that year's shared costs, so tenants are owed money. Work out and credit their share by hand.`)
+    }
   } catch (err) {
     if (err instanceof CAMTermsError) return refused(err.message)
     throw err
@@ -1048,7 +1111,7 @@ camRouter.post('/:id/approve', async (c) => {
         .update({
           // The confirmation replaces the warning that asked for it.
           basis_warnings: [...now.warnings.filter((w) => w !== now.otherChargesWarning),
-            `${by} confirmed on ${new Date().toISOString().slice(0, 10)} that none of ${describeOtherCharges(now.otherCharges)} `
+            `${by} confirmed on ${ledgerToday()} that none of ${describeOtherCharges(now.otherCharges)} `
             + `was billed toward the expenses dated in ${r.reconciliation_year} (${now.poolExpenses}).`].join('\n'),
         })
         .eq('id', id)
@@ -1066,7 +1129,7 @@ camRouter.post('/:id/approve', async (c) => {
     p_id: id,
     p_true_up_amount: r.true_up_amount,
     p_share_basis: r.share_basis,
-    p_today: new Date().toISOString().slice(0, 10),
+    p_today: ledgerToday(), // the ledger refuses a charge dated after its own day
   })
   if (error || !data) {
     return dbError(c, error ?? { message: 'approve_cam_reconciliation returned no result' },

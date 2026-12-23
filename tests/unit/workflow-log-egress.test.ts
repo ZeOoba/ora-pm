@@ -60,6 +60,7 @@ describe('workflow log egress: the repo is clean', () => {
     expect(scan.workflows.length).toBeGreaterThanOrEqual(6)
     expect(scan.scripts).toEqual(expect.arrayContaining([
       'scripts/delinquency-backup.sh',
+      'scripts/maintenance-schedules.sh',
       'scripts/check-deploy-env.mjs',
       'scripts/check-migrations-applied.mjs',
       'scripts/branch-cleanup.mjs',

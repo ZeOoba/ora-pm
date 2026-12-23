@@ -1,0 +1,50 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>ORA PM trial version</title>
+<style>
+:root { color-scheme: light; }
+body { margin: 0; background: #FBF9F4; }
+#trial-loading { position: fixed; inset: 0; display: grid; place-content: center; justify-items: center; gap: 1rem; padding: 1.5rem; text-align: center; background: #FBF9F4; color: #1B2A4A; font: 1rem/1.5 system-ui, sans-serif; }
+#trial-loading h1 { margin: 0; font: 500 2rem/1.1 Georgia, serif; }
+#trial-loading p { margin: 0; max-width: 32rem; }
+#trial-loading a { color: inherit; }
+#trial-loading progress { width: min(18rem, 70vw); accent-color: #1B2A4A; }
+</style>
+</head>
+<body>
+<div id="trial-loading" role="status">
+  <h1>ORA PM trial version</h1>
+  <p>Sample company, invented numbers. Everything runs in this page.</p>
+  <progress id="trial-progress" max="1" value="0"></progress>
+  <p id="trial-status">Loading the app…</p>
+  <p><a href="index.html">Start page</a></p>
+</div>
+<div id="root"></div>
+<noscript><p>The trial version needs JavaScript.</p></noscript>
+<script>
+window.__trialFiles = /*TRIAL_FILES*/[];
+window.__trialSamples = /*TRIAL_SAMPLES*/[];
+window.__trialReceived = {};
+window.__trialData = function (name, base64) { window.__trialReceived[name] = base64; };
+window.__trialFail = function (message) {
+  var line = document.getElementById('trial-status'), bar = document.getElementById('trial-progress');
+  if (bar) bar.remove();
+  if (line) { line.textContent = message; line.setAttribute('role', 'alert'); }
+};
+// Everything downloads at once; the app waits for what it needs (demo/src/data.ts).
+window.__trialLoads = window.__trialFiles.map(function (f) {
+  return new Promise(function (resolve, reject) {
+    var s = document.createElement('script');
+    s.src = f.script; s.onload = resolve; s.onerror = function () { reject(new Error('could not load ' + f.script)); };
+    document.head.appendChild(s);
+  });
+});
+window.__trialLoads.forEach(function (p) { p.catch(function () {}); });
+</script>
+<style>/*APP_CSS*/</style>
+<script src="app.js" onerror="window.__trialFail('The trial version could not load its files. Reload the page to try again.')"></script>
+</body>
+</html>

@@ -1,3 +1,4 @@
+import { ledgerToday } from '../../server/lib/gl'
 import { describe, it, expect, vi, beforeEach } from 'vitest'
 import { createApp } from '../../server/index'
 import { pgTable, PG_MAX_ROWS, type Row, type Call } from '../fixtures/pg-table'
@@ -354,6 +355,9 @@ describe('POST /api/cron/critical-dates-alerts/ack (OI-321)', () => {
 })
 
 describe('POST /api/cron/delinquency-check', () => {
+  // OI-278: feed live. The lookup of returned payments (it starts with .in) finds none.
+  const feedLive = () => ({ select: () => ({ or: () => chainable([{ id: 'p' }]), in: () => chainable([]) }) })
+
   it('returns 401 without cron secret', async () => {
     const res = await app.request('/api/cron/delinquency-check', { method: 'POST' }, env)
     expect(res.status).toBe(401)
@@ -361,7 +365,7 @@ describe('POST /api/cron/delinquency-check', () => {
 
   it('returns email: null when no delinquent leases', async () => {
     mockFrom.mockImplementation((table: string) => {
-      if (table === 'payments') return chainable([{ id: 'p' }]) // OI-278: feed live
+      if (table === 'payments') return feedLive()
       return chainable([])
     })
 
@@ -378,7 +382,7 @@ describe('POST /api/cron/delinquency-check', () => {
   it('posts a late fee and returns a populated email digest, not a Resend call', async () => {
     let chargesCall = 0
     mockFrom.mockImplementation((table: string) => {
-      if (table === 'payments') return chainable([{ id: 'p' }]) // OI-278: feed live
+      if (table === 'payments') return feedLive()
       if (table === 'ar_ledger') return chainable([{ lease_id: 'lease_1', tenant_id: 't1', tenant_name: 'Acme', property_name: null, suite: '101', balance: 1200 }])
       if (table === 'charges') {
         chargesCall++
@@ -409,7 +413,7 @@ describe('POST /api/cron/delinquency-check', () => {
   it('does not double-post when a late fee already exists this period', async () => {
     let chargesCall = 0
     mockFrom.mockImplementation((table: string) => {
-      if (table === 'payments') return chainable([{ id: 'p' }]) // OI-278: feed live
+      if (table === 'payments') return feedLive()
       if (table === 'ar_ledger') return chainable([{ lease_id: 'lease_1', tenant_id: 't1', tenant_name: 'Acme', property_name: null, suite: '101', balance: 1200 }])
       // Call 1 (OI-234 recent-charges sum): only this month's $50 fee is newer than the cutoff, so
       // 1150 of the 1200 balance is overdue. Call 2 (existing-fee check): lease_1 already fee'd
@@ -458,7 +462,7 @@ describe('POST /api/cron/delinquency-check', () => {
 
     let chargesFromCalls = 0
     mockFrom.mockImplementation((table: string) => {
-      if (table === 'payments') return chainable([{ id: 'p' }]) // OI-278: feed live
+      if (table === 'payments') return feedLive()
       if (table === 'ar_ledger') return chainable(arRows)
       if (table === 'charges') {
         chargesFromCalls++
@@ -496,8 +500,8 @@ describe('POST /api/cron/delinquency-check', () => {
     const FEED_ABSENT_LEAD = 'PAYMENTS FEED ABSENT — delinquency not reliable; no late fees posted'
 
     function daysAgo(n: number): string {
-      const d = new Date()
-      d.setDate(d.getDate() - n)
+      const d = new Date(`${ledgerToday()}T00:00:00Z`)
+      d.setUTCDate(d.getUTCDate() - n)
       return d.toISOString().slice(0, 10)
     }
 
@@ -506,7 +510,7 @@ describe('POST /api/cron/delinquency-check', () => {
     // Minimal evaluator for the PostgREST logical-filter grammar the probe's `.or()` uses, so the
     // stub evaluates the handler's ACTUAL filter string against each fixture row rather than
     // re-implementing the predicate the test is supposed to be checking:
-    //   expr := and(expr,...) | or(expr,...) | col.eq.value | col.in.(v1,v2,...)
+    //   expr := and(expr,...) | or(expr,...) | col.eq.value | col.neq.value | col.is.null | col.in.(v1,v2,...)
     // Anything outside that grammar throws — a handler that emits a filter the stub can't
     // evaluate fails loudly instead of silently passing.
     function splitTopLevel(s: string): string[] {
@@ -531,6 +535,10 @@ describe('POST /api/cron/delinquency-check', () => {
       if (inList) return row[inList[1]] != null && inList[2].split(',').includes(String(row[inList[1]]))
       const eq = expr.match(/^([a-z_]+)\.eq\.(.*)$/)
       if (eq) return row[eq[1]] != null && String(row[eq[1]]) === eq[2]
+      const neq = expr.match(/^([a-z_]+)\.neq\.(.*)$/) // SQL: NULL <> x is not true
+      if (neq) return row[neq[1]] != null && String(row[neq[1]]) !== neq[2]
+      const isNull = expr.match(/^([a-z_]+)\.is\.null$/)
+      if (isNull) return row[isNull[1]] == null
       throw new Error(`payments stub: unsupported filter expression "${expr}"`)
     }
 
@@ -547,6 +555,7 @@ describe('POST /api/cron/delinquency-check', () => {
       }
       const builder = {
         select: vi.fn(() => builder),
+        in: vi.fn(() => chainable([])), // the lookup of returned payments: none
         or: vi.fn((filters: string) => { preds.push((r) => evalFilter(`or(${filters})`, r)); return builder }),
         gte: vi.fn((col: string, v: string) => { preds.push(range(col, (a, b) => a >= b, v)); return builder }),
         lte: vi.fn((col: string, v: string) => { preds.push(range(col, (a, b) => a <= b, v)); return builder }),
@@ -704,6 +713,12 @@ describe('POST /api/cron/delinquency-check', () => {
       await expectLive(insertSpy)
     })
 
+    it.each(['check', 'wire', 'other'])('does NOT treat a %s the bank returned as a live feed (0053)', async (method) => {
+      const insertSpy = vi.fn().mockResolvedValue({ error: null })
+      installDb([{ payment_date: daysAgo(10), method, stripe_status: 'returned' }], insertSpy)
+      await expectAbsent(insertSpy, 1)
+    })
+
     // Fix 2 (IMPORTANT): a future-dated typo must not lift the guard — the window is bounded above
     // by today, not open-ended.
     it('does NOT treat a single future-dated qualifying row as a live feed', async () => {
@@ -788,7 +803,7 @@ describe('POST /api/cron/delinquency-check', () => {
   // capped response — drops leases from the run, misses a late fee, or re-posts one — not merely
   // so a length check trips.
   describe('PostgREST max_rows truncation', () => {
-    const today = new Date().toISOString().slice(0, 10)
+    const today = ledgerToday()
     const OLD = '2020-01-15' // always past the 30-day grace cutoff
     const arRow = (lease_id: string, balance = 100): Row => ({ lease_id, tenant_id: `t_${lease_id}`, tenant_name: `Tenant ${lease_id}`, property_name: 'Prop', suite: lease_id, balance })
     // Unique, bytewise-ascending ids in creation order (charges.id is a uuid PK in production).
@@ -809,7 +824,7 @@ describe('POST /api/cron/delinquency-check', () => {
 
     function install(ar: ReturnType<typeof pgTable>, charges: ReturnType<typeof pgTable>) {
       mockFrom.mockImplementation((table: string) => {
-        if (table === 'payments') return chainable([{ id: 'p' }]) // OI-278: feed live
+        if (table === 'payments') return feedLive()
         if (table === 'ar_ledger') return ar
         if (table === 'charges') return charges
         return { select: vi.fn() }

@@ -7,6 +7,7 @@ import { PortalPaymentHistory } from './pages/PortalPaymentHistory'
 import { PortalMyLease } from './pages/PortalMyLease'
 import { PortalDocuments } from './pages/PortalDocuments'
 import { PortalInsurance } from './pages/PortalInsurance'
+import { PortalRequests } from './pages/PortalRequests'
 import { PortalAccount } from './pages/PortalAccount'
 import { PortalShell } from './components/PortalShell'
 
@@ -31,6 +32,7 @@ export function PortalRouter({ session }: Props) {
               <Route path="lease" element={<PortalMyLease />} />
               <Route path="documents" element={<PortalDocuments />} />
               <Route path="insurance" element={<PortalInsurance />} />
+              <Route path="requests" element={<PortalRequests />} />
               <Route path="account" element={<PortalAccount />} />
             </Routes>
           </PortalShell>

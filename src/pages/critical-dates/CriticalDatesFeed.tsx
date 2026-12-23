@@ -14,6 +14,9 @@ const URGENCY_BG: Record<string, string> = {
   notice:  'border-border bg-white',
 }
 
+/** Dates about the property itself: there is no tenant or lease to open. */
+const PROPERTY_DATES = new Set(['loan_maturity', 'policy_expiration', 'property_tax_due'])
+
 export function CriticalDatesFeed() {
   const query = useQuery({
     queryKey: ['critical-dates'],
@@ -26,7 +29,8 @@ export function CriticalDatesFeed() {
     <div>
       <PageHeader title="Critical Dates" />
       <p className="mb-4 text-sm text-muted-foreground">
-        Lease expirations, COIs, CPI adjustments and rent steps within 90 days; option and termination notices within 180 days.
+        Lease expirations, COIs, CPI adjustments and rent steps within 90 days; option and termination notices and loan maturities within 180 days.
+        Policy and property tax dates come from each property’s own page.
         Notice and CPI dates come from leases approved through lease intake.
       </p>
       <QueryState query={query}>
@@ -41,7 +45,7 @@ export function CriticalDatesFeed() {
           >
             <div>
               <p className="font-medium text-foreground">
-                {item.date_type === 'insurance_expiry'
+                {PROPERTY_DATES.has(item.date_type) ? item.tenant_name : item.date_type === 'insurance_expiry'
                   ? <Link to="/insurance" className="hover:underline">{item.tenant_name}</Link>
                   : <Link to={`/leases/${item.lease_id ?? item.reference_id}`} className="hover:underline">{item.tenant_name}</Link>}
               </p>

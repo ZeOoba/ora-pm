@@ -32,6 +32,7 @@ export function StatementDocument({ data }: { data: LeaseStatement }) {
           ['Opening balance', s.openingCents],
           ['Charges', s.chargesCents],
           ['Payments received', -s.paymentsCents],
+          ...(s.returnsCents ? [['Payments returned by the bank', s.returnsCents]] : []),
           ...(s.forwardCents ? [['Balance forward from prior system', s.forwardCents]] : []),
           ['Closing balance', s.closingCents],
         ] as [string, number][]).map(([label, cents]) => (

@@ -8,6 +8,7 @@ pages_build_output_dir = "./dist"
 # CRON_SECRET            ← random 32-char string; ORA scheduler sends as Bearer token
 # STRIPE_SECRET_KEY      ← set via wrangler pages secret put STRIPE_SECRET_KEY
 # STRIPE_WEBHOOK_SECRET  ← set via wrangler pages secret put STRIPE_WEBHOOK_SECRET
+# SUBREQUEST_LIMIT       ← optional; set to 10000 once the account is on Workers Paid (unset = the Free plan's 50)
 
 # Scheduled HTTP crons — POSTed with `Authorization: Bearer <CRON_SECRET>`
 # (Cloudflare Pages has no native cron triggers, and this account has no
@@ -29,6 +30,10 @@ pages_build_output_dir = "./dist"
 #       laptop:  ora-pm-daily-crons (same weekly run as above)
 #       backup:  .github/workflows/delinquency-backup.yml, `10 16 * * *` UTC
 #                (scripts/delinquency-backup.sh) — the daily path
+#   POST /api/cron/maintenance-schedules
+#       only:    .github/workflows/maintenance-schedules.yml, `25 12 * * *` UTC
+#                (scripts/maintenance-schedules.sh). No laptop task. Fails until
+#                the endpoint is deployed and migration 0047 is applied
 # Since OI-047 (2026-08-04), critical-dates-alerts and delinquency-check
 # return an `email` field instead of sending email; ping-crons.ps1 sends it
 # via Outlook COM. All writes are idempotent, so a laptop + backup double

@@ -25,6 +25,7 @@
 // Credits: ar_ledger rows with balance <= 0 are excluded, so a tenant's aging `totals.balance` can
 // exceed the signed sum of their ar_ledger balances (what /api/portal/me reports). Callers that
 // show both must show the difference as a credit, never hide it.
+import { ledgerToday } from './gl'
 import type { getDb } from '../db/client'
 import { fetchChunked, fetchAllPages, POSTGREST_MAX_ROWS } from './postgrest-paging'
 import { allocateOldestFirst, balanceForwardAgingCharge, emptyBucketsCents, toCents, AGING_BUCKET_KEYS, type AgingBucketsCents, type AllocationCharge, findChargeTotalMismatch, type ChargeTotalMismatch } from './ar-aging'
@@ -118,7 +119,7 @@ export type AgingReportResult =
   | { ok: false; error: { message: string; code?: string }; publicMsg: string }
 
 /** The full aging report (rows + totals) for an optional property or tenant. */
-export async function buildAgingReport(db: Db, filter: AgingFilter = {}, asOf: string = new Date().toISOString().slice(0, 10)): Promise<AgingReportResult> {
+export async function buildAgingReport(db: Db, filter: AgingFilter = {}, asOf: string = ledgerToday()): Promise<AgingReportResult> {
   // Re-run the whole read ONCE on a snapshot mismatch (a concurrent write is transient); a second
   // mismatch fails closed rather than serving a mis-aged report.
   let read = await readArAging(db, filter)
@@ -130,7 +131,7 @@ export async function buildAgingReport(db: Db, filter: AgingFilter = {}, asOf: s
   }
   const { data, byLease } = read
 
-  // asOf: today, date-only, UTC — the same clock cron.ts delinquency uses.
+  // asOf: today, date-only, US Central (the ledger's day) — the same clock cron.ts delinquency uses.
   const totalsCents = { balance: 0, ...emptyBucketsCents() }
   const rows: AgingReport['data'] = []
   for (const row of data) {

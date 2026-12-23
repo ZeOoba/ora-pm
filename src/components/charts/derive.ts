@@ -1,8 +1,9 @@
 // Pure derivations for the Home charts, computed from GET /api/reports/rent-roll rows.
 // rent_roll (supabase/migrations/0004) is one row per unit LEFT JOINed to its single *active* lease,
 // so `sf` is the unit's SF, `unit_status` is the unit's status and `end_date` is the active lease's
-// end. The view does not expose a month-to-month / holdover flag.
+// end. A month-to-month lease has no end date to count (server/lib/open-end.ts).
 import type { RentRollRow } from '../../types'
+import { isOpenEnd } from '../../../server/lib/open-end'
 
 export interface OccupancySplit {
   occupiedSf: number
@@ -59,7 +60,7 @@ export interface ExpiryBucket {
 
 // 'YYYY-MM-DD' (or ISO timestamp) -> calendar year without constructing a Date (no timezone drift).
 function yearOf(date: string | null): number | null {
-  if (!date) return null
+  if (!date || isOpenEnd(date)) return null
   const y = Number(date.slice(0, 4))
   return Number.isInteger(y) && y > 0 ? y : null
 }

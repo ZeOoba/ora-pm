@@ -9,8 +9,8 @@ const routerSrc = readFileSync(join(__dirname, '../../src/router.tsx'), 'utf-8')
 const ROUTE_PATHS = new Set([...routerSrc.matchAll(/path:\s*'([^']+)'/g)].map((m) => m[1]))
 
 describe('nav-config', () => {
-  it('follows the prototype IA: Today, then Portfolio · Leasing · Money · Books', () => {
-    expect(NAV_GROUPS.map((g) => g.heading)).toEqual([undefined, 'Portfolio', 'Leasing', 'Money', 'Books'])
+  it('follows the prototype IA: Today, then Portfolio · Leasing · Maintenance · Money · Books', () => {
+    expect(NAV_GROUPS.map((g) => g.heading)).toEqual([undefined, 'Portfolio', 'Leasing', 'Maintenance', 'Money', 'Books'])
     expect(NAV_GROUPS[0].items).toEqual([expect.objectContaining({ to: '/', label: 'Today' })])
   })
 
@@ -62,5 +62,14 @@ describe('nav-config', () => {
 
   it('falls back to an empty trail for unknown paths', () => {
     expect(breadcrumbFor('/nope')).toEqual([])
+  })
+})
+
+describe('breadcrumbs for two-part addresses', () => {
+  it('names the Books page and the record beneath it', () => {
+    expect(breadcrumbFor('/books/bills')).toEqual([{ label: 'Books' }, { label: 'Bills', to: '/books/bills' }])
+    expect(breadcrumbFor('/books/bills/123').at(-1)).toEqual({ label: 'Detail' })
+    expect(breadcrumbFor('/leases/new')).toEqual([{ label: 'Portfolio' }, { label: 'Leases', to: '/leases' }, { label: 'New' }])
+    expect(breadcrumbFor('/books/no-such-page')).toEqual([])
   })
 })

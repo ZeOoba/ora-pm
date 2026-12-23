@@ -5,6 +5,8 @@ import { api } from '../../lib/api'
 import { useSaveMutation } from '../../lib/mutations'
 import { EntityPage, SectionCard } from '../../components/EntityPage'
 import { QueryState } from '../../components/QueryState'
+import { OpenQuestions } from '../../components/OpenQuestions'
+import { SourceList } from '../../components/SourceList'
 import { StatusBadge } from '../../components/StatusBadge'
 import { Button } from '../../components/ui/Button'
 import { EmptyState } from '../../components/ui/EmptyState'
@@ -15,6 +17,9 @@ import { TextInput, DateInput, Select } from '../../components/form/inputs'
 import { formatCurrency, formatDate, formatSF, formatPSF } from '../../lib/format'
 import { CamTermsEditor } from './CamTermsEditor'
 import { ExtendLease } from './ExtendLease'
+import { EndMonthToMonth } from './EndMonthToMonth'
+import { LeaseCharges } from './LeaseCharges'
+import { isOpenEnd } from '../../../server/lib/open-end'
 import { LeaseTermTimeline } from './LeaseTermTimeline'
 import type { Lease, Tenant, Unit, Property, LeaseAmendment, BrokerCommission, LeaseDocument, TenantNotice } from '../../types'
 
@@ -47,7 +52,7 @@ function RightsAndRules({ data, priorCharges }: { data: LeaseDetail; priorCharge
       {priorCharges > 0 && (
         <SectionCard title="Prior tenant follow-up">
           <p className="text-sm text-status-warning">
-            {priorCharges} charge{priorCharges === 1 ? '' : 's'} on the replaced tenant&apos;s lease fall after its new end date. Review and void them from that lease if they should not stand.
+            {priorCharges} charge{priorCharges === 1 ? '' : 's'} on the replaced tenant&apos;s lease fall after its new end date. Review and void them on that lease&apos;s Charges tab if they should not stand.
           </p>
         </SectionCard>
       )}
@@ -257,7 +262,7 @@ export function LeaseDetail() {
           status={<StatusBadge status={data.status} />}
           actions={
             <div className="flex gap-2">
-              {data.status === 'active' && <ExtendLease lease={data} />}
+              {data.status === 'active' && (isOpenEnd(data.end_date) ? <EndMonthToMonth leaseId={data.id} /> : <ExtendLease lease={data} />)}
               <Button asChild variant="ghost" className="border border-border">
                 <Link to="/leases">← Back to leases</Link>
               </Button>
@@ -277,12 +282,14 @@ export function LeaseDetail() {
               detail: `via ${n.method.replace(/_/g, ' ')}`,
             })),
           ]}
+          defaultTab={searchParams.get('tab') === 'charges' ? 'charges' : undefined}
           tabs={[
             {
               value: 'terms',
               label: 'Terms',
               content: (
                 <div className="flex flex-col gap-6">
+                <OpenQuestions table="leases" id={data.id} />
                 {(data.options ?? []).length > 0 && (
                   <div className="grid grid-cols-[repeat(auto-fill,minmax(220px,1fr))] gap-3">
                     {(data.options ?? []).map((o, i) => (
@@ -343,8 +350,14 @@ export function LeaseDetail() {
                     </dl>
                   </SectionCard>
                 </div>
+                <SourceList table="leases" id={data.id} />
                 </div>
               ),
+            },
+            {
+              value: 'charges',
+              label: 'Charges',
+              content: <LeaseCharges leaseId={data.id} after={/^\d{4}-\d{2}-\d{2}$/.test(searchParams.get('after') ?? '') ? searchParams.get('after')! : data.status !== 'active' && !isOpenEnd(data.end_date) ? data.end_date : ''} />,
             },
             {
               value: 'rights',
@@ -368,6 +381,7 @@ export function LeaseDetail() {
                           <div>
                             <p className="font-medium text-navy">{a.description}</p>
                             <p className="text-xs text-status-neutral">Effective {formatDate(a.effective_date)}</p>
+                            {typeof a.changes?.what_changed === 'string' && <p className="mt-0.5 text-sm">{a.changes.what_changed} <span className="text-xs text-status-neutral">(not shown to the tenant)</span></p>}
                           </div>
                         </div>
                       ))}

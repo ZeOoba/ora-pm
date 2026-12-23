@@ -1,19 +1,21 @@
 // Read-only report math for the AppFolio-style dashboard, Transactions page and report library.
 //
-// Basis (there is no GL until roadmap P3, so these are NOT ledger statements):
+// Basis (these are NOT ledger statements; those are in gl-statements.ts):
 //   - Income statement: billed basis — non-voided `charges` by charge_date, `expenses` by
-//     expense_date. Security-deposit charges are a liability, not income: excluded and reported
+//     expense_date (an approved bill is an expense on its bill date). Security-deposit charges are a liability, not income: excluded and reported
 //     separately. Capital expenses sit below NOI.
 //   - Cash flow / cash activity: cash basis — payments the AR ledger counts as received
-//     (isCashReceived mirrors the ar_ledger view's CASE in migration 0016 exactly) by payment_date;
-//     recorded `expenses` as cash out by expense_date (no AP/bill-pay exists, so an expense row is
-//     treated as paid on its date).
+//     by payment_date (isCashReceived), less those the bank returned, by the day it did (0053);
+//     as cash out, bills on the date they were paid (view bill_cash_paid, 0054) and `expenses`
+//     entered by hand on their expense_date. Pass cash-out rows, not `expenses`: a row that comes
+//     from a bill says when the cost arose, and is not cash until the bill is paid.
 //
 // Money is summed in integer cents and converted to dollars once at the end. Every row's amount
 // and date is validated; a non-numeric amount, malformed date, or unknown type/category THROWS so
 // the route fails closed (500) instead of under-reporting.
 
 import { toCents } from './ar-aging'
+import { isReturnedManual, paymentCounts, returnDate } from './gl-ar-posting'
 
 // ---------------------------------------------------------------- input validation
 
@@ -64,12 +66,21 @@ export function fiscalYearStart(to: string): string {
 
 // ---------------------------------------------------------------- payment classification
 
-type PaymentStatus = { method: string; stripe_status: string | null }
+type PaymentStatus = { method: string; stripe_status: string | null; returned_on?: string | null }
 
-/** Exactly the ar_ledger payment_totals CASE (migration 0016): what the ledger credits as paid. */
+/**
+ * Money that came in on payment_date: what ar_ledger credits as paid, and a check, wire or other payment the
+ * bank returned later. That one goes out again on its return date (cashReturnedOn), so earlier periods keep
+ * the figures they had.
+ */
 export function isCashReceived(p: PaymentStatus): boolean {
-  if (p.method === 'ach_stripe') return p.stripe_status === 'succeeded'
-  return p.method === 'check' || p.method === 'wire' || p.method === 'other'
+  return paymentCounts(p) || isReturnedManual(p)
+}
+
+/** The day a received payment went back to the payer, or null. */
+export function cashReturnedOn(p: PaymentStatus & { id: string }): string | null {
+  const d = returnDate(p)
+  return d === null ? null : checkDate(d, `return of payment ${p.id}`)
 }
 
 /** ACH still in flight (the same set reserve_payment_intent treats as in flight, migration 0014). */
@@ -193,7 +204,8 @@ export function buildIncomeStatement(charges: readonly StmtCharge[], expenses: r
 
 // ---------------------------------------------------------------- cash flow
 
-export type StmtPayment = { id: string; payment_date: string; method: string; stripe_status: string | null; amount: unknown }
+/** Pass every payment received OR returned in the range. */
+export type StmtPayment = { id: string; payment_date: string; method: string; stripe_status: string | null; returned_on?: string | null; amount: unknown }
 
 export type CashFlow = {
   cash_in: Line[]
@@ -211,6 +223,8 @@ export function buildCashFlow(payments: readonly StmtPayment[], expenses: readon
   for (const p of payments) {
     const d = checkDate(p.payment_date, `payment ${p.id}`)
     const c = cents(p.amount, `payment ${p.id}`)
+    const back = cashReturnedOn(p)
+    if (back !== null && inRange(back, range)) add(cashIn, p.method, -c)
     if (!inRange(d, range)) continue
     if (isCashReceived(p)) add(cashIn, p.method, c)
     else if (isPendingAch(p)) pendingCents += c
@@ -241,6 +255,8 @@ export type ActivityExpense = StmtExpense & {
   property_id: string
   vendor: string | null
   description: string | null
+  /** Set when the row comes from an approved bill: a cost on that date, not cash paid (0045). */
+  bill_line_id?: string | null
   properties?: { name: string | null } | null
 }
 
@@ -274,19 +290,24 @@ export function buildCashActivity(
   for (const p of payments) {
     const d = checkDate(p.payment_date, `payment ${p.id}`)
     const c = cents(p.amount, `payment ${p.id}`)
-    if (!inRange(d, range)) continue
+    const back = cashReturnedOn(p)
+    const cameBack = back !== null && inRange(back, range)
+    if (!inRange(d, range) && !cameBack) continue
     if (isPendingAch(p)) pendingC += c
     if (!isCashReceived(p)) continue
     const meta = leaseMeta.get(p.lease_id)
     if (!meta) throw new Error(`no lease metadata for lease ${p.lease_id} (payment ${p.id})`)
     const ref = p.check_number ? ` #${p.check_number}` : ''
-    drafts.push({
-      id: p.id, kind: 'cash_in', date: d,
-      party: meta.tenant_name ?? '—', property_id: meta.property_id, property_name: meta.property_name, suite: meta.suite,
-      description: `${METHOD_LABEL[p.method] ?? 'Payment'}${ref}${p.notes ? ` — ${p.notes}` : ''}`,
-      cents: c,
-    })
-    inC += c
+    const row = { kind: 'cash_in' as const, party: meta.tenant_name ?? '—', property_id: meta.property_id, property_name: meta.property_name, suite: meta.suite }
+    if (inRange(d, range)) {
+      drafts.push({ ...row, id: p.id, date: d, description: `${METHOD_LABEL[p.method] ?? 'Payment'}${ref}${p.notes ? ` — ${p.notes}` : ''}`, cents: c })
+      inC += c
+    }
+    // Shown as money in, below zero: it lowers what tenants paid, it is not an expense.
+    if (cameBack) {
+      drafts.push({ ...row, id: `${p.id}:returned`, date: back, description: `${METHOD_LABEL[p.method] ?? 'Payment'}${ref} returned by the bank`, cents: -c })
+      inC -= c
+    }
   }
   for (const ex of expenses) {
     const d = checkDate(ex.expense_date, `expense ${ex.id}`)

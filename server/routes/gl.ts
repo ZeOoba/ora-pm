@@ -309,7 +309,7 @@ async function loadArState(db: Db, entityId: string) {
   const leaseIds = el.data.leaseIds
   const charges = await selectIn<CashCharge>(db, 'charges', 'id, lease_id, charge_date, due_date, type, amount, description, voided_at', 'lease_id', leaseIds)
   if (charges.error) return { error: charges.error }
-  const payments = await selectIn<ArPayment>(db, 'payments', 'id, lease_id, payment_date, amount, method, stripe_status, status_changed_at', 'lease_id', leaseIds)
+  const payments = await selectIn<ArPayment>(db, 'payments', 'id, lease_id, payment_date, amount, method, stripe_status, status_changed_at, returned_on', 'lease_id', leaseIds)
   if (payments.error) return { error: payments.error }
   const postings = await fetchAllPages<{ id: string; kind: ArKind; source_id: string }>((after) => {
     let q = db.from('gl_ar_postings').select('id, kind, source_id').eq('entity_id', entityId)
@@ -512,7 +512,9 @@ glRouter.post('/entities/:id/ar/run', async (c) => {
         balanceForwards: state.data.balanceForwards, liveBalanceForwards: state.data.liveBalanceForwards })
     : planArRun({ startDate: start, through, ...state.data })
   plan.errors.push(...state.data.bfProblems)
-  const result = { ...plan, through, plan_hash: await arPlanHash(id, through, plan.items), applied: false, posted: 0 }
+  /** waiting: tenants the ledger refused while everyone else posted, each with the reason. */
+  const waiting: { lease_id: string; items: number; message: string }[] = []
+  const result = { ...plan, through, plan_hash: await arPlanHash(id, through, plan.items), applied: false, posted: 0, waiting }
   if (apply !== true) return c.json({ data: result }, plan.errors.length ? 422 : 200)
   if (plan.errors.length) return c.json({ error: 'The run cannot be posted', data: result }, 422)
   if (expected !== result.plan_hash) return c.json({ error: 'AR activity changed since the preview; preview again', data: result }, 409)
@@ -525,6 +527,16 @@ glRouter.post('/entities/:id/ar/run', async (c) => {
   })
   if (error) {
     if (error.code === '23505') return c.json({ error: 'Some of this activity was posted meanwhile; preview again' }, 409)
+    // One tenant's deposit can stop the whole run. Then post tenant by tenant, each with every check, and name who waits.
+    if (glRuleMessage(error) && new Set(plan.items.map((i) => i.lease_id)).size > 1) {
+      const each = await db.rpc('gl_post_ar_by_tenant', {
+        p_entity_id: id, p_through: through, p_posted_by: by,
+        p_items: plan.items.map((i) => ({ kind: i.kind, source_id: i.source_id, lease_id: i.lease_id })),
+      })
+      if (!each.error) return c.json({ data: { ...result, applied: true, ...(each.data as { posted: number; waiting: typeof waiting }) } }, 201)
+      if (each.error.code === '23505') return c.json({ error: 'Some of this activity was posted meanwhile; preview again' }, 409)
+      return writeError(c, each.error, 'Failed to post AR')
+    }
     return writeError(c, error, 'Failed to post AR')
   }
   return c.json({ data: { ...result, applied: true, posted: data as number } }, 201)
@@ -631,7 +643,11 @@ glRouter.get('/periods', async (c) => {
   return c.json({ data })
 })
 
-/** Lock a month. Permanent. Only admins on GL_PERIOD_LOCK_EMAILS (fail-closed when unset). */
+/**
+ * Lock a month with none of the close's checks. Permanent. Only admins on GL_PERIOD_LOCK_EMAILS (fail-closed when unset).
+ * Only for months before the company's first required close: history that was closed in the old books and may have no
+ * statements here. From that month on the database locks a month only by signing its close (0049 M4).
+ */
 glRouter.post('/periods/lock', async (c) => {
   const email = c.get('adminEmail')
   if (!canLockPeriods(email, c.env.GL_PERIOD_LOCK_EMAILS)) {
@@ -639,7 +655,13 @@ glRouter.post('/periods/lock', async (c) => {
   }
   const parsed = PeriodLockSchema.safeParse(await body(c))
   if (!parsed.success) return c.json({ error: parsed.error.flatten().fieldErrors }, 422)
-  const { error } = await getDb(c.env).rpc('gl_lock_period', {
+  const db = getDb(c.env)
+  const close = await db.from('gl_close_settings').select('adopted_from').eq('entity_id', parsed.data.entity_id).maybeSingle()
+  if (close.error) return dbError(c, close.error, 'Failed to lock period')
+  if (!close.data?.adopted_from) {
+    return c.json({ error: 'Months are locked by signing them under Books, Month-end close. To lock older months without checks, first choose there the month this company\'s close starts' }, 422)
+  }
+  const { error } = await db.rpc('gl_lock_period', {
     p_entity_id: parsed.data.entity_id,
     p_period_start: parsed.data.period_start,
     p_locked_by: email,

@@ -14,7 +14,9 @@
     "check:migrations": "node scripts/check-migration-numbers.mjs",
     "check:shared-contract": "node scripts/check-shared-contract.mjs",
     "eval:lease-intake-model": "tsx evals/lease-intake-model-eval/run-eval.ts",
-    "verify:gl-sql": "bash scripts/verify-gl-sql.sh"
+    "verify:gl-sql": "bash scripts/verify-gl-sql.sh",
+    "demo:build": "tsx demo/build.ts",
+    "demo:verify": "node demo/verify.mjs"
   },
   "dependencies": {
     "@fontsource/dm-sans": "^5.2.8",

@@ -10,6 +10,7 @@
 // (not-yet-overdue) rent got a $50 fee. These tests pin the ruled arithmetic, the digest
 // membership (only overdue_i > 0 leases), the unchanged response shape, the unchanged
 // idempotency guards, chunked querying, and fail-closed on query error.
+import { ledgerToday } from '../../server/lib/gl'
 import { describe, it, expect, vi, beforeEach } from 'vitest'
 import { createApp } from '../../server/index'
 
@@ -94,7 +95,12 @@ function makeCharges(stub: ChargesStub) {
 // behaviour is covered in cron-alerts.test.ts; these tests isolate the OI-234 overdue arithmetic.
 function livePayments() {
   const b: Record<string, unknown> = {}
-  for (const m of ['select', 'or', 'gte', 'lte']) b[m] = () => b
+  for (const m of ['select', 'or', 'gte', 'lte', 'neq', 'eq', 'gt']) b[m] = () => b
+  b.in = () => { // no returned payments
+    const none: Record<string, unknown> = { limit: async () => ({ data: [], error: null }) }
+    for (const m of ['or', 'order']) none[m] = () => none
+    return none
+  }
   b.limit = async () => ({ data: [{ id: 'p' }], error: null })
   return b
 }
@@ -121,7 +127,7 @@ async function run(): Promise<{ status: number; body: Resp }> {
   return { status: res.status, body: await res.json() as Resp }
 }
 
-const today = new Date().toISOString().slice(0, 10)
+const today = ledgerToday()
 const [yyyy, mm] = today.split('-')
 
 describe('POST /api/cron/delinquency-check — oldest-first overdue test (OI-234)', () => {
@@ -174,7 +180,7 @@ describe('POST /api/cron/delinquency-check — oldest-first overdue test (OI-234
 
   // 0030: ar_ledger.balance includes the QuickBooks balance forward. A positive one dated inside
   // the grace window is recent (not yet overdue); an older one is overdue like an old charge.
-  const daysAgoStr = (d: number) => new Date(Date.now() - d * 86_400_000).toISOString().slice(0, 10)
+  const daysAgoStr = (d: number) => new Date(Date.parse(`${ledgerToday()}T00:00:00Z`) - d * 86_400_000).toISOString().slice(0, 10)
   it('(bf-1) a recent positive balance forward is not overdue -> no fee', async () => {
     const charges = makeCharges({ recent: [] })
     wire([{ ...ar('lease_1', 700), balance_forward: 700, balance_forward_as_of: daysAgoStr(2) } as ARRow], charges)
@@ -311,6 +317,32 @@ describe('POST /api/cron/delinquency-check — oldest-first overdue test (OI-234
     expect(body.late_fees_posted).toBe(0)
     expect(body.delinquent_count).toBe(1)
     expect(body.email!.body).toContain('Balance: $1200.00')
+  })
+
+  it('(j2) several new fees go in one insert, so many late tenants stay inside the outgoing-call limit', async () => {
+    const rows = Array.from({ length: 80 }, (_, i) => ar(`lease_${String(i).padStart(2, '0')}`, 1200))
+    const charges = makeCharges({ recent: [] })
+    wire(rows, charges)
+    const { body } = await run()
+    expect(charges.insert).toHaveBeenCalledTimes(1)
+    expect(charges.insert.mock.calls[0][0]).toHaveLength(80)
+    expect(charges.insert.mock.calls[0][0][7]).toMatchObject({ lease_id: 'lease_07', type: 'late_fee', amount: 50, idempotency_key: `late_fee_lease_07_${yyyy}_${mm}` })
+    expect(body).toMatchObject({ late_fees_posted: 80, delinquent_count: 80 })
+    expect(body.email!.body).toContain('Balance: $1250.00')
+  })
+
+  it('(j3) when the one insert is refused, each fee is tried alone: one bad lease does not cost the others theirs', async () => {
+    const insert = vi.fn(async (v: { lease_id: string } | { lease_id: string }[]) => ({
+      error: Array.isArray(v) || v.lease_id === 'lease_2' ? { code: '23514', message: 'refused' } : v.lease_id === 'lease_3' ? { code: '23505', message: 'duplicate key' } : null,
+    }))
+    const quiet = vi.spyOn(console, 'error').mockImplementation(() => {})
+    wire(['1', '2', '3'].map((n) => ar(`lease_${n}`, 1200)), makeCharges({ recent: [], insert }))
+    const { body } = await run()
+    expect(insert).toHaveBeenCalledTimes(4)
+    expect(quiet).toHaveBeenCalledTimes(1)
+    quiet.mockRestore()
+    expect(body).toMatchObject({ late_fees_posted: 1, delinquent_count: 3 })
+    expect(body.email!.body.match(/Balance: \$\d+\.\d\d/g)).toEqual(['Balance: $1250.00', 'Balance: $1200.00', 'Balance: $1200.00'])
   })
 
   it('(k) stays chunked at 100 lease ids per .in() — O(ceil(N/100)) queries, never O(N)', async () => {

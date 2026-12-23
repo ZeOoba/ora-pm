@@ -20,12 +20,25 @@ import { webhookRouter } from './routes/webhook'
 import { portalAuthRouter } from './routes/portal-auth'
 import { portalRouter } from './routes/portal'
 import { portalInsuranceRouter } from './routes/portal-insurance'
+import { portalRequestsRouter } from './routes/portal-requests'
 import { intakeRouter } from './routes/intake'
 import { searchRouter } from './routes/search'
 import { statementsRouter } from './routes/statements'
 import { glRouter } from './routes/gl'
 import { balanceForwardsRouter } from './routes/balance-forwards'
 import { collectionsRouter } from './routes/collections'
+import { apRouter } from './routes/ap'
+import { bankingRouter } from './routes/banking'
+import { glReportsRouter } from './routes/gl-reports'
+import { depositsRouter } from './routes/deposits'
+import { ownerFundsRouter } from './routes/owner-funds'
+import { taxFormsRouter } from './routes/tax-forms'
+import { compareRouter } from './routes/compare'
+import { closeRouter } from './routes/close'
+import { workOrdersRouter } from './routes/work-orders'
+import { vendorsRouter } from './routes/vendors'
+import { companyDataRouter } from './routes/company-data'
+import { propertyRecordsRouter } from './routes/property-records'
 import { errorHandlerMiddleware } from './middleware/error-handler'
 import { checkRateLimit } from './lib/rate-limit'
 
@@ -59,6 +72,7 @@ export interface Env {
   ADMIN_EMAILS?: string        // comma-separated exact-match admin allowlist (OI-036); see admin-auth.ts
   GL_PERIOD_LOCK_EMAILS?: string // comma-separated: who may lock a GL period (B8). Unset = nobody (fail-closed)
   CRIT_ALERT_RECIPIENTS?: string
+  SUBREQUEST_LIMIT?: string      // outgoing calls one request may make (call-budget.ts). Unset = 50, Cloudflare's Free plan
   LATE_FEES_ENABLED?: string     // 'true' to post automatic late fees (cron.ts). Anything else = off // comma-separated: critical-date alert dedup recipients (cron.ts). Unset = 503
   // OI-038 remainder: durable, cross-isolate rate-limit counter storage. See
   // server/lib/rate-limit.ts for the KV-backed limiter and wrangler.toml for
@@ -159,10 +173,23 @@ export function createApp() {
   app.route('/api/gl', glRouter)
   app.route('/api/balance-forwards', balanceForwardsRouter)
   app.route('/api/collections', collectionsRouter)
+  app.route('/api/ap', apRouter)
+  app.route('/api/banking', bankingRouter)
+  app.route('/api/gl-reports', glReportsRouter)
+  app.route('/api/deposits', depositsRouter)
+  app.route('/api/owner-funds', ownerFundsRouter)
+  app.route('/api/tax-forms', taxFormsRouter)
+  app.route('/api/compare', compareRouter)
+  app.route('/api/close', closeRouter)
+  app.route('/api/work-orders', workOrdersRouter)
+  app.route('/api/vendors', vendorsRouter)
+  app.route('/api/company-data', companyDataRouter)
+  app.route('/api/property-records', propertyRecordsRouter)
   app.route('/api/stripe', stripeRouter)
   app.route('/api/admin', portalAuthRouter)
   app.route('/api/portal', portalRouter)
   app.route('/api/portal/insurance', portalInsuranceRouter)
+  app.route('/api/portal/requests', portalRequestsRouter)
 
   return app
 }

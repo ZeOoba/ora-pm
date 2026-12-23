@@ -124,7 +124,7 @@ const state = {
 
 function paymentCounts(p: PaymentRow): boolean {
   if (p.method === 'ach_stripe' && p.stripe_status === 'succeeded') return true
-  return ['check', 'wire', 'other'].includes(p.method)
+  return ['check', 'wire', 'other'].includes(p.method) && p.stripe_status !== 'returned' // 0053
 }
 
 // Mirrors migration 0016's ar_ledger view: lifetime totals per lease, no date scoping — sums
@@ -692,6 +692,12 @@ describe('POST /api/cron/monthly-billing', () => {
     expect(body.errors).toBe(0)
   })
 
+  it('debits the period again when the check that paid it was returned by the bank (0053)', async () => {
+    state.payments = [{ lease_id: 'lease_1', amount: 5000, method: 'check', stripe_status: 'returned', payment_date: '2026-06-02' }]
+    expect((await postBilling()).status).toBe(200)
+    expect(mockStripe.paymentIntents.create).toHaveBeenCalledWith(expect.objectContaining({ amount: 500000 }), expect.anything())
+  })
+
   // RED 4 — partial manual payment: debit only the outstanding balance
   it('debits min(period charges, outstanding balance) after a partial manual payment', async () => {
     state.payments = [{ lease_id: 'lease_1', amount: 2000, method: 'check' }]
@@ -1163,6 +1169,21 @@ describe('POST /api/cron/monthly-billing', () => {
     // leases were processed, all within AUTOPAY_BATCH_LIMIT's Stripe-call budget.
     expect(body.remaining).toBe(0)
     expect(body.skipped).toBeGreaterThanOrEqual(ZERO_DEBIT_COUNT)
+  })
+
+  // A declined debit leaves its lease owing, first in id order, so eight of them took every slot of every later call.
+  // On Cloudflare's Free plan fewer debits fit one call, so about six were enough.
+  it('tries leases whose debit was declined after the ones not tried yet', async () => {
+    const declined = Array.from({ length: 9 }, (_, i) => autopayLease(`a_declined_${i}`))
+    const good = Array.from({ length: 3 }, (_, i) => autopayLease(`b_good_${i}`))
+    state.leases = [...declined, ...good]
+    mockStripe.paymentIntents.create.mockImplementation(async (p: { metadata: { lease_id: string } }) => {
+      if (p.metadata.lease_id.startsWith('a_')) throw new Stripe.errors.StripeCardError({ type: 'card_error', message: 'declined' } as never)
+      return { id: `pi_${p.metadata.lease_id}`, status: 'processing' }
+    })
+    expect((await (await postBilling()).json() as { remaining: number }).remaining).toBe(4)
+    await postBilling()
+    expect(state.payments.filter((p) => p.stripe_status === 'processing').map((p) => p.lease_id).sort()).toEqual(['b_good_0', 'b_good_1', 'b_good_2'])
   })
 
   it('never debits blind: a failed bulk prior-autopay pre-check skips the ENTIRE autopay phase, returns HTTP 500, and reports the full batch as remaining', async () => {

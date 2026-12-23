@@ -57,6 +57,8 @@ export const FINANCIAL_SOURCE_PATHS: ReadonlySet<string> = new Set([
   'server/routes/charges.ts',
   // Monthly charge builder: rent / cam_estimate amounts, proration, due dates, idempotency keys.
   'server/lib/billing.ts',
+  // The far date that keeps a month-to-month lease in term.
+  'server/lib/open-end.ts',
   // Rent-schedule engine (lease abstraction Phase 2): per-day rent steps, concessions/waivers,
   // recurring lines and the CAM source rule that billing.ts posts from; escalation expansion.
   'server/lib/rent-schedule.ts',
@@ -87,6 +89,8 @@ export const FINANCIAL_SOURCE_PATHS: ReadonlySet<string> = new Set([
   // delinquency sweep, the CAM recoverable-expense pool and the IIF journal. A paging bug silently
   // truncates a money total with no gated file changing.
   'server/lib/postgrest-paging.ts',
+  // How many outgoing calls a billing run has left: it decides whether an autopay debit starts.
+  'server/lib/call-budget.ts',
   // QuickBooks IIF journal (books of record): which charges post, to which accounts, for how much.
   'server/routes/exports.ts',
   'server/lib/iif-export.ts',
@@ -114,6 +118,8 @@ export const FINANCIAL_SOURCE_PATHS: ReadonlySet<string> = new Set([
   // B8 slice 3: AR posting planner — chooses which charges, payments, voids and returns post when.
   'server/lib/gl-ar-posting.ts',
   'server/lib/gl-ar-cash-posting.ts',
+  // How much of a returned payment is still inside the late-fee grace window (delinquency check).
+  'server/lib/return-grace.ts',
   // Balance forward from QuickBooks (0030): each lease's starting balance — the CSV parse, the
   // customer-to-lease matching and the per-lease adjustment, and the route that applies them.
   'server/lib/balance-forward-import.ts',
@@ -122,9 +128,60 @@ export const FINANCIAL_SOURCE_PATHS: ReadonlySet<string> = new Set([
   // portal.ts PATCH /autopay writes autopay_enabled / autopay_payment_method_id, which choose the
   // leases and bank accounts the monthly autopay debits; portal-data.ts computes the balance a
   // tenant is told they owe (portalBalance); financial-report.ts builds the income statement.
+  // Which payments and expenses count as cash in and out in the cash reports.
+  'server/routes/reports.ts',
   'server/routes/portal.ts',
   'server/lib/portal-data.ts',
   'server/lib/financial-report.ts',
+  // Full books (0044+): bills, bank matching, statements, deposits, transfers and distributions, 1099
+  // data, the month-end close, the QuickBooks comparison and the source-paper rebuild.
+  'server/routes/ap.ts',
+  'server/routes/banking.ts',
+  'server/routes/gl-reports.ts',
+  'server/routes/deposits.ts',
+  'server/routes/owner-funds.ts',
+  'server/routes/tax-forms.ts',
+  'server/routes/compare.ts',
+  'server/routes/close.ts',
+  'server/routes/work-orders.ts',
+  // Company data load (0056): writes leases, rent schedules and recurring charges that monthly billing then bills.
+  'server/routes/company-data.ts',
+  'server/lib/company-data/files.ts',
+  'server/lib/company-data/match.ts',
+  'server/lib/company-data/groups.ts',
+  'server/lib/company-data/state.ts',
+  'server/lib/company-data/writer.ts',
+  'server/lib/company-data/lease-rent.ts',
+  'server/lib/company-data/billing-effect.ts',
+  'server/lib/company-data/plan.ts',
+  'scripts/company-data/load.ts',
+  'server/lib/ap.ts',
+  'server/lib/bank-import.ts',
+  'server/lib/bank-match.ts',
+  'server/lib/work-orders.ts',
+  'server/lib/void-dates.ts',
+  'server/lib/gl-statements.ts',
+  'server/lib/gl-statements-export.ts',
+  'server/lib/deposits.ts',
+  'server/lib/owner-funds.ts',
+  'server/lib/tax-1099.ts',
+  'server/lib/close.ts',
+  'server/lib/compare.ts',
+  'server/lib/compare-findings.ts',
+  'server/lib/rebuild.ts',
+  'server/lib/rebuild/facts.ts',
+  'server/lib/rebuild/ledger.ts',
+  'server/lib/rebuild/engine.ts',
+  'server/lib/rebuild/coverage.ts',
+  'server/lib/rebuild/controls.ts',
+  'server/lib/rebuild/proof.ts',
+  'server/lib/rebuild/gaps.ts',
+  'server/lib/rebuild/books.ts',
+  'server/lib/rebuild/detectors.ts',
+  'server/lib/rebuild/names.ts',
+  'server/lib/rebuild/index.ts',
+  'scripts/rebuild/score.ts',
+  'scripts/rebuild/private-paths.ts',
 ])
 
 // Tables whose schema/view/index changes are financial: charges (what tenants owe), payments
@@ -132,7 +189,7 @@ export const FINANCIAL_SOURCE_PATHS: ReadonlySet<string> = new Set([
 // sweep read).
 // gl_* (B8): the native general ledger's accounts, periods and journal.
 // balance_forwards (0030): the opening-balance adjustment inside ar_ledger.balance.
-export const FINANCIAL_TABLES: readonly string[] = ['charges', 'payments', 'ar_ledger', 'balance_forwards', 'gl_accounts', 'gl_periods', 'gl_journal_entries', 'gl_journal_lines']
+export const FINANCIAL_TABLES: readonly string[] = ['charges', 'payments', 'ar_ledger', 'balance_forwards', 'gl_accounts', 'gl_periods', 'gl_journal_entries', 'gl_journal_lines', 'bills', 'bank_transactions', 'deposit_events', 'owner_transfers', 'work_order_charges', 'charge_voids', 'lease_rent_schedule', 'lease_recurring_charges']
 
 const MIGRATION_RE = /^supabase\/migrations\/[^/]+\.sql$/
 

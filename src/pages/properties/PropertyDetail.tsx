@@ -14,6 +14,7 @@ import { Field } from '../../components/form/Field'
 import { TextInput, NumberInput, Select } from '../../components/form/inputs'
 import { formatCurrency, formatDate, formatSF } from '../../lib/format'
 import { UnitMatrix } from '../units/UnitMatrix'
+import { PropertyRecords } from './PropertyRecords'
 import { leaseRowsOf } from './property-leases'
 import { StackingPlan } from '../portfolio/StackingPlan'
 import { stackingPlan, walt } from '../portfolio/portfolio-derive'
@@ -247,6 +248,7 @@ export function PropertyDetail() {
                 </div>
               ),
             },
+            { value: 'records', label: 'Loans, insurance & tax', content: <PropertyRecords propertyId={id!} /> },
             {
               value: 'leases',
               label: 'Leases',

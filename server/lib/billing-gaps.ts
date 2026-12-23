@@ -5,6 +5,7 @@
 // entered after its first month's run is never billed for that month. This works from the OUTCOME: it rebuilds
 // each month's charges with the billing run's own buildMonthlyCharges and lists the ones that are not there,
 // whatever the reason. Read-only: it never posts, and it does not change what billing does.
+import { endText, isOpenEnd } from './open-end'
 import { buildMonthlyCharges, leaseTermStatusForPeriod } from './billing'
 import { currentEtYearMonth, MAX_BACKFILL_MONTHS } from './billing-period'
 import { leaseAmount, priorPeriod } from './billing-run'
@@ -118,7 +119,7 @@ export function findBillingGaps(input: {
     const closed = l.status !== 'active' && l.status !== 'pending'
     // Closing a lease early does not move its end date, so nothing here says when rent stopped: never put a dollar figure on it.
     if (closed && l.end_date! > today) {
-      gaps.push(row(l, ym(cur), 'closed_future_end', null, `Lease is ${l.status} but still ends ${l.end_date}: correct the end date, then check its last month`))
+      gaps.push(row(l, ym(cur), 'closed_future_end', null, `Lease is ${l.status} but still ${isOpenEnd(l.end_date) ? 'has no end date' : `ends ${l.end_date}`}: correct the end date, then check its last month`))
       continue
     }
     const entered = l.created_at ? etDate.format(new Date(l.created_at)).slice(0, 7) : ''
@@ -172,7 +173,7 @@ export function findBillingGaps(input: {
         // Without an overlap the run bills it, or activates it if it started by the 1st and has not ended (0034).
         if (clash || (l.end_date! < today && l.start_date! <= `${period}-01`)) {
           gaps.push(row(l, period, 'pending_blocked', null, clash
-            ? `Not billed: this pending lease overlaps ${clash.tenants?.name ?? 'another tenant'}'s ${clash.status} lease on the same unit (${clash.start_date} to ${clash.end_date})`
+            ? `Not billed: this pending lease overlaps ${clash.tenants?.name ?? 'another tenant'}'s ${clash.status} lease on the same unit (${clash.start_date} to ${endText(clash.end_date)})`
             : 'Not billed: the term ended while the lease was still pending'))
           continue
         }

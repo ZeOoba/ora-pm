@@ -54,7 +54,7 @@ describe('check-refute-required — financial-source classification', () => {
     expect(isFinancialSourcePath('src/portal/pages/PortalDashboard.tsx')).toBe(false)
     expect(isFinancialSourcePath('server/routes/tenants.ts')).toBe(false)
     expect(isFinancialSourcePath('server/routes/properties.ts')).toBe(false)
-    expect(isFinancialSourcePath('server/routes/reports.ts')).toBe(false)
+    expect(isFinancialSourcePath('server/routes/search.ts')).toBe(false)
     expect(isFinancialSourcePath('scripts/check-refute-required.ts')).toBe(false)
   })
 
@@ -64,6 +64,8 @@ describe('check-refute-required — financial-source classification', () => {
   // what a tenant owes without touching a gated file.
   it('flags the paging library money totals depend on, the IIF journal and the AR-aging allocation', () => {
     expect(isFinancialSourcePath('server/lib/postgrest-paging.ts')).toBe(true)
+    // Decides what counts as cash in and out (0054's bill_cash_paid, 0053's returned payments).
+    expect(isFinancialSourcePath('server/routes/reports.ts')).toBe(true)
     expect(isFinancialSourcePath('server/routes/exports.ts')).toBe(true)
     expect(isFinancialSourcePath('server/lib/iif-export.ts')).toBe(true)
     expect(isFinancialSourcePath('server/lib/ar-aging.ts')).toBe(true)
@@ -88,7 +90,7 @@ describe('check-refute-required — financial-source classification', () => {
     // 25 on main (#67 ar-aging-report, #71 gl.ts lib + route, #76 qb-iif-accounts, #81 gl-opening-balance) + server/lib/lease-abstract.ts from this PR.
     // + server/lib/balance-forward-import.ts and server/routes/balance-forwards.ts (0030).
     // + server/routes/portal.ts, server/lib/portal-data.ts, server/lib/financial-report.ts (audit 2026-11-23).
-    expect(FINANCIAL_SOURCE_PATHS.size).toBe(39)
+    expect(FINANCIAL_SOURCE_PATHS.size).toBe(89)
     for (const p of [
       'server/routes/cron.ts',
       'server/routes/stripe.ts',
@@ -110,7 +112,9 @@ describe('check-refute-required — financial-source classification', () => {
       'server/lib/lease-abstract.ts',
       'scripts/backfill-rent-schedule.ts',
       'server/lib/schemas.ts',
+      'server/lib/return-grace.ts',
       'server/lib/postgrest-paging.ts',
+      'server/lib/call-budget.ts',
       'server/routes/exports.ts',
       'server/lib/iif-export.ts',
       'server/lib/ar-aging.ts',
@@ -132,6 +136,7 @@ describe('check-refute-required — financial-source classification', () => {
       'server/lib/api-error.ts', // error-response shaping
       'server/lib/rate-limit.ts', // abuse throttle
       'server/lib/list-query.ts', // list-endpoint sort/page params (display, not totals)
+      'server/lib/confidentiality.ts', // confidential-name matching for imported text (no imports, no money)
       'server/lib/upstream-error.ts', // Worker-log diagnostics for a failed Anthropic call (no imports, no money)
     ])
     // Every relative import form: `from '...'` / `from "..."` (incl. `import type` and

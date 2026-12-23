@@ -48,6 +48,7 @@ export const RUNTIME_ENV = {
   STRIPE_WEBHOOK_SECRET: 'deferred', // tenant payments — pre-launch
   INTAKE_MODEL: 'optional',
   LATE_FEES_ENABLED: 'optional', // cron.ts posts late fees only when exactly 'true'; unset = off (the safe default) // intake.ts resolveModel() falls back to DEFAULT_MODEL
+  SUBREQUEST_LIMIT: 'optional', // call-budget.ts; unset = the 50 outgoing calls of Cloudflare's Free plan
   CRIT_ALERT_RECIPIENTS: 'required', // cron.ts critical-date alerts 503 without it (kept out of the public repo)
   GL_PERIOD_LOCK_EMAILS: 'required', // B8 ledger: period lock fails closed (403) without it; set before the first month-end close
 }

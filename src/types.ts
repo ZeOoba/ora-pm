@@ -83,12 +83,17 @@ export interface Charge {
   // OI-278 / migration 0016: both null = live; both set = voided (audit row, excluded from every
   // money sum incl. ar_ledger). The DB CHECK forbids a half-void.
   voided_at: string | null; void_reason: string | null
+  /** 0058: who voided it in the app. Null for a charge voided on a work order or by hand in the database. */
+  charge_voids?: { voided_by: string } | { voided_by: string }[] | null
+  leases?: { tenant_id?: string | null; tenants?: { name: string } | null; units?: unknown }
 }
 
 export interface Payment {
   id: string; lease_id: string; payment_date: string; amount: number
   method: PaymentMethod; stripe_payment_intent_id: string | null
   stripe_status: string | null; check_number: string | null
+  /** 0053: the day the bank returned a check, wire or other payment. Optional: absent on rows read before 0053. */
+  returned_on?: string | null
   notes: string | null; idempotency_key: string; created_at: string
 }
 
@@ -96,6 +101,8 @@ export interface Expense {
   id: string; property_id: string; expense_date: string; category: ExpenseCategory
   vendor: string | null; amount: number; description: string | null
   recoverable: boolean; invoice_ref: string | null; created_at: string
+  /** Set when the row comes from an approved bill; corrected there, never here. */
+  bill_line_id?: string | null
 }
 
 export interface CAMReconciliation {
@@ -160,6 +167,7 @@ export interface RentRollRow {
 export interface CriticalDateRow {
   date_type: 'lease_expiration' | 'insurance_expiry' | 'cpi_adjustment'
     | 'option_notice' | 'notice_deadline' | 'termination_notice' | 'rent_step' | 'concession_end' | 'insurance_cert' | 'cam_reconciliation' | 'other'
+    | 'loan_maturity' | 'policy_expiration' | 'property_tax_due'
   reference_id: string; tenant_name: string
   property_name: string | null; suite: string | null
   critical_date: string; days_until: number; urgency: CriticalDateUrgency

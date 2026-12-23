@@ -7,6 +7,7 @@ import { ConfirmDialog } from '../../components/ConfirmDialog'
 import { TrueUpConfirmDescription } from './TrueUpConfirmDescription'
 import { OtherChargesReview } from './OtherChargesReview'
 import { otherChargesToReview, type OtherChargesToReview } from './other-charges'
+import { CostChangesNotice } from './CostChangesNotice'
 import { PriorEstimatesDialog } from './PriorEstimatesDialog'
 import { priorEstimatesState } from './prior-estimates'
 import { PageHeader } from '../../components/PageHeader'
@@ -223,6 +224,7 @@ export function CAMList() {
   return (
     <div>
       <PageHeader title="CAM Reconciliation" />
+      <CostChangesNotice />
 
       {/* ── Part 1: Run Reconciliation ── */}
       <div className="bg-white rounded-lg border border-border p-6 mb-6">

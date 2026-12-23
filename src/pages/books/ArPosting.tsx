@@ -3,6 +3,7 @@
 // and "post through <date>" runs with a preview. The server plans the run and the database builds
 // and verifies every entry; this page shows the plan and the result.
 import { useState } from 'react'
+import { useSearchParams } from 'react-router'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { toast } from 'sonner'
 import { api } from '../../lib/api'
@@ -35,6 +36,8 @@ export type ArRun = {
   plan_hash: string
   applied: boolean
   posted: number
+  /** Tenants whose activity was refused while everyone else posted. */
+  waiting?: { lease_id: string; items: number; message: string }[]
 }
 type ApiError = Error & { body?: { error?: unknown; data?: ArRun } }
 const errText = (e: ApiError) => (typeof e.body?.error === 'string' ? e.body.error : e.message)
@@ -53,7 +56,8 @@ const roleLabel = (r: string) => AR_ROLE_LABELS.find((x) => x.role === r)?.label
 export function ArPosting() {
   const qc = useQueryClient()
   const entities = useQuery({ queryKey: ['gl', 'entities'], queryFn: () => api.get<{ data: GlEntity[] }>('/gl/entities') })
-  const [entityId, setEntityId] = useState('')
+  const [params] = useSearchParams()
+  const [entityId, setEntityId] = useState(params.get('entity') ?? '')
   const setup = useQuery({
     queryKey: ['gl', 'ar', entityId],
     queryFn: () => api.get<{ data: ArSetup }>(`/gl/entities/${entityId}/ar`),
@@ -94,7 +98,8 @@ export function ArPosting() {
     mutationFn: (apply: boolean) => api.post<{ data: ArRun }>(`/gl/entities/${entityId}/ar/run`, apply ? { through, apply, expected_plan_hash: run?.plan_hash } : { through }),
     onSuccess: (res, apply) => {
       setRun(res.data)
-      if (apply) toast.success(`Posted ${res.data.posted} item${res.data.posted === 1 ? '' : 's'} through ${res.data.through}`)
+      if (apply && res.data.waiting?.length) toast.warning(`Posted ${res.data.posted}. ${res.data.waiting.length} tenant${res.data.waiting.length === 1 ? ' is' : 's are'} not posted; see why below.`)
+      else if (apply) toast.success(`Posted ${res.data.posted} item${res.data.posted === 1 ? '' : 's'} through ${res.data.through}`)
     },
     onError: (e: ApiError) => {
       if (e.body?.data && 'items' in e.body.data) setRun(e.body.data)
@@ -219,6 +224,12 @@ export function ArPosting() {
               {run && (
                 <div className="space-y-3">
                   {run.applied && <p className="text-sm text-foreground">{run.posted ? `Posted ${run.posted} item${run.posted === 1 ? '' : 's'} through ${run.through}.` : `Nothing to post through ${run.through}.`}</p>}
+                  {!!run.waiting?.length && (
+                    <div>
+                      <h3 className="text-sm font-medium text-foreground">Not posted for these tenants. Everyone else is posted; fix each one, then preview again.</h3>
+                      <ul className="list-disc space-y-1 pl-5 text-sm text-status-danger" aria-label="Not posted">{run.waiting.map((w) => <li key={w.lease_id}>{w.message}</li>)}</ul>
+                    </div>
+                  )}
                   {!run.applied && run.items.length === 0 && run.errors.length === 0 && <p className="text-sm text-muted-foreground">Nothing to post through {run.through}.</p>}
                   {run.errors.length > 0 && (
                     <ul className="list-disc space-y-1 pl-5 text-sm text-status-danger" aria-label="Problems">{run.errors.map((m) => <li key={m}>{m}</li>)}</ul>

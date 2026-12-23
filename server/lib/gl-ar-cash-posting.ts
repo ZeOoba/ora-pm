@@ -26,7 +26,7 @@
 // the start, due on its as_of, after a deposit due that day and before rent (role 'balance_forward',
 // income to rent unless mapped); a counted negative one is cash already on account. Never an event.
 
-import { arRoleAccount, centralDate, exactCents, uncountedForwardMessage, unmappedRoleMessage, type ArCharge, type ArPayment, type ArRole, type LiveBalanceForward } from './gl-ar-posting'
+import { arRoleAccount, centralDate, counts, endedOn, exactCents, failed, isReturnedManual, uncountedForwardMessage, unmappedRoleMessage, type ArCharge, type ArPayment, type ArRole, type LiveBalanceForward } from './gl-ar-posting'
 
 export type CashKind = 'charge' | 'charge_void' | 'payment' | 'payment_return'
 export type CashCharge = ArCharge & { due_date: string }
@@ -90,8 +90,6 @@ export function allocateCash(cash: number, charges: AllocCharge[]): Map<string, 
   return out
 }
 
-const counts = (p: ArPayment) => (p.method === 'ach_stripe' ? p.stripe_status === 'succeeded' : true)
-const failed = (p: ArPayment) => p.method === 'ach_stripe' && (p.stripe_status === 'failed' || p.stripe_status === 'returned')
 const max = (a: string, b: string) => (a > b ? a : b)
 const RANK: Record<CashKind, number> = { charge: 0, payment: 1, charge_void: 2, payment_return: 3 }
 const TIEOUT_LIVE = '0001-01-01'
@@ -149,7 +147,7 @@ export function planCashArRun(input: CashPlanInput): CashPlan {
     const cents = exactCents(p.amount)
     const what = `payment ${p.id} (${p.payment_date})`
     const label = `${p.method === 'ach_stripe' ? 'ACH' : p.method} payment ${p.payment_date}`
-    const statusDate = p.status_changed_at ? centralDate(p.status_changed_at) : null
+    const statusDate = endedOn(p)
     const pre = p.payment_date < start
     const counted = pre ? snap.get(`payment:${p.id}`) : undefined
     if (pre && counted === undefined) {
@@ -169,8 +167,11 @@ export function planCashArRun(input: CashPlanInput): CashPlan {
       if (inReplay) plan.attention.push({ source_id: p.id, kind: 'payment', message: `${label}: in the ledger as received but now "${p.stripe_status ?? 'unknown'}". Nothing posts until Stripe settles it (succeeded again, or failed/returned). Check it in Stripe.` })
       continue
     }
-    if (inReplay && !done.has(`payment_return:${p.id}`)) {
-      const base = counted === true ? start : ev!.event_date
+    // A returned check did come in: when it has not posted yet, it posts first, then its return (0053).
+    const postsNow = !inReplay && !pre && isReturnedManual(p)
+    if (postsNow) cands.push({ kind: 'payment', source_id: p.id, lease_id: p.lease_id, date: cashDate, cents, label, what, amount: p.amount })
+    if ((inReplay || postsNow) && !done.has(`payment_return:${p.id}`)) {
+      const base = counted === true ? start : ev?.event_date ?? cashDate
       cands.push({ kind: 'payment_return', source_id: p.id, lease_id: p.lease_id, date: firstOpen(max(statusDate ?? through, base)), cents, label: `${label} ${p.stripe_status}`, what, amount: p.amount })
     }
   }

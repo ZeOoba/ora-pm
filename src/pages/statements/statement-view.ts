@@ -4,10 +4,10 @@ export type StatementBlocker = 'missing_entity_llc' | 'missing_contact_email' | 
 
 export interface StatementLine {
   date: string
-  kind: 'charge' | 'payment' | 'balance_forward'
+  kind: 'charge' | 'payment' | 'payment_return' | 'balance_forward'
   id: string
   label: string
-  amountCents: number // charges and payments: positive; balance_forward (from QuickBooks): signed
+  amountCents: number // charges, payments and returns: positive; balance_forward (from QuickBooks): signed
   balanceCents: number
 }
 
@@ -31,6 +31,8 @@ export interface Statement {
   openingCents: number
   chargesCents: number
   paymentsCents: number
+  /** Payments the bank returned inside the period (0053). */
+  returnsCents?: number
   forwardCents: number
   closingCents: number
   lines: StatementLine[]

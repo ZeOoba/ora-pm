@@ -1,0 +1,49 @@
+name: Maintenance schedules (daily)
+
+# Calls POST /api/cron/maintenance-schedules once a day, which creates the work orders that recurring
+# maintenance has made due (migration 0048). This is its only scheduled caller; staff can also run it
+# from the Work orders page.
+#
+# 12:25 UTC = 7:25 CDT / 6:25 CST: after midnight Central (the date the endpoint uses), before the
+# working day, and in an hour no other job uses (branch-cleanup 15:00 Mondays, delinquency-backup 16:10,
+# monthly-billing-backup 17:40 on the 1st; laptop tasks 13:40-16:10).
+#
+# Running it twice in a day is safe: each due date creates one work order, ever, so the second run
+# creates 0. A missed day is caught up by the next run. It contacts no tenant and no vendor.
+#
+# GitHub runs schedules only from the default branch, so nothing starts before this is merged. The
+# endpoint needs the deployed app and migration 0048; until both are there every run FAILS and the log
+# says which is missing (scripts/maintenance-schedules.sh).
+#
+# workflow_dispatch has no inputs: the endpoint takes the date from the server clock.
+#
+# Required repo secret: ORA_PM_CRON_SECRET (same value as the Cloudflare Pages CRON_SECRET). The job
+# refuses to run without it.
+
+on:
+  schedule:
+    - cron: '25 12 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: maintenance-schedules
+  cancel-in-progress: false
+
+jobs:
+  maintenance-schedules:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: scripts
+      - name: Self-test (no network)
+        run: bash scripts/maintenance-schedules.test.sh
+      - name: POST /api/cron/maintenance-schedules
+        env:
+          CRON_SECRET: ${{ secrets.ORA_PM_CRON_SECRET }}
+          BASE_URL: https://ora-pm.pages.dev
+        run: bash scripts/maintenance-schedules.sh

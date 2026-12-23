@@ -13,6 +13,7 @@ import {
   confirmationKey, dayBefore, defaultLeaseNotes, money, provisionLabel, setCited, REVIEWER_QUOTE, PROVISION_CATEGORY_OPTIONS, withOneRetry,
   type BillingProblem, type Confirmation, type Flag, type LeaseAbstract,
 } from './abstract-review-helpers'
+import { isOpenEnd } from '../../../server/lib/open-end'
 
 export interface AbstractResponse {
   abstract: LeaseAbstract
@@ -205,11 +206,11 @@ export function AbstractReview({ result, filename, pdfBase64, unitId, unitLabel,
         {occupants.length > 0 ? (
           <>
             {occupants.length === 1 && occupant ? (
-              <p className="text-sm mb-3">Current tenant: <strong>{occupant.tenant_name}</strong> · lease {occupant.start_date} → {occupant.end_date} ({occupant.status})</p>
+              <p className="text-sm mb-3">Current tenant: <strong>{occupant.tenant_name}</strong> · lease {occupant.start_date} → {isOpenEnd(occupant.end_date) ? 'month to month' : occupant.end_date} ({occupant.status})</p>
             ) : (
               <Field label="Lease to replace">
                 <Select value={replaceId} onChange={(e) => setReplaceId(e.target.value)}>
-                  {occupants.map((o) => <option key={o.id} value={o.id}>{o.tenant_name} · {o.start_date} → {o.end_date} ({o.status})</option>)}
+                  {occupants.map((o) => <option key={o.id} value={o.id}>{o.tenant_name} · {o.start_date} → {isOpenEnd(o.end_date) ? 'month to month' : o.end_date} ({o.status})</option>)}
                 </Select>
               </Field>
             )}

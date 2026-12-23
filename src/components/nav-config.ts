@@ -23,6 +23,14 @@ import {
   ShieldCheck,
   Users,
   Wallet,
+  CalendarCheck2,
+  ChartNoAxesColumn,
+  Contact,
+  FileCheck2,
+  FolderInput,
+  GitCompare,
+  Vault,
+  Wrench,
   type LucideIcon,
 } from 'lucide-react'
 
@@ -32,7 +40,7 @@ export type Crumb = { label: string; to?: string }
 
 /**
  * Information architecture from the Claude Design "ORA PM" prototype: Today, then Portfolio ·
- * Leasing · Money · Books. Pages the prototype doesn't name are nested under the closest group so
+ * Leasing · Maintenance · Money · Books. Pages the prototype doesn't name are nested under the closest group so
  * every route stays one click away. Only routes that exist in src/router.tsx (enforced by
  * tests/components/nav-config.test.ts).
  */
@@ -48,6 +56,7 @@ export const NAV_GROUPS: NavGroup[] = [
       { to: '/leases', label: 'Leases', icon: FileText },
       { to: '/rent-roll', label: 'Rent roll', icon: ScrollText },
       { to: '/insurance', label: 'Insurance', icon: ShieldCheck },
+      { to: '/company-data', label: 'Load company data', icon: FolderInput },
     ],
   },
   {
@@ -55,6 +64,13 @@ export const NAV_GROUPS: NavGroup[] = [
     items: [
       { to: '/renewals', label: 'Renewals', icon: CalendarSync },
       { to: '/critical-dates', label: 'Critical dates', icon: CalendarClock },
+    ],
+  },
+  {
+    heading: 'Maintenance',
+    items: [
+      { to: '/work-orders', label: 'Work orders', icon: Wrench },
+      { to: '/vendors', label: 'Vendors', icon: Contact },
     ],
   },
   {
@@ -74,6 +90,14 @@ export const NAV_GROUPS: NavGroup[] = [
       { to: '/expenses', label: 'Expenses', icon: ReceiptText },
       { to: '/budgets', label: 'Budgets', icon: Wallet },
       { to: '/reports', label: 'Reports', icon: BookOpen },
+      { to: '/books/bills', label: 'Bills', icon: ReceiptText },
+      { to: '/books/banking', label: 'Bank matching', icon: Landmark },
+      { to: '/books/financials', label: 'Financials', icon: ChartNoAxesColumn },
+      { to: '/books/deposits', label: 'Security deposits', icon: Vault },
+      { to: '/books/owner-funds', label: 'Owner funds', icon: ArrowRightLeft },
+      { to: '/books/tax-forms', label: '1099 data', icon: FileCheck2 },
+      { to: '/books/compare', label: 'QuickBooks compare', icon: GitCompare },
+      { to: '/books/close', label: 'Month-end close', icon: CalendarCheck2 },
       { to: '/books/chart-of-accounts', label: 'Chart of accounts', icon: ListTree },
       { to: '/books/opening-balances', label: 'Opening balances', icon: Scale },
       { to: '/books/ar-posting', label: 'AR posting', icon: BookCheck },
@@ -97,11 +121,12 @@ export function isNavActive(pathname: string, to: string): boolean {
 /** Breadcrumb trail derived from nav-config + pathname; [] for paths outside the nav. */
 export function breadcrumbFor(pathname: string): Crumb[] {
   if (pathname === '/') return [{ label: 'Today', to: '/' }]
-  const [first, ...rest] = pathname.split('/').filter(Boolean)
-  const base = `/${first}`
+  const parts = pathname.split('/').filter(Boolean)
   for (const group of NAV_GROUPS) {
-    const item = group.items.find((i) => i.to === base)
+    // A page is one segment (/leases) or two (/books/bills); anything after it is a record.
+    const item = group.items.find((i) => i.to !== '/' && isNavActive(pathname, i.to))
     if (!item) continue
+    const rest = parts.slice(item.to.split('/').filter(Boolean).length)
     return [
       ...(group.heading ? [{ label: group.heading }] : []),
       { label: item.label, to: item.to },

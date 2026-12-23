@@ -1,5 +1,6 @@
 // server/lib/schemas.ts
 import { z } from 'zod'
+import { isoDate as bankDate, positiveDollars, reason, uuid } from './deposits'
 import { EXPENSE_CATEGORIES } from './cam'
 
 // Shared validators
@@ -142,6 +143,16 @@ export const ChargeInsertSchema = z.object({
   idempotency_key: z.string().min(1).optional(),
 })
 
+// Voiding charges (0058). late_fee_ids: the fees the preview offered that the person ticked.
+export const ChargeVoidPreviewSchema = z.object({
+  charge_ids: z.array(z.string().uuid()).min(1).max(200),
+  late_fee_ids: z.array(z.string().uuid()).max(200).default([]),
+}).strict()
+export const ChargeVoidSchema = ChargeVoidPreviewSchema.extend({
+  token: z.string().regex(/^[0-9a-f]{32}$/),
+  reason: z.string().trim().min(1).max(500),
+}).strict()
+
 // Payment — manual (check/wire/other) entry from PaymentsList.tsx only. ACH
 // rows are written by the Stripe webhook (stripe.ts) and autopay cron
 // (cron.ts) straight to the DB, never through this schema. A client-supplied
@@ -166,6 +177,17 @@ export const PaymentInsertSchema = z.object({
   // a useless dedupe token, not a NULL, and would be silently accepted.
   idempotency_key: z.string().min(1).optional(),
 }).strict()
+
+// The bank returned a check, wire or other payment (0053).
+export const PaymentReturnSchema = z.object({
+  returned_on: bankDate,
+  reason,
+  /** The bank's fee in exact dollars, billed to the tenant in the same step. */
+  fee: positiveDollars.optional(),
+  /** Only when a cash-basis company already refunded this tenant's deposit. */
+  owe_back_account_id: uuid.optional(),
+}).strict()
+export const OweBackSchema = z.object({ account_id: uuid }).strict()
 
 // Stripe payment-intent client-generated idempotency token — one per pay
 // attempt, reused verbatim by the client on retry. Echoed into the Stripe
@@ -201,6 +223,14 @@ export const CamCalculateSchema = z.object({
   total_property_recoverable_expenses: positiveAmount.optional(),
   total_leased_sf: positiveAmount.optional(),
 })
+
+// POST /cam/changed-since-billed/settle (0052). current_total: the total the person saw, as an exact string.
+export const CamSettleSchema = z.object({
+  reconciliation_ids: z.array(z.string().uuid()).min(1).max(500),
+  current_total: z.string().regex(/^-?\d{1,12}(\.\d{1,2})?$/, 'Must be an amount like 1250.00'),
+  reason: z.string().trim().min(1, 'Say how this was settled').max(500),
+  link: z.object({ kind: z.enum(['payment', 'charge']), id: z.string().uuid() }).strict().nullish(),
+}).strict()
 
 // POST /cam/:id/approve. reviewed_other_charge_ids: the 'other' and utility charges the page listed and
 // the person confirmed are not for this year's recoverable expenses. Must be exactly what the server finds now.

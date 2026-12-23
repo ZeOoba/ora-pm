@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useMemo, useState } from 'react'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { Button } from '../../components/ui/Button'
 import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle } from '../../components/ui/sheet'
@@ -11,7 +11,10 @@ import { useSaveMutation } from '../../lib/mutations'
 import { PageHeader } from '../../components/PageHeader'
 import { Field } from '../../components/form/Field'
 import { TextInput, NumberInput, DateInput, Select, Textarea } from '../../components/form/inputs'
+import { centralToday } from '../books/ar-posting-helpers'
 import { formatCurrency, formatDate } from '../../lib/format'
+import { Badge } from '../../components/ui/Badge'
+import { ReturnPayment } from './ReturnPayment'
 import type { Payment, Lease, PaymentMethod } from '../../types'
 
 // ── Types ─────────────────────────────────────────────────────────────────────
@@ -32,6 +35,14 @@ type LeaseWithJoins = Lease & {
 // ── Table columns ─────────────────────────────────────────────────────────────
 
 const h = dataTableColumnHelper<PaymentRow>()
+
+/** A check, wire or other payment has no status until the bank returns it (0053). */
+function paymentStatus(p: PaymentRow): { text: string; tone: 'active' | 'pending' | 'danger' | 'neutral' } {
+  if (p.returned_on) return { text: `Returned ${formatDate(p.returned_on)}`, tone: 'danger' }
+  if (p.method !== 'ach_stripe') return { text: 'Received', tone: 'active' }
+  const s = p.stripe_status ?? 'unknown'
+  return { text: s.replace(/_/g, ' '), tone: s === 'succeeded' ? 'active' : s === 'failed' || s === 'returned' ? 'danger' : s === 'pending' || s === 'processing' || s === 'disputed' ? 'pending' : 'neutral' }
+}
 
 // Sortable ids match the server allowlist: payment_date, amount.
 const columns = [
@@ -76,8 +87,6 @@ interface FormState {
   notes: string
 }
 
-const today = new Date().toISOString().slice(0, 10)
-
 // OI-082: one dedupe token per form session, sent as idempotency_key. A
 // double-click, a React Query retry, or a resubmit after a network timeout
 // resends the SAME value, so migration 0015's payments_idempotency_key_uniq
@@ -87,14 +96,15 @@ const today = new Date().toISOString().slice(0, 10)
 // one with identical lease/date/amount — gets its own token.
 const newIdempotencyKey = () => `manual:${crypto.randomUUID()}`
 
-const EMPTY: FormState = {
+/** Made when the form is opened or cleared, not when the page loads: a page can stay open overnight. */
+const empty = (): FormState => ({
   lease_id: '',
-  payment_date: today,
+  payment_date: centralToday(),
   amount: '',
   method: 'check',
   check_number: '',
   notes: '',
-}
+})
 
 interface FormErrors {
   lease_id?: string
@@ -119,7 +129,7 @@ function validate(f: FormState): FormErrors {
 export function PaymentsList() {
   const qc = useQueryClient()
   const [showForm, setShowForm] = useState(false)
-  const [form, setForm] = useState<FormState>(EMPTY)
+  const [form, setForm] = useState<FormState>(empty)
   const [errors, setErrors] = useState<FormErrors>({})
   const [idempotencyKey, setIdempotencyKey] = useState<string>(newIdempotencyKey)
   // OI-082 follow-up: a 409 `deduped: true` means this payment is ALREADY
@@ -131,6 +141,30 @@ export function PaymentsList() {
   // back "already recorded" — silently never inserting it. Treating deduped
   // as settled (reset form, fresh key, refetch the lists) closes that gap.
   const [infoMessage, setInfoMessage] = useState<string | null>(null)
+
+  const [returning, setReturning] = useState<string | null>(null)
+  // The action sits with the status, so it is in view without scrolling a wide table to its end.
+  const allColumns = useMemo(() => {
+    const status = h.accessor((p) => paymentStatus(p).text, {
+      id: 'status',
+      header: 'Status',
+      cell: ({ row }) => {
+        const p = row.original
+        const s = paymentStatus(p)
+        const ach = p.method === 'ach_stripe'
+        // A returned check is asked about its refunded deposit when it is recorded; an online one never was.
+        const action = ach ? (p.stripe_status === 'failed' || p.stripe_status === 'returned' ? 'Deposit refunded?' : null)
+          : p.returned_on || p.idempotency_key?.startsWith('deposit-apply:') ? null : 'Mark returned…'
+        return (
+          <span className="flex items-center gap-1">
+            <Badge tone={s.tone}>{s.text}</Badge>
+            {action && <Button variant="ghost" className="px-2 py-0.5 text-xs" onClick={() => setReturning(p.id)}>{action}</Button>}
+          </span>
+        )
+      },
+    })
+    return [...columns.slice(0, -1), status, ...columns.slice(-1)]
+  }, [])
 
   // Active leases for dropdown
   // /leases is paged (default 50): ask for the endpoint maximum so the picker
@@ -147,7 +181,7 @@ export function PaymentsList() {
     invalidate: [['payments'], ['ar-aging']],
     onSuccess: () => {
       setInfoMessage(null)
-      setForm(EMPTY)
+      setForm(empty())
       setIdempotencyKey(newIdempotencyKey())
       setShowForm(false)
     },
@@ -162,7 +196,7 @@ export function PaymentsList() {
       qc.invalidateQueries({ queryKey: ['payments'] })
       qc.invalidateQueries({ queryKey: ['ar-aging'] })
       mutation.reset()
-      setForm(EMPTY)
+      setForm(empty())
       setIdempotencyKey(newIdempotencyKey())
       setShowForm(false)
       setInfoMessage('This payment was already recorded — see it in the list below.')
@@ -196,7 +230,7 @@ export function PaymentsList() {
 
   function handleCancel() {
     setShowForm(false)
-    setForm(EMPTY)
+    setForm(empty())
     setIdempotencyKey(newIdempotencyKey())
     setErrors({})
     setInfoMessage(null)
@@ -326,7 +360,7 @@ export function PaymentsList() {
       </Sheet>
 
       <DataTable<PaymentRow>
-        columns={columns}
+        columns={allColumns}
         queryKey={['payments', 'list']}
         fetchPage={(p) => api.list<PaymentRow>('/payments', p)}
         searchable={false}
@@ -334,6 +368,7 @@ export function PaymentsList() {
         initialSort={{ id: 'payment_date', desc: true }}
         emptyTitle="No payments recorded"
       />
+      {returning && <ReturnPayment paymentId={returning} onClose={() => setReturning(null)} />}
     </div>
   )
 }

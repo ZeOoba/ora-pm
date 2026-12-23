@@ -1,6 +1,7 @@
 import { Hono } from 'hono'
 import Stripe from 'stripe'
 import { getDb } from '../db/client'
+import { dbError } from '../lib/api-error'
 import { getStripe } from '../lib/stripe'
 import { buildMonthlyCharges, leaseTermStatusForPeriod, type AutoCharge } from '../lib/billing'
 import {
@@ -12,7 +13,11 @@ import { cronAuthMiddleware } from '../middleware/auth'
 import { checkRateLimit } from '../lib/rate-limit'
 import { fetchChunked, fetchAllPages, POSTGREST_MAX_ROWS } from '../lib/postgrest-paging'
 import { MAX_PAYMENT_CENTS } from '../lib/schemas'
+import { COUNTS_FILTER, paymentCounts } from '../lib/gl-ar-posting'
+import { ACH_OUT_STATUSES, isAchOut, returnedInGrace, type GraceCharge, type GracePayment, type StatusChange } from '../lib/return-grace'
 import { resolveBillingPeriod } from '../lib/billing-period'
+import { ledgerToday } from '../lib/gl'
+import { callLimit, countedDb } from '../lib/call-budget'
 
 
 type Env = {
@@ -22,6 +27,7 @@ type Env = {
   STRIPE_SECRET_KEY: string
   CRIT_ALERT_RECIPIENTS?: string
   LATE_FEES_ENABLED?: string
+  SUBREQUEST_LIMIT?: string // outgoing calls one request may make; unset = Cloudflare's Free plan (call-budget.ts)
   RATE_LIMIT_KV?: KVNamespace
 }
 
@@ -39,6 +45,8 @@ cronRouter.use('/*', cronAuthMiddleware)
 //   - ora-pm-daily-crons (cron 40 9 * * 1, WEEKLY despite the id) ->
 //     ping-crons.ps1 on the ORA laptop (critical-dates-alerts,
 //     delinquency-check);
+//   - GitHub Actions maintenance-schedules.yml (25 12 * * * UTC), the only
+//     scheduled caller of maintenance-schedules;
 //   - GitHub Actions backups monthly-billing-backup.yml (40 17 1 * * UTC) and
 //     delinquency-backup.yml (10 16 * * * UTC), scheduled in a later hour
 //     bucket than the laptop runs.
@@ -110,17 +118,15 @@ cronRouter.use('/*', async (c, next) => {
 //     RATE_LIMIT_KV is ever provisioned (currently commented out in wrangler.toml, costs 0 today).
 //     Each debited lease costs 1 for the reserve_autopay_payment RPC (migration 0031), 1-2 for
 //     the Stripe call (`maxNetworkRetries: 1` in server/lib/stripe.ts) and 1 for the write-back
-//     (or release). Raising the limit means recomputing
-//     that formula against the actual Cloudflare plan's ceiling (Free=50, Paid=1000 —
-//     UNVERIFIED from this repo, confirm in the dashboard), not eyeballing a smaller number.
+//     (or release). The Free plan's ceiling is 50 calls a request, and 8 debits on top of the fixed
+//     reads reached 50 at 150 autopay leases and 65 at 300 (tests/limits), so the loop also stops
+//     before a debit whose worst case no longer fits (server/lib/call-budget.ts). SUBREQUEST_LIMIT
+//     raises that ceiling once the Cloudflare account is on Workers Paid.
 //     AUTOPAY_BATCH_LIMIT × trigger-billing.ps1's MAX_INVOCATIONS is also a hard per-run debit
 //     ceiling (64 today) — see that script for the capacity note.
 //     Phase 7 adds per invocation: 1 activate_pending_leases RPC + 1 sync_scheduled_lease_amounts RPC
 //     (live only) + 3 × (floor(rows/1000) + 1) keyset pages over the 0020 tables + ceil(autopayCandidates/100)
-//     variance-guard reads — about +6 today. With 8 debited leases (~32) plus a re-check-heavy drain call
-//     that can approach the Free-plan ceiling of 50; the Cloudflare plan tier is still UNVERIFIED here
-//     (zero autopay leases in production today). Confirm the plan, or lower AUTOPAY_BATCH_LIMIT, before
-//     autopay enrollment goes live (OI-068).
+//     variance-guard reads — about +6 today.
 //   - Every Stripe call carries a deterministic `idempotencyKey` (`autopay:<leaseId>:<period>`),
 //     so a retry — from `maxNetworkRetries`, a re-run, or the drain loop — is never itself a
 //     double-charge risk within Stripe's ~24h idempotency window.
@@ -164,7 +170,7 @@ cronRouter.use('/*', async (c, next) => {
 //     is written (no activation, no charge, no reservation, no Stripe call). The response lists each
 //     lease's charges next to what flat (legacy) billing would post, for review before a live run.
 cronRouter.post('/monthly-billing', async (c) => {
-  const db = getDb(c.env)
+  const { db, used: callsUsed } = countedDb(c.env)
   const now = new Date()
   const period = resolveBillingPeriod(now, c.req.query('year'), c.req.query('month'), c.req.query('allow_backfill'))
   if ('error' in period) return c.json({ error: period.error }, 400)
@@ -654,7 +660,7 @@ cronRouter.post('/monthly-billing', async (c) => {
     const { data: priorAutopay, error: priorErr } = await fetchChunked(
       eligibleIds,
       BULK_QUERY_CHUNK_SIZE,
-      (chunk) => db.from('payments').select('lease_id').in('lease_id', chunk).eq('autopay_period', periodStartStr),
+      (chunk) => db.from('payments').select('id, lease_id, client_request_id, stripe_status, stripe_payment_intent_id').in('lease_id', chunk).eq('autopay_period', periodStartStr),
       { maxRows: POSTGREST_MAX_ROWS }
     )
 
@@ -665,7 +671,16 @@ cronRouter.post('/monthly-billing', async (c) => {
       autopayErrors += eligibleLeases.length
       errorMessages.push(`autopay period pre-check failed (batch of ${eligibleLeases.length}), autopay skipped entirely this run: ${priorErr.message}`)
     } else {
-      for (const p of priorAutopay as { lease_id: string }[]) alreadyCollected.add(p.lease_id)
+      for (const p of priorAutopay as { id: string; lease_id: string; client_request_id: string | null; stripe_status: string | null; stripe_payment_intent_id: string | null }[]) {
+        alreadyCollected.add(p.lease_id)
+        // A run Cloudflare stopped between the reservation and the write-back (CPU time, a refused call) leaves this
+        // row, and nothing else says so. It still blocks the month, since the debit may exist, but it is not collected.
+        if (p.stripe_status === 'pending' && p.stripe_payment_intent_id === null) {
+          autopayErrors++
+          skipped--
+          errorMessages.push(`autopay lease ${p.lease_id}: an earlier run reserved payment ${p.id} and no answer from Stripe was saved, so this month may not have been debited. Search Stripe for metadata client_request_id=${p.client_request_id}; not debited again`)
+        }
+      }
     }
   }
 
@@ -754,9 +769,11 @@ cronRouter.post('/monthly-billing', async (c) => {
       // A row stamped for ANOTHER autopay_period (last month's catch-up debit, dated this month)
       // pays that period, not this one — counting it here would skip this period's rent.
       const paidByLease = new Map<string, number>()
+      const declinedBefore = new Set<string>()
       for (const p of periodPaymentsRes.data as { lease_id: string; amount: number; method: string; stripe_status?: string; autopay_period?: string | null }[]) {
+        if (p.method === 'ach_stripe' && p.stripe_status === 'failed') declinedBefore.add(p.lease_id)
         if (p.autopay_period != null && p.autopay_period !== periodStartStr) continue
-        const counts = (p.method === 'ach_stripe' && p.stripe_status === 'succeeded') || ['check', 'wire', 'other'].includes(p.method)
+        const counts = paymentCounts({ method: p.method, stripe_status: p.stripe_status ?? null }) // a returned check paid nothing (0053)
         const inFlight = p.method === 'ach_stripe' && (p.stripe_status === 'pending' || p.stripe_status === 'processing')
         if (counts || inFlight) paidByLease.set(p.lease_id, (paidByLease.get(p.lease_id) ?? 0) + Number(p.amount))
       }
@@ -782,12 +799,24 @@ cronRouter.post('/monthly-billing', async (c) => {
         }
       }
 
+      // A lease whose debit failed this month goes last, or a few of them would take every slot of every later call.
+      needsDebit.sort((a, b) => Number(declinedBefore.has(a.id)) - Number(declinedBefore.has(b.id)))
       const toProcess = needsDebit.slice(0, AUTOPAY_BATCH_LIMIT)
       remaining += needsDebit.length - toProcess.length
 
       const stripe = getStripe(c.env.STRIPE_SECRET_KEY)
+      // A call Cloudflare refuses after reserve_autopay_payment leaves a pending payment nobody can explain, so a
+      // debit starts only when its worst case still fits: the reservation, Stripe twice (one retry), and two writes.
+      const CALLS_PER_DEBIT = 5
+      const limit = callLimit(c.env.SUBREQUEST_LIMIT)
+      let stripeCalls = 0
 
-      for (const lease of toProcess) {
+      for (const [i, lease] of toProcess.entries()) {
+        if (callsUsed() + stripeCalls + CALLS_PER_DEBIT > limit) {
+          remaining += toProcess.length - i
+          if (i === 0) errorMessages.push(`no autopay debit was started: this run had already used ${callsUsed()} of the ${limit} outgoing calls Cloudflare allows one request (Workers Paid raises it; then set SUBREQUEST_LIMIT)`)
+          break
+        }
         const tenant = Array.isArray(lease.tenants) ? lease.tenants[0] : lease.tenants
         const notes = `Autopay — ${periodStartStr}`
 
@@ -803,7 +832,7 @@ cronRouter.post('/monthly-billing', async (c) => {
           p_lease_id: lease.id,
           p_period_start: periodStartStr,
           p_period_end: periodEndStr,
-          p_payment_date: new Date().toISOString().slice(0, 10),
+          p_payment_date: ledgerToday(),
           p_notes: notes,
         })
         if (reserveErr || !reservationData) {
@@ -889,6 +918,7 @@ cronRouter.post('/monthly-billing', async (c) => {
 
         let pi: Stripe.PaymentIntent
         try {
+          stripeCalls += 2 // the client may retry once (server/lib/stripe.ts)
           pi = await stripe.paymentIntents.create({
             amount: amountCents,
             currency: 'usd',
@@ -1208,7 +1238,8 @@ cronRouter.post('/critical-dates-alerts/ack', async (c) => {
 
 cronRouter.post('/delinquency-check', async (c) => {
   const db = getDb(c.env)
-  const today = new Date().toISOString().slice(0, 10)
+  // US Central: a fee dated by UTC in the evening is in the ledger's future, and on a month's last evening in the wrong month.
+  const today = ledgerToday()
   const [year, month] = today.split('-')
   const periodStart = `${year}-${month}-01`
   const GRACE_DAYS = 30
@@ -1233,20 +1264,21 @@ cronRouter.post('/delinquency-check', async (c) => {
   // zero fees. The delinquency list is still computed and returned (flagged) so the digest shows
   // what WOULD have fired.
   //   - "Qualifying" = the SAME predicate ar_ledger's payment_totals sums (migration 0010, copied
-  //     verbatim by 0011): check/wire/other always; ach_stripe only when stripe_status='succeeded'.
+  //     verbatim by 0011): check/wire/other unless the bank returned it (0053); ach_stripe only when
+  //     stripe_status='succeeded'.
   //     Autopay (monthly-billing above) inserts ach_stripe rows as `processing` on the 1st and the
   //     portal (stripe.ts) inserts intents as pending; if those later fail/return they never reduce
   //     total_paid, so counting ANY row would lift the guard against balances that never moved.
   //   - Upper bound `today`: a future-dated typo must not read as a live feed.
   //   - payment_date (indexed, the business date the period-paid lookup in monthly-billing also
   //     filters on) rather than created_at — a backfill of old payments is not a live feed.
-  const lookbackDate = new Date()
-  lookbackDate.setDate(lookbackDate.getDate() - PAYMENTS_FEED_LOOKBACK_DAYS)
+  const lookbackDate = new Date(`${today}T00:00:00Z`)
+  lookbackDate.setUTCDate(lookbackDate.getUTCDate() - PAYMENTS_FEED_LOOKBACK_DAYS)
   const lookbackStr = lookbackDate.toISOString().slice(0, 10)
   const { data: recentPayments, error: payErr } = await db
     .from('payments')
     .select('id')
-    .or('method.in.(check,wire,other),and(method.eq.ach_stripe,stripe_status.eq.succeeded)')
+    .or(COUNTS_FILTER)
     .gte('payment_date', lookbackStr)
     .lte('payment_date', today)
     .limit(1)
@@ -1288,8 +1320,8 @@ cronRouter.post('/delinquency-check', async (c) => {
   type ARRow = { lease_id: string; tenant_id: string; tenant_name: string; property_name: string | null; suite: string | null; balance: number; balance_forward?: number | string | null; balance_forward_as_of?: string | null }
 
   // GRACE_DAYS cutoff is the same for every row — compute once.
-  const cutoffDate = new Date()
-  cutoffDate.setDate(cutoffDate.getDate() - GRACE_DAYS)
+  const cutoffDate = new Date(`${today}T00:00:00Z`)
+  cutoffDate.setUTCDate(cutoffDate.getUTCDate() - GRACE_DAYS)
   const cutoffStr = cutoffDate.toISOString().slice(0, 10)
 
   // Bulk lookups (2026-08-17 fix): the prior version ran these two lookups per lease inside the
@@ -1305,6 +1337,7 @@ cronRouter.post('/delinquency-check', async (c) => {
   // every old invoice and owing only this month's not-yet-overdue rent got the $50 fee).
   // Payments now apply to the oldest charges first (standard AR aging):
   //     recent_i  = Σ charges.amount for lease i with due_date >  cutoffStr
+  //                 (+ a balance forward, 0030, and what a returned payment put back: both below)
   //     overdue_i = ar_ledger.balance_i − recent_i
   //     delinquent iff overdue_i > OVERDUE_EPSILON
   // `recent_i` must be summed over EXACTLY the charge population ar_ledger.balance counts. The
@@ -1372,6 +1405,81 @@ cronRouter.post('/delinquency-check', async (c) => {
     }
   }
 
+  // A check, wire or other payment the bank returned (0053) makes its rent overdue again from the original
+  // due date. The tenant gets the grace window again, once, from the return date: what the return put back is
+  // "recent" until then (return-grace.ts). The same for an online payment that had cleared and was then returned
+  // or disputed. First which leases may have one, usually none; then all their payments, because one received
+  // since then may have paid it again, and all their charges, because each has one window; then, for online payments out of the balance, their status history (0032),
+  // which says whether they had cleared and when the money left. status_changed_at is the LAST change, so the
+  // money cannot have left after it. The last condition finds an online payment that began to count today: its
+  // money may have come back (a dispute won) after the balances were read, so that lease's balance is read again.
+  // Read in pages: every failed online attempt is a row here, and one tenant's many attempts must not reach the
+  // row cap and stop the run for every lease.
+  const returnedLeases = new Set<string>()
+  for (let i = 0; i < leaseIds.length; i += BULK_QUERY_CHUNK_SIZE) {
+    const chunk = leaseIds.slice(i, i + BULK_QUERY_CHUNK_SIZE)
+    const { data, error } = await fetchAllPages<{ id: string; lease_id: string }>((after) => {
+      let q = db.from('payments').select('id, lease_id').in('lease_id', chunk).or([
+        `and(method.neq.ach_stripe,stripe_status.eq.returned,returned_on.gt.${cutoffStr})`,
+        `and(method.eq.ach_stripe,stripe_status.in.(${ACH_OUT_STATUSES.join(',')}),status_changed_at.gt.${cutoffStr})`,
+        `and(method.eq.ach_stripe,stripe_status.eq.succeeded,status_changed_at.gte.${today})`,
+      ].join(','))
+      if (after !== null) q = q.gt('id', after)
+      return q.order('id').limit(POSTGREST_MAX_ROWS)
+    }, (p) => p.id)
+    if (error) return dbError(c, error, 'Failed to read returned payments; no late fees posted')
+    for (const p of data) returnedLeases.add(p.lease_id)
+  }
+  const returnedLeaseIds = [...returnedLeases]
+  const returnedLeasePayments: GracePayment[] = []
+  const returnedLeaseCharges: GraceCharge[] = []
+  const achChanges: StatusChange[] = []
+  const balanceNow = new Map<string, number>()
+  for (let i = 0; i < returnedLeaseIds.length; i += BULK_QUERY_CHUNK_SIZE) {
+    const chunk = returnedLeaseIds.slice(i, i + BULK_QUERY_CHUNK_SIZE)
+    const { data, error } = await fetchAllPages<GracePayment>((after) => {
+      let q = db.from('payments').select('id, lease_id, payment_date, amount, method, stripe_status, returned_on').in('lease_id', chunk)
+      if (after !== null) q = q.gt('id', after)
+      return q.order('id').limit(POSTGREST_MAX_ROWS)
+    }, (p) => p.id)
+    if (error) return dbError(c, error, 'Failed to read returned payments; no late fees posted')
+    returnedLeasePayments.push(...data)
+    const { data: billed, error: billedErr } = await fetchAllPages<GraceCharge & { id: string }>((after) => {
+      let q = db.from('charges').select('id, lease_id, due_date, amount').in('lease_id', chunk).is('voided_at', null)
+      if (after !== null) q = q.gt('id', after)
+      return q.order('id').limit(POSTGREST_MAX_ROWS)
+    }, (r) => r.id)
+    if (billedErr) return dbError(c, billedErr, 'Failed to read returned payments; no late fees posted')
+    returnedLeaseCharges.push(...billed)
+    // A handful of rows per payment; a chunk at the row cap fails the run.
+    const { data: changes, error: changesErr } = await fetchChunked(data.filter(isAchOut).map((p) => p.id), BULK_QUERY_CHUNK_SIZE, (ids) =>
+      db.from('payment_status_history').select('id, payment_id, stripe_status, changed_at').in('payment_id', ids), { maxRows: POSTGREST_MAX_ROWS })
+    if (changesErr) return dbError(c, changesErr, 'Failed to read returned payments; no late fees posted')
+    achChanges.push(...(changes as StatusChange[]))
+    // A payment recorded, or a dispute won, after the balances were read is known from the reads above, so it ends
+    // the protection, but it is not in that balance: the tenant who has just paid would look overdue. Use the
+    // lower of the balance before and the balance after these reads.
+    const { data: fresh, error: freshErr } = await db.from('ar_ledger').select('lease_id, balance').in('lease_id', chunk)
+    if (freshErr) return dbError(c, freshErr, 'Failed to read returned payments; no late fees posted')
+    for (const r of (fresh ?? []) as { lease_id: string; balance: number }[]) balanceNow.set(r.lease_id, Number(r.balance))
+  }
+  // A balance forward is a charge on its date, or a credit received that day.
+  for (const ar of arRows as ARRow[]) {
+    const bf = Number(ar.balance_forward ?? 0), on = ar.balance_forward_as_of
+    if (bf === 0 || !on || !returnedLeases.has(ar.lease_id)) continue
+    if (bf > 0) returnedLeaseCharges.push({ lease_id: ar.lease_id, due_date: on, amount: bf })
+    else returnedLeasePayments.push({ id: `balance forward ${ar.lease_id}`, lease_id: ar.lease_id, payment_date: on, amount: -bf, method: 'other', stripe_status: null })
+  }
+  try {
+    for (const [leaseId, cents] of returnedInGrace(returnedLeasePayments, returnedLeaseCharges, cutoffStr, achChanges)) {
+      recentByLease.set(leaseId, (recentByLease.get(leaseId) ?? 0) + cents / 100)
+    }
+  } catch (e) {
+    return dbError(c, e as Error, 'Failed to read returned payments; no late fees posted')
+  }
+
+  for (const ar of arRows as ARRow[]) ar.balance = Math.min(ar.balance, balanceNow.get(ar.lease_id) ?? ar.balance)
+
   // Half-cent tolerance: balances and amounts are 2dp NUMERIC in Postgres but arrive as IEEE
   // doubles, and the subtraction can leave ~1e-13 of noise — never fine a tenant over noise.
   const OVERDUE_EPSILON = 0.005
@@ -1379,45 +1487,45 @@ cronRouter.post('/delinquency-check', async (c) => {
   let lateFeesPosted = 0
   const delinquentLeases: { tenant_name: string; property: string; balance: number }[] = []
 
-  for (const ar of arRows as ARRow[]) {
-    const overdue = Number(ar.balance) - (recentByLease.get(ar.lease_id) ?? 0)
-    if (!(overdue > OVERDUE_EPSILON)) continue
+  const property = (ar: ARRow) => [ar.property_name, ar.suite].filter(Boolean).join(' ')
+  const delinquent = (arRows as ARRow[]).filter((ar) => Number(ar.balance) - (recentByLease.get(ar.lease_id) ?? 0) > OVERDUE_EPSILON)
+  // OI-278: with the payments feed absent, report the lease but never post the fee. Same when
+  // late fees are switched off.
+  const newFee = (ar: ARRow) => !existingFeeLeaseIds.has(ar.lease_id) && !paymentsFeedAbsent && !lateFeesDisabled
+  const feeRow = (ar: ARRow) => ({
+    lease_id: ar.lease_id,
+    charge_date: today,
+    due_date: today,
+    period_start: periodStart,
+    period_end: today,
+    type: 'late_fee',
+    amount: LATE_FEE_AMOUNT,
+    description: `Late fee — balance outstanding as of ${today}`,
+    source: 'auto',
+    idempotency_key: `late_fee_${ar.lease_id}_${year}_${month}`,
+  })
+  // All new fees in one insert: one call each passes the 50 Cloudflare's Free plan allows once about 46 leases
+  // are late. It posts every row or none, so after any error each row is tried alone, as below.
+  const feeRows = delinquent.filter(newFee).map(feeRow)
+  const together = feeRows.length > 1 && !(await db.from('charges').insert(feeRows)).error
 
-    // OI-278: with the payments feed absent, report the lease but never post the fee. Same when
-    // late fees are switched off.
-    if (existingFeeLeaseIds.has(ar.lease_id) || paymentsFeedAbsent || lateFeesDisabled) {
-      delinquentLeases.push({ tenant_name: ar.tenant_name, property: [ar.property_name, ar.suite].filter(Boolean).join(' '), balance: ar.balance })
+  for (const ar of delinquent) {
+    if (!newFee(ar)) {
+      delinquentLeases.push({ tenant_name: ar.tenant_name, property: property(ar), balance: ar.balance })
       continue
     }
-
-    // Post late fee charge — still one insert per newly-delinquent lease (a small subset of the
-    // AR set, not the full N), left un-batched because the 23505 idempotency-collision branch
-    // below needs a per-row result.
-    const { error: feeErr } = await db.from('charges').insert({
-      lease_id: ar.lease_id,
-      charge_date: today,
-      due_date: today,
-      period_start: periodStart,
-      period_end: today,
-      type: 'late_fee',
-      amount: LATE_FEE_AMOUNT,
-      description: `Late fee — balance outstanding as of ${today}`,
-      source: 'auto',
-      idempotency_key: `late_fee_${ar.lease_id}_${year}_${month}`,
-    })
-
-    const property = [ar.property_name, ar.suite].filter(Boolean).join(' ')
+    const { error: feeErr } = together ? { error: null } : await db.from('charges').insert(feeRow(ar))
     if (!feeErr) {
       lateFeesPosted++
-      delinquentLeases.push({ tenant_name: ar.tenant_name, property, balance: ar.balance + LATE_FEE_AMOUNT })
+      delinquentLeases.push({ tenant_name: ar.tenant_name, property: property(ar), balance: ar.balance + LATE_FEE_AMOUNT })
     } else if (feeErr.code === '23505') {
       // Unique idempotency_key collision — a concurrent/prior run already posted this
       // month's fee (the existingFee guard missed it by a hair). Still a delinquent tenant.
-      delinquentLeases.push({ tenant_name: ar.tenant_name, property, balance: ar.balance })
+      delinquentLeases.push({ tenant_name: ar.tenant_name, property: property(ar), balance: ar.balance })
     } else {
       // Real insert failure — surface it so a delinquent tenant isn't silently dropped.
       console.error(`late_fee insert failed for lease ${ar.lease_id}: ${feeErr.message}`)
-      delinquentLeases.push({ tenant_name: ar.tenant_name, property, balance: ar.balance })
+      delinquentLeases.push({ tenant_name: ar.tenant_name, property: property(ar), balance: ar.balance })
     }
   }
 
@@ -1426,4 +1534,12 @@ cronRouter.post('/delinquency-check', async (c) => {
   const email = buildEmail(delinquentLeases, lateFeesPosted)
 
   return c.json({ late_fees_posted: lateFeesPosted, delinquent_count: delinquentLeases.length, payments_feed_absent: paymentsFeedAbsent, late_fees_enabled: !lateFeesDisabled, email })
+})
+
+// POST /api/cron/maintenance-schedules: creates the work orders that recurring maintenance has made
+// due (0048). Each due date creates one work order, ever, so a repeated or late call is safe.
+cronRouter.post('/maintenance-schedules', async (c) => {
+  const { data, error } = await getDb(c.env).rpc('wo_run_schedules', { p_as_of: ledgerToday(), p_expected: null, p_actor: 'daily run' })
+  if (error) return dbError(c, error, 'Failed to create scheduled maintenance')
+  return c.json({ created: data as number })
 })

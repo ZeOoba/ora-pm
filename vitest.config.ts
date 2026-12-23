@@ -15,6 +15,9 @@ export default defineConfig({
     env: { TZ: TEST_TZ },
     setupFiles: ['./tests/setup.ts'],
     globals: true,
+    // Route tests on the real schema (tests/fixtures/pglite-supabase.ts) walk whole workflows, such as closing a month,
+    // in one test; the 5 s default fails them on a busy machine. A hung test still fails.
+    testTimeout: 30_000,
     // Pool selection is environment-aware:
     // - Local dev machine is RAM-constrained (~5.7 GB usable); the default
     //   'forks'/'threads' pool spawns workers that can hit VirtualAlloc OOM on
