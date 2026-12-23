@@ -122,21 +122,25 @@ describe('the calendar', () => {
 
 describe('month to month', () => {
   const f = files({ end: '', status: 'month_to_month' })
-  it('bills on from next month, once, whatever month the file is loaded again', async () => {
+  it('is loaded only when a person agrees to the day it bills to, and only once', async () => {
     await place()
     const p = await preview(f)
-    expect(find(p, 'lease')).toMatchObject({ status: 'new', loads: true, bill: { before: 0, after: 110000, this_month: null } })
-    await load(f)
-    expect(await rows('SELECT end_date::text e, notes FROM leases')).toEqual([{ e: '2099-12-31', notes: 'Company data: month to month' }])
+    expect(find(p, 'lease')).toMatchObject({ status: 'new', ask: true, loads: false, problems: [expect.stringMatching(/Month to month.*Dec 31, 2027/)] })
+    expect(await rows('SELECT count(*)::int n FROM leases')).toEqual([{ n: 0 }])
+    const d: Decisions = { [find(p, 'lease').key]: { load: true } }
+    expect(find(await preview(f, d), 'lease').bill).toMatchObject({ before: 0, after: 110000 })
+    await load(f, d)
+    expect(await rows('SELECT end_date::text e, notes FROM leases')).toEqual([{ e: '2027-12-31', notes: 'Company data: month to month' }])
     for (const m of ['2026-12', '2026-11']) expect(await billed(m)).toBe(0)
+    // Next month the same file is still the same lease.
     on('2027-01-05')
     expect((await preview(f)).writes).toBe(0)
     expect(find(await preview(f), 'lease').status).toBe('same')
     expect(await billed('2027-01')).toBe(110000)
   })
-  it('a blank end with no such word is asked, never assumed', async () => {
+  it('a blank end with no such word is still refused', async () => {
     await place()
-    expect(find(await preview(files({ end: '' })), 'lease')).toMatchObject({ ask: true, loads: false, problems: [expect.stringMatching(/no end date/)] })
+    expect(find(await preview(files({ end: '' })), 'lease')).toMatchObject({ status: 'refused', problems: [expect.stringMatching(/no end date/)] })
   })
 })
 
@@ -181,11 +185,7 @@ describe('who is who', () => {
 describe('what must never get in', () => {
   const refused = async (vendors: Table) => (await preview({ vendors })).refused.length
   it('a short parcel number does not switch the number check off', async () => {
-    expect((await preview({ properties: [{ property: '10 Alder St', parcel: '5', manager: 'Tax id 123-45-6789' }, { property: '20 Alder St', parcel: '4', manager: '123-45-6789' }] })).refused).toHaveLength(2)
-    // A quote is dropped, and its row kept.
-    const p = await preview({ properties: [{ property: '20 Alder St', parcel: '4', quote: '123-45-6789' }] })
-    expect(p.records).toHaveLength(1)
-    expect(JSON.stringify(p)).not.toContain('6789')
+    expect((await preview({ properties: [{ property: '10 Alder St', parcel: '5', quote: 'Tax id 123-45-6789' }, { property: '20 Alder St', parcel: '4', quote: '123-45-6789' }] })).refused).toHaveLength(2)
   })
   it('a confidential name split over two cells stops the load', async () => {
     expect((await preview({ vendors: [{ vendor: 'Zzyzx', trade: 'Quarry' }] })).blocking).toHaveLength(1)

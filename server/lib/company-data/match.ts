@@ -42,6 +42,10 @@ export const unitKey = once((s): string => {
   const k = w.replace(/(?<=\p{L})-(?=\p{N})|(?<=\p{N})-(?=\p{L}(?!\p{L}))/gu, '')
   return k || compact(s)
 })
+/** The word a unit is called by: a bay and a suite with one number may be two places. Null when only the number is given. */
+export const unitWord = (s: string): 'bay' | 'unit' | null => (/\bbays?\b/i.test(s) ? 'bay' : /\b(?:suites?|ste|units?|spaces?)\b/i.test(s) ? 'unit' : null)
+/** Same number, and not called by two different words. */
+export const sameUnit = (a: string, b: string) => unitKey(a) === unitKey(b) && (unitWord(a) === unitWord(b) || !unitWord(a) || !unitWord(b))
 /** One unit's name with a letter or a part added: 101 and 101A, 101 and 101-B. */
 export function unitPart(a: string, b: string): boolean {
   if (a === b) return false

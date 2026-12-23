@@ -293,6 +293,85 @@ describe('companies whose basis no paper states', () => {
   })
 })
 
+describe('Bay 1 and Suite 1', () => {
+  it('beside each other in the files are two units', async () => {
+    const f = only(5)
+    f.units = [{ ...f.units[0], unit: 'Bay 106', sf: 900 }, { ...f.units[0], unit: 'Suite 106', status: 'vacant' }]
+    f.leases[0].unit = 'Bay 106'
+    const p = await preview(f)
+    expect(find(p, 'unit', 'Suite 106')).toMatchObject({ answer: uid(3, 5) })
+    const bay = find(p, 'unit', 'Bay 106')
+    expect(bay).toMatchObject({ status: 'cannot_match', can_be_new: true })
+    const d: Decisions = { [bay.key]: { as: 'new' } }
+    expect(lease(await preview(f, d), 5)).toMatchObject({ loads: true, bill: { after: due(5) } })
+    await load(f, d)
+    expect((await preview(f)).writes).toBe(0)
+    expect((await preview(f)).counts.cannot_match).toBe(0)
+  })
+  it('one in the files and one in the app are asked about', async () => {
+    const f = only(5)
+    f.units[0].unit = 'Bay 106'
+    f.leases[0].unit = 'Bay 106'
+    const p = await preview(f)
+    expect(find(p, 'unit', 'Bay 106')).toMatchObject({ status: 'cannot_match', candidates: [{ id: uid(3, 5) }] })
+    expect(lease(await preview(f, { [find(p, 'unit', 'Bay 106').key]: { as: uid(3, 5) } }), 5).loads).toBe(true)
+  })
+})
+
+describe('whatever loads by itself or is accepted, no earlier month bills more', () => {
+  const rng = (seed: number) => () => { seed = (seed * 1103515245 + 12345) % 2147483648; return seed / 2147483648 }
+  /** Twelve months back with the backfill switch, as a person could still run it; the day moves so the hourly limit does not. */
+  const back = async () => {
+    const out: Map<string, number>[] = []
+    for (let m = 0; m >= -12; m--) {
+      vi.useFakeTimers({ now: new Date(`${TODAY}T${m % 2 ? '15' : '17'}:${String(30 - m)}:00Z`), toFake: ['Date'] })
+      const r = await sb.request(`/api/cron/monthly-billing?year=${monthStart(m).slice(0, 4)}&month=${Number(monthStart(m).slice(5, 7))}&dryRun=1&allow_backfill=1`, { method: 'POST', admin: null, headers: { Authorization: `Bearer ${sb.env.CRON_SECRET}` } })
+      vi.useRealTimers()
+      const b = await r.json() as { leases?: { lease_id: string; charges: { amount: number }[] }[] }
+      if (!b.leases) throw new Error(JSON.stringify(b).slice(0, 200))
+      out.push(new Map(b.leases.map((l) => [l.lease_id, l.charges.reduce((n, c) => n + Math.round(c.amount * 100), 0)])))
+    }
+    return out
+  }
+  it.each([11, 22, 33])('settled dates and rents, open questions, holdovers and month to month (seed %i)', async (seed) => {
+    const r = rng(seed * 6151)
+    const at = (n: number) => Math.floor(r() * n)
+    const f = paperFiles()
+    f.leases.forEach((l, i) => {
+      const kind = at(8)
+      const [start, end] = [monthStart(-14 + at(16)), monthEnd(-8 + at(30))]
+      const yes = at(2) ? 'yes' : 'no'
+      const row = (field: string, value: string) => f.conflicts.push(conflict({ id: `C-${i}-${field}`, record: leaseKey(i), property: '', unit: '', tenant: '', field, value_a: String(l[field]), value_b: value, value_used: at(3) ? value : String(l[field]), owner_must_answer: yes, question: yes === 'yes' ? 'Which?' : '' }))
+      if (kind === 0) row('start', start)
+      if (kind === 1 || kind === 2) row('end', end)
+      if (kind === 3) row('base_rent_monthly', `${900 + at(3000)}.00`)
+      if (kind === 4) Object.assign(l, { end: at(2) ? '' : monthEnd(-1 - at(10)), status: 'month_to_month' })
+      if (kind === 5) Object.assign(l, { end: monthEnd(-1 - at(10)), status: 'holdover' })
+      if (kind === 6) f.rent_steps.push({ lease_key: leaseKey(i), from: String(l.start), to: monthEnd(at(12) - 3), base_rent_monthly: String(l.base_rent_monthly) }, { lease_key: leaseKey(i), from: monthStart(1 + at(3)), to: monthEnd(5 + at(5)), base_rent_monthly: `${900 + at(3000)}.00` })
+      if (kind === 7) Object.assign(l, { start, end })
+    })
+    // The app already has schedules that run past some leases' ends.
+    for (const l of IN_APP.filter(() => at(4) === 0)) await sb.pg.exec(`INSERT INTO lease_rent_schedule (lease_id, effective_start, effective_end, base_rent_monthly, source) VALUES ('${uid(5, l.n)}', '${l.start}', '2099-12-31', ${l.rent}, 'manual')`)
+    const p0 = await preview(f)
+    const decisions: Decisions = Object.fromEntries(p0.records.filter((x) => x.kind === 'lease').map((x) => [x.key, {
+      ...(at(3) === 0 ? { picks: { term: 0 } } : {}), fields: Object.fromEntries(x.fields.filter((y) => y.status === 'different' && !y.blocked && at(4)).map((y) => [y.field, 'file' as const])),
+    }]))
+    const p = await preview(f, decisions)
+    // Enough of each kind for the comparison to mean something.
+    const changed = p.records.filter((x) => x.kind === 'lease' && x.loads)
+    expect([changed.filter((x) => x.answer).length > 20, changed.filter((x) => !x.answer).length > 30, changed.filter((x) => x.fields.some((y) => ['start_date', 'end_date'].includes(y.field) && y.use === 'file' && y.status === 'different')).length > 8]).toEqual([true, true, true])
+    const was = await back()
+    await load(f, decisions)
+    const now = await back()
+    now.forEach((month, i) => { for (const [id, cents] of month) expect([-i, id, cents <= (was[i].get(id) ?? 0)]).toEqual([-i, id, true]) })
+    const next = await billed(NEXT)
+    expect([...next.values()].reduce((a, b) => a + b, 0)).toBe(p.totals.after)
+    const ids = new Map((await rows<{ id: string; name: string }>('SELECT l.id, t.name FROM leases l JOIN tenants t ON t.id = l.tenant_id')).map((x) => [x.name.toUpperCase().replace(', LLC', ''), x.id]))
+    for (const x of p.records) if (x.kind === 'lease' && x.bill) expect([x.title, next.get(ids.get(x.title.toUpperCase().replace(', LLC', ''))!) ?? 0]).toEqual([x.title, x.bill.after])
+    expect((await preview(f)).writes).toBe(0)
+  }, 90_000)
+})
+
 it('none of this moved a bill nobody was shown', async () => {
   const before = await billed(NEXT)
   await load(paperFiles())

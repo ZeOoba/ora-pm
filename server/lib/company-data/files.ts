@@ -93,6 +93,8 @@ const SPACED = /(?<!\d|\d[ .-])\d(?:[ .-]\d){8,}(?![ .-]?\d)/
 const NINE = new RegExp(`${EDGE_L}\\d{9}${EDGE_R}`, 'u')
 const LONG = new RegExp(`${EDGE_L}\\d(?:[ -]?\\d){11,}${EDGE_R}`, 'u')
 const ACCOUNT = /\b(?:acct|account|a\/c|routing|aba|iban|checking|savings|loan (?:no|num|number|id)|loan(?= ?#))\b[^\d\n]{0,25}\d(?:[ -]?\d){5,}/i
+/** Written the way only those two are. */
+const PERSONAL = new RegExp(`${SSN.source}|${EIN.source}`, 'u')
 const TAX_WORD = /\b(?:ssn|social security|ein|tin|fein|taxpayer|tax ?id)\b[^\d\n]{0,25}\d(?:[ -]?\d){6,}/i
 
 /**
@@ -223,7 +225,8 @@ export function readFiles(files: InputFile[], terms: string[]): ParsedFiles {
         if (type === 'money' || type === 'number' || type === 'date') continue
         const why = forbiddenNumber(at(c), c, parcel)
         // The paper's name, its quote and a listed disagreement matter less than the row, or are a warning in themselves.
-        if (why && (PAPER_NAMES.has(c) || c === 'quote' || kind === 'conflicts')) { gone.add(c); if (c === 'quote') notes.push(`The quote was left out: it looks like it holds ${why}.`); continue }
+        // A quote that spells out a Social Security number or taxpayer id is not a document number read wrongly: that row is refused.
+        if (why && (PAPER_NAMES.has(c) || (c === 'quote' && !PERSONAL.test(at(c).normalize('NFKC')) && !TAX_WORD.test(at(c))) || kind === 'conflicts')) { gone.add(c); if (c === 'quote') notes.push(`The quote was left out: it looks like it holds ${why}.`); continue }
         if (why) { bad = `The column ${c} looks like it holds ${why}. Keep only the last four digits.`; break }
       }
       if (bad) { out.refused.push({ file: f.name, row, problem: bad }); continue }

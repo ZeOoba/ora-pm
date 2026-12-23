@@ -17,7 +17,7 @@ import {
   addDays, appTerms, changeLeaseCharges, clip, EXTRA_COLUMNS, extrasFromFiles, insertNewLeaseCharges, maxDate, minDate, neverBills, rentFromFiles, sameSegs, say, sayExtras, saySegs, toCents, totalOf, unbillableMonth, usd,
   type FileRent, type FileStep, type Seg,
 } from './lease-rent'
-import { compact, nameKey, nearName, nearPlace, placeKey, sameName, unitKey, unitPart, type NameKey } from './match'
+import { compact, nameKey, nearName, nearPlace, placeKey, sameName, sameUnit, unitKey, unitPart, unitWord, type NameKey } from './match'
 import type { AppState, Lease, Property, Tenant, Unit } from './state'
 import { Writer, type LogItem, type Op, type Row } from './writer'
 
@@ -137,7 +137,11 @@ function build(parsed: ParsedFiles, state: AppState, decisions: Decisions, today
   }
   const companies = gather('companies', byName('companies', 'company'))
   const properties = gather('properties', (r) => placeKey(c(r, 'property')))
-  const units = gather('units', (r) => `${placeKey(c(r, 'property'))}|${unitKey(c(r, 'unit'))}`)
+  // Where the files use both words for one number at a property, the word is part of the unit's name.
+  const words = new Map<string, Set<string>>()
+  for (const r of [...parsed.rows.units, ...parsed.rows.leases]) { const w0 = unitWord(c(r, 'unit')); const k = `${placeKey(c(r, 'property'))}|${unitKey(c(r, 'unit'))}`; if (w0) (words.get(k) ?? words.set(k, new Set()).get(k)!).add(w0) }
+  const unitAt = (place: string, unit: string) => { const k = `${placeKey(place)}|${unitKey(unit)}`; return (words.get(k)?.size ?? 0) > 1 && unitWord(unit) === 'bay' ? `${k}|bay` : k }
+  const units = gather('units', (r) => unitAt(c(r, 'property'), c(r, 'unit')))
   const tenants = gather('tenants', byName('tenants', 'tenant'))
   const leases = gather('leases', (r) => compact(c(r, 'lease_key')))
   const options = gather('options', (r) => [compact(c(r, 'lease_key')), c(r, 'kind').toLowerCase(), c(r, 'notice_by') || compact(c(r, 'terms')).slice(0, 60)].join('|'))
@@ -398,7 +402,6 @@ function build(parsed: ParsedFiles, state: AppState, decisions: Decisions, today
 
   // ── units ──
   const unitRefs = new Map<string, Ref>()
-  const unitAt = (propertyName: string, unit: string) => `${placeKey(propertyName)}|${unitKey(unit)}`
   const namedUnits = new Map<string, Set<string>>()
   for (const g of units) { const id = propertyRef(str(g.cells.property))?.id; if (id) (namedUnits.get(id) ?? namedUnits.set(id, new Set()).get(id)!).add(unitKey(String(g.cells.unit ?? ''))) }
   for (const g of leases) { const id = propertyRef(str(g.cells.property))?.id; if (id && g.cells.unit) (namedUnits.get(id) ?? namedUnits.set(id, new Set()).get(id)!).add(unitKey(String(g.cells.unit))) }
@@ -420,9 +423,10 @@ function build(parsed: ParsedFiles, state: AppState, decisions: Decisions, today
     const here = appUnits.get(pid) ?? []
     // An app unit the files never name, that this one could be a part of (or the whole of).
     const loose = here.filter((u) => !namedUnits.get(pid)!.has(unitKey(u.suite)))
-    const near = claimNear('unit', loose.filter((u) => unitPart(unitKey(u.suite), k) || (loose.length === 1 && here.length === 1 && namedUnits.get(pid)!.size === 1)))
-    const m = resolve(r, g, here.filter((u) => unitKey(u.suite) === k), near, (u) => `${u.suite}${u.sf ? `, ${Number(u.sf).toLocaleString('en-US')} SF` : ''}${openLease(u.id) ? `, leased to ${tenantName(openLease(u.id)!.tenant_id)}` : ''}`,
-      `The app has unit ${near[0]?.suite} here and the files do not. Is this that unit, or a new one (for example, after a split)?`)
+    const otherWord = here.filter((u) => unitKey(u.suite) === k && !sameUnit(u.suite, suite))
+    const near = claimNear('unit', [...otherWord, ...loose.filter((u) => unitPart(unitKey(u.suite), k) || (loose.length === 1 && here.length === 1 && namedUnits.get(pid)!.size === 1))])
+    const m = resolve(r, g, here.filter((u) => sameUnit(u.suite, suite)), near, (u) => `${u.suite}${u.sf ? `, ${Number(u.sf).toLocaleString('en-US')} SF` : ''}${openLease(u.id) ? `, leased to ${tenantName(openLease(u.id)!.tenant_id)}` : ''}`,
+      otherWord.length ? `The app has ${otherWord[0].suite} here. Is ${suite} the same place under another word, or a second one?` : `The app has unit ${near[0]?.suite} here and the files do not. Is this that unit, or a new one (for example, after a split)?`)
     const text = str(cells.status)
     const status = text === null ? null : /^occ|leased/i.test(text) ? 'occupied' : /^vac/i.test(text) ? 'vacant' : 'unavailable'
     const sf: Spec = { field: 'sf', label: 'SF', file: num(cells.sf), app: cash(m.hit?.sf ?? null), show: (v) => Number(v).toLocaleString('en-US'), same: (a, b) => Number(a) === Number(b), note: m.hit ? 'Tenants’ shares of common costs are worked out from it.' : null }
@@ -433,7 +437,7 @@ function build(parsed: ParsedFiles, state: AppState, decisions: Decisions, today
       placed.set(g, { table: 'units', id: m.hit.id })
       const held = openLease(m.hit.id)
       const take = compare(r, g, [
-        { field: 'suite', label: 'Unit', file: suite, app: m.hit.suite, same: (a, b) => unitKey(String(a)) === unitKey(String(b)) }, sf,
+        { field: 'suite', label: 'Unit', file: suite, app: m.hit.suite, same: (a, b) => sameUnit(String(a), String(b)) }, sf,
         { field: 'status', label: 'Status', file: status, app: m.hit.status, blocked: held && status !== 'occupied' ? `${tenantName(held.tenant_id)} has an active lease here. End the lease first.` : null },
       ])
       w.update('units', m.hit.id, take)
@@ -452,7 +456,7 @@ function build(parsed: ParsedFiles, state: AppState, decisions: Decisions, today
     const at = unitRefs.get(unitAt(place, suite))
     if (at) return at
     const pid = propertyRef(place)?.id
-    const hit = pid ? (appUnits.get(pid) ?? []).filter((u) => unitKey(u.suite) === unitKey(suite)) : []
+    const hit = pid ? (appUnits.get(pid) ?? []).filter((u) => sameUnit(u.suite, suite)) : []
     return hit.length === 1 ? { id: hit[0].id, record: null, label: `${hit[0].suite}, ${place}` } : null
   }
 
@@ -752,7 +756,9 @@ function build(parsed: ParsedFiles, state: AppState, decisions: Decisions, today
     if (!from || !to) {
       if (g.unsettled) continue
       if (!from) { refuse(r, 'The files have no start date for this lease, and the app needs one.'); continue }
+      // Not loaded, but the choice below can still settle it here.
       r.ask = true
+      r.status = 'refused'
       r.problems.push('The files have no end date for this lease and do not say it runs month to month. Say so below, or add the date to the file.')
       continue
     }

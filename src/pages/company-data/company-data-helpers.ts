@@ -26,7 +26,7 @@ export const KIND_LABELS: Record<RecordKind, [string, string]> = {
 export const VIEWS = [['answer', 'Needs an answer'], ['different', 'Different'], ['new', 'New'], ['refused', 'Cannot load'], ['same', 'Same'], ['all', 'All']] as const
 export type ViewKey = (typeof VIEWS)[number][0]
 /** Waiting on a person. A record that only waits for another one is not: answering the other settles it. */
-export const needsAnswer = (r: PlanRecord) => r.answer !== 'skip' && ((r.status === 'cannot_match' && r.can_be_new) || (r.ask && !r.loads) || (r.status === 'cannot_match' && r.candidates.length > 0))
+export const needsAnswer = (r: PlanRecord) => r.answer !== 'skip' && ((r.status === 'cannot_match' && r.can_be_new) || (r.ask && !r.loads) || r.choices.some((c) => c.picked === null) || (r.status === 'cannot_match' && r.candidates.length > 0))
 export const inView = (r: PlanRecord, v: ViewKey) => v === 'all' || (v === 'answer' ? needsAnswer(r) : v === 'new' ? r.status === 'new' : r.status === v)
 
 /** Takes the files' value wherever the app has none. Nothing the app already says is replaced. */
