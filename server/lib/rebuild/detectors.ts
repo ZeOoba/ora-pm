@@ -456,8 +456,10 @@ export function detect(books: Books, evidence?: Evidence): Finding[] {
             pool.splice(at, 1); found += n
             return false
           })
-          if (!left.length) continue
-          const rest = nameless && through.length ? sum(through) : mine.length ? sum(mine) : found
+          // What the statement states and the books have, and beside it what the books put to this manager and it does not state.
+          const beside = pool.filter((x) => mine.includes(x))
+          if (!left.length && !beside.length) continue
+          const rest = nameless && through.length ? sum(through) : found + sum(beside)
           if (alike(rest, total, items)) continue
           diffs.push({ account, paper: total, booked: rest })
           touched.push(...mine.map((x) => x.e.id))
