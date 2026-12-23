@@ -65,6 +65,15 @@ const EMAILS = /[^\s@,;<>()]+@[^\s@,;<>()]+\.[^\s@,;<>()]+/g
 /** Names of papers: often numbered, so only a taxpayer id, a Social Security number or a number said to be an account is taken out of them. */
 const PAPER_NAMES = new Set(['source_uri', 'source_name', 'source_place', 'source_a', 'source_b'])
 const REMOVED = '[number left out]'
+/** A web address writes a space as %20, which would hide a name or a number. Decoded for the checks only. */
+function decoded(s: string): string {
+  for (let i = 0; i < 3 && /%[0-9a-f]{2}/i.test(s); i++) {
+    try { s = decodeURIComponent(s) } catch { return s.replace(/%[0-9a-f]{2}/gi, ' ') }
+  }
+  return s
+}
+/** A whole date, year first or last. */
+const NAME_DATE = /(?<!\d)(?:(?:19|20)\d{2}[-_ .](?:0?[1-9]|1[0-2])[-_ .](?:0?[1-9]|[12]\d|3[01])|(?:0?[1-9]|1[0-2])[-_ .](?:0?[1-9]|[12]\d|3[01])[-_ .](?:19|20)\d{2})(?!\d)/g
 export type InputFile = { name: string; text: string }
 export type ParsedFiles = {
   rows: Record<FileKind, FileRow[]>
@@ -103,8 +112,8 @@ const TAX_WORD = /\b(?:ssn|social security|ein|tin|fein|taxpayer|tax ?id)\b[^\d\
  */
 export function forbiddenNumber(text: string, column: string, known: string[] = []): string | null {
   let s = text.normalize('NFKC').replace(/[\u00AD\u200B-\u200F\u2060-\u2064\uFEFF]/g, '')
-  // File names join words with underscores.
-  if (PAPER_NAMES.has(column)) s = s.replace(/_/g, ' ')
+  // File names join words with underscores, and "account statement 2025-12-31" states a date, not a number.
+  if (PAPER_NAMES.has(column)) s = decoded(s).replace(/_/g, ' ').replace(NAME_DATE, ' | ')
   if (TAX_WORD.test(s)) return 'a taxpayer id or Social Security number'
   if (PAPER_NAMES.has(column)) return PERSONAL.test(s) ? 'a taxpayer id or Social Security number' : ACCOUNT.test(s) ? 'a full account number' : null
   if (ACCOUNT.test(s)) return 'a full account number'
@@ -214,7 +223,7 @@ export function readFiles(files: InputFile[], terms: string[]): ParsedFiles {
         continue
       }
       // Every cell goes through the guard, unknown columns too.
-      if (line.some((c) => c.trim() && containsConfidentialTerm(c, terms)) || splitTerm(line, terms)) {
+      if (line.some((c) => c.trim() && (containsConfidentialTerm(c, terms) || (c.includes('%') && containsConfidentialTerm(decoded(c), terms)))) || splitTerm(line, terms)) {
         out.blocking.push(`${f.name} row ${row} appears to name a confidential matter. Take it out of the file. Nothing loads until then.`)
         continue
       }
