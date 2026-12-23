@@ -62,6 +62,15 @@ export function RecordCard({ r, given, onChange }: { r: PlanRecord; given: Decis
         </div>
       </div>
       {r.problems.length > 0 && <ul className="space-y-1 text-sm text-status-danger">{r.problems.map((p) => <li key={p}>{p}</li>)}</ul>}
+      {r.warnings.length > 0 && <ul className="space-y-1 text-sm text-status-warning">{r.warnings.map((p) => <li key={p}>{p}</li>)}</ul>}
+      {r.needs_basis && (
+        <Choice name={`${id}-basis`} label="How does this company keep its books?" value={given?.basis ?? r.fields.find((f) => f.field === 'accounting_basis')?.file ?? null} onPick={(v) => onChange({ basis: v as 'accrual' | 'cash' })}
+          options={[{ value: 'accrual', text: 'Accrual' }, { value: 'cash', text: 'Cash' }]} />
+      )}
+      {r.choices.map((d) => (
+        <Choice key={d.column} name={`${id}-${d.column}`} label={`About ${d.label}`} value={String(given?.picks?.[d.column] ?? d.picked)} onPick={(v) => onChange({ picks: { [d.column]: Number(v) } })}
+          options={d.options.map((o, i) => ({ value: String(i), text: o.text }))} />
+      ))}
       {(asks || alone) && (
         <Choice name={`${id}-as`} label="Which record is this?" value={given?.as ?? r.answer} onPick={(as) => onChange({ as })}
           options={[...r.candidates.map((c) => ({ value: c.id, text: `This one: ${c.label}` })), ...(r.can_be_new ? [{ value: 'new', text: 'None of these. Add it as new' }] : []), { value: 'skip', text: 'Leave it out' }]} />
@@ -69,6 +78,14 @@ export function RecordCard({ r, given, onChange }: { r: PlanRecord; given: Decis
       {r.disputes.filter((d) => !/^note\d+$/.test(d.column)).map((d) => (
         <Choice key={d.column} name={`${id}-${d.column}`} label={`The papers disagree about ${d.label}. Which is right?`} value={String(given?.picks?.[d.column] ?? d.picked)} onPick={(v) => onChange({ picks: { [d.column]: Number(v) } })}
           options={d.options.map((o, i) => ({ value: String(i), text: o.text, sub: o.from }))} />
+      ))}
+      {r.settled.map((q) => (
+        <div key={q.key} className={`space-y-1.5 rounded-md border px-3 py-2 text-sm ${q.question && q.state !== 'confirmed' ? 'border-gold bg-gold/5' : 'border-border'}`}>
+          {q.question && <p className="font-medium text-foreground">{q.state === 'confirmed' ? 'Confirmed' : 'Unconfirmed'}: {q.question}</p>}
+          <p className="break-words text-muted-foreground">The papers disagree about {q.label}: {q.values.map((v) => `${v.text}${v.from ? ` (${v.from})` : ''}`).join(' or ')}. Used: <span className="text-foreground">{q.used || 'none'}</span>{q.why ? `. ${q.why}` : ''}{q.stake ? `. At stake: ${q.stake}` : ''}</p>
+          {q.question && q.column && q.options.length > 0 && <Choice name={`${id}-${q.key}`} label="Pick one to confirm it now, or load it and confirm later" value={given?.picks?.[q.column] !== undefined ? String(given.picks[q.column]) : q.state === 'confirmed' ? String(q.picked) : null} onPick={(v) => onChange({ picks: { [q.column!]: Number(v) } })}
+            options={q.options.map((o, i) => ({ value: String(i), text: o.text, sub: o.from }))} />}
+        </div>
       ))}
       {r.bill && <NextBill bill={r.bill} />}
       {different.length > 0 && (

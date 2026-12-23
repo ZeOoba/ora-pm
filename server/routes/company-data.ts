@@ -8,8 +8,8 @@ import { getDb } from '../db/client'
 import { dbError } from '../lib/api-error'
 import { parseTerms } from '../lib/confidentiality'
 import { isUuid } from '../lib/gl'
-import { MAX_CHARS, MAX_FILES, readFiles } from '../lib/company-data/files'
-import { planCompanyData, type Plan } from '../lib/company-data/plan'
+import { forbiddenNumber, MAX_CHARS, MAX_FILES, readFiles } from '../lib/company-data/files'
+import { BY, planCompanyData, type Plan } from '../lib/company-data/plan'
 import { readState } from '../lib/company-data/state'
 import { withRealIds } from '../lib/company-data/writer'
 
@@ -17,6 +17,7 @@ type Ctx = Context<{ Bindings: Env; Variables: { adminEmail?: string } }>
 export const companyDataRouter = new Hono<{ Bindings: Env; Variables: { adminEmail?: string } }>()
 
 const DecisionSchema = z.object({
+  basis: z.enum(['accrual', 'cash']).optional(),
   as: z.string().max(40).refine((s) => s === 'new' || s === 'skip' || isUuid(s), 'Must be new, skip or a record').optional(),
   load: z.boolean().optional(),
   picks: z.record(z.string().max(40), z.number().int().min(0).max(50)).optional(),
@@ -71,7 +72,7 @@ companyDataRouter.post('/load', async (c) => {
   if (p.plan.blocking.length) return c.json({ error: 'These files cannot be loaded yet. See the problems at the top.', data: view(p) }, 422)
   if (p.hash !== parsed.data.plan_hash) return c.json({ error: 'Something changed since you checked the preview. Nothing was loaded. Check it again.', data: view(p) }, 409)
   if (!p.plan.ops.length) return c.json({ data: { ...view(p), loaded: null } })
-  const { ops, items } = withRealIds({ ops: p.plan.ops, items: p.plan.items }, () => crypto.randomUUID())
+  const { ops, items } = withRealIds({ ops: p.plan.ops, items: p.plan.items }, () => crypto.randomUUID(), { [BY]: by })
   const { data, error } = await getDb(c.env).rpc('apply_company_load', { p: { state: p.state, loaded_by: by, plan_hash: p.hash, files: p.files, ops, items } })
   if (error) {
     const rule = /^(?:company data|bf|gl): (.*)$/s.exec(error.message)
@@ -79,6 +80,29 @@ companyDataRouter.post('/load', async (c) => {
     return dbError(c, error, 'The load failed and nothing was saved.')
   }
   return c.json({ data: { ...view(p), loaded: data } })
+})
+
+const QUESTION_COLUMNS = 'id, record_table, record_id, field, label, question, value_used, choices, why_used, money_at_stake, key_date, created_at'
+/** Figures loaded while the papers disagree, still to be confirmed. All of them, or one record's. */
+companyDataRouter.get('/questions', async (c) => {
+  const { table, id } = c.req.query()
+  if (id !== undefined && !isUuid(id)) return c.json({ error: 'Not found' }, 404)
+  let q = getDb(c.env).from('record_questions').select(QUESTION_COLUMNS, { count: 'exact' }).is('confirmed_at', null)
+  if (id !== undefined) q = q.eq('record_id', id)
+  if (table !== undefined) q = q.eq('record_table', table)
+  const { data, error, count } = await q.order('created_at').order('id').limit(500)
+  return error ? dbError(c, error, 'Failed to load the questions') : c.json({ data, total: count ?? 0 })
+})
+
+companyDataRouter.post('/questions/:id/confirm', async (c) => {
+  const id = c.req.param('id')
+  const by = c.get('adminEmail')
+  if (!isUuid(id) || !by) return c.json({ error: 'Not found' }, 404)
+  const parsed = z.object({ answer: z.string().trim().max(500).refine((s) => forbiddenNumber(s, 'text') === null, 'This looks like an account or taxpayer number. Leave it out.').optional() }).strict().safeParse(await c.req.json().catch(() => undefined))
+  if (!parsed.success) return c.json({ error: parsed.error.flatten().fieldErrors }, 422)
+  const { data, error } = await getDb(c.env).from('record_questions').update({ confirmed_at: new Date().toISOString(), confirmed_by: by, answer: parsed.data.answer || null }).eq('id', id).is('confirmed_at', null).select('id').maybeSingle()
+  if (error) return dbError(c, error, 'Failed to save the answer')
+  return data ? c.json({ data }) : c.json({ error: 'This was already confirmed. Reload the page.' }, 409)
 })
 
 /** Where a record's loaded values came from, newest first. */

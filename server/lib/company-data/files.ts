@@ -26,7 +26,11 @@ export const COLUMNS: Record<FileKind, Record<string, CellType>> = {
   loans: { company: t, property: t, lender: t, original_amount: 'money', rate: 'percent', start: 'date', maturity: 'date', payment: 'money', kind: t, prepayment: t, balance: 'money', balance_on: 'date' },
   insurance: { company: t, property: t, carrier: t, policy_last4: 'last4', kind: t, starts: 'date', ends: 'date', premium: 'money', limits: t, deductible: t },
   property_tax: { property: t, parcel: 'parcel', year: 'int', assessed_value: 'money', tax: 'money', due_on: 'date' },
-  conflicts: { record: t, field: t, value_a: t, source_a: t, value_b: t, source_b: t, note: t },
+  conflicts: {
+    record: t, field: t, value_a: t, source_a: t, value_b: t, source_b: t, note: t,
+    // The combined list also says what was used, why, and what only the owner can answer.
+    rank: t, value_used: t, why_used: t, changes: t, money_at_stake: t, key_date: t, owner_must_answer: t, question: t, property: t, unit: t, tenant: t, also_listed_by: t, id: t,
+  },
 }
 export const SOURCE_COLUMNS = ['source_uri', 'source_name', 'source_place', 'quote', 'confidence'] as const
 const REQUIRED: Record<FileKind, string[]> = {
@@ -48,7 +52,19 @@ export const columnLabel = (c: string) => COLUMN_LABELS[c] ?? c.replace(/_/g, ' 
 
 export type Source = { file: string; row: number; uri: string | null; name: string | null; place: string | null; quote: string | null; confidence: string | null }
 export type Value = string | number | boolean | null
-export type FileRow = { kind: FileKind; cells: Record<string, Value>; raw: Record<string, string>; source: Source; errors: string[] }
+export type FileRow = {
+  kind: FileKind; cells: Record<string, Value>; raw: Record<string, string>; source: Source; errors: string[]
+  /** Cells the app cannot use as they are and does not need: kept as the paper's own words. */
+  words: Record<string, string>
+  notes: string[]
+}
+/** Dates billing rests on. Any other date may be a year or a month only; it is then kept in words. */
+const WHOLE_DATES = new Set(['leases:start', 'leases:end', 'rent_steps:from', 'rent_steps:to'])
+const PART_DATE = /^\d{4}(?:-(?:0[1-9]|1[0-2]))?$/
+const EMAILS = /[^\s@,;<>()]+@[^\s@,;<>()]+\.[^\s@,;<>()]+/g
+/** Names of papers: often numbered, so only a taxpayer id or Social Security number is taken out of them. */
+const PAPER_NAMES = new Set(['source_uri', 'source_name', 'source_place', 'source_a', 'source_b'])
+const REMOVED = '[number left out]'
 export type InputFile = { name: string; text: string }
 export type ParsedFiles = {
   rows: Record<FileKind, FileRow[]>
@@ -83,8 +99,8 @@ const TAX_WORD = /\b(?:ssn|social security|ein|tin|fein|taxpayer|tax ?id)\b[^\d\
 export function forbiddenNumber(text: string, column: string, known: string[] = []): string | null {
   let s = text.normalize('NFKC').replace(/[\u00AD\u200B-\u200F\u2060-\u2064\uFEFF]/g, '')
   if (TAX_WORD.test(s)) return 'a taxpayer id or Social Security number'
+  if (PAPER_NAMES.has(column)) return SSN.test(s) ? 'a Social Security number' : null
   if (ACCOUNT.test(s)) return 'a full account number'
-  if (column === 'source_uri') return SSN.test(s) ? 'a Social Security number' : null
   if (column === 'parcel') return null
   for (const k of known) if (k) s = s.split(k).join(' ')
   // Dates, dollar amounts and phone numbers side by side are not one long number.
@@ -187,25 +203,44 @@ export function readFiles(files: InputFile[], terms: string[]): ParsedFiles {
       }
       const parcel = [at('parcel'), ...(kind === 'conflicts' && /parcel/i.test(at('field')) ? [at('value_a'), at('value_b')] : [])].map((x) => x.trim()).filter(Boolean)
       let bad: string | null = null
+      const notes: string[] = []
+      const gone = new Set<string>()
       for (const c of [...Object.keys(known), ...SOURCE_COLUMNS]) {
         const type = known[c]
         if (type === 'money' || type === 'number' || type === 'date') continue
         const why = forbiddenNumber(at(c), c, parcel)
+        // The paper's name, its quote and a listed disagreement matter less than the row, or are a warning in themselves.
+        if (why && (PAPER_NAMES.has(c) || c === 'quote' || kind === 'conflicts')) { gone.add(c); if (c === 'quote') notes.push(`The quote was left out: it looks like it holds ${why}.`); continue }
         if (why) { bad = `The column ${c} looks like it holds ${why}. Keep only the last four digits.`; break }
       }
       if (bad) { out.refused.push({ file: f.name, row, problem: bad }); continue }
       const cells: Record<string, Value> = {}
       const raw: Record<string, string> = {}
       const errors: string[] = []
+      const words: Record<string, string> = {}
       for (const [c, type] of Object.entries(known)) {
-        raw[c] = at(c).trim()
-        const r = readCell(at(c), type)
+        if (!header.includes(c)) { cells[c] = null; continue }
+        const cell = gone.has(c) ? REMOVED : kind === 'conflicts' ? at(c).slice(0, MAX_CELL) : at(c)
+        raw[c] = cell.trim()
+        if (type === 'date' && !WHOLE_DATES.has(`${kind}:${c}`) && PART_DATE.test(raw[c])) {
+          cells[c] = null; words[c] = raw[c]
+          if (c !== 'signed_on') notes.push(`The ${columnLabel(c)} is given only as ${raw[c]}, so it is kept in words.`)
+          continue
+        }
+        if (type === 'email' && 'problem' in readCell(cell, type)) {
+          const found = [...new Set((cell.match(EMAILS) ?? []).map((e) => e.replace(/[.;,]+$/, '')))]
+          cells[c] = found[0] ?? null
+          if (found.length > 1) { words[c] = found.slice(1).join(', '); notes.push(`${found.length} email addresses are listed. The first address is used and the others go in the notes.`) }
+          else if (!found.length) notes.push(`The email is not an address (“${tidy(cell).slice(0, 80)}”), so it was left blank.`)
+          continue
+        }
+        const r = readCell(cell, type)
         if ('problem' in r) { errors.push(`The ${columnLabel(c)} ${r.problem}.`); cells[c] = null } else cells[c] = r.value
       }
       for (const c of KEY_CELLS[kind]) if (cells[c] === null && !errors.some((e) => e.startsWith(`The ${columnLabel(c)} `))) errors.push(`The ${columnLabel(c)} is blank.`)
-      const text = (c: string, max: number) => tidy(at(c)).slice(0, max) || null
+      const text = (c: string, max: number) => (gone.has(c) ? (c === 'quote' ? null : REMOVED) : tidy(at(c)).slice(0, max) || null)
       out.rows[kind].push({
-        kind, cells, raw, errors,
+        kind, cells, raw, errors, words, notes,
         source: { file: f.name, row, uri: text('source_uri', 1000), name: text('source_name', 300), place: text('source_place', 300), quote: text('quote', 500), confidence: text('confidence', 20)?.toLowerCase() ?? null },
       })
     }

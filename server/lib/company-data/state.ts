@@ -9,7 +9,7 @@ export type CompanyDetail = { entity_id: string; state: string | null; company_t
 export type Property = { id: string; name: string; address: string; city: string; state: string; zip: string | null; total_sf: Num; property_type: string; entity_llc: string | null; gl_entity_id: string | null }
 export type PropertyFact = { property_id: string; year_built: number | null; parcel: string | null; manager: string | null; bought_on: string | null; sold_on: string | null; holding: string | null }
 export type Unit = { id: string; property_id: string; suite: string; sf: Num; status: string }
-export type Tenant = { id: string; name: string; legal_name: string | null; dba: string | null; contact_name: string | null; contact_email: string | null; contact_phone: string | null; billing_address: string | null; guarantor_name: string | null }
+export type Tenant = { id: string; name: string; legal_name: string | null; dba: string | null; contact_name: string | null; contact_email: string | null; contact_phone: string | null; billing_address: string | null; guarantor_name: string | null; notes: string | null }
 export type Lease = {
   id: string; tenant_id: string; unit_id: string; status: string; start_date: string; end_date: string; rent_type: string; base_rent_monthly: Num; cam_estimate_monthly: Num
   security_deposit: Num; proportionate_share_pct: Num; notes: string | null
@@ -21,16 +21,19 @@ export type Provision = { id: string; lease_id: string; category: string; summar
 export type Amendment = { id: string; lease_id: string; effective_date: string; description: string; changes: Record<string, unknown> | null }
 export type CriticalDate = { id: string; lease_id: string; provision_id: string | null; critical_date: string; kind: string; description: string; source: string }
 export type Renewal = { id: string; lease_id: string; expiration_date: string }
-export type Vendor = { id: string; name: string; trade: string | null; email: string | null; phone: string | null; address: string | null }
+export type Vendor = { id: string; name: string; trade: string | null; email: string | null; phone: string | null; address: string | null; notes: string | null }
 export type Loan = { id: string; property_id: string | null; entity_id: string | null; lender: string; kind: string | null; original_cents: Num; rate_pct: Num; start_date: string | null; maturity_date: string | null; payment_cents: Num; prepayment: string | null; balance_cents: Num; balance_on: string | null }
 export type Policy = { id: string; property_id: string | null; entity_id: string | null; carrier: string; policy_last4: string | null; kind: string | null; starts_on: string | null; ends_on: string | null; premium_cents: Num; limits_note: string | null; deductible_note: string | null }
-export type TaxBill = { id: string; property_id: string; parcel: string | null; tax_year: number; assessed_cents: Num; tax_cents: Num; due_on: string | null }
+export type TaxBill = { id: string; property_id: string | null; parcel: string | null; tax_year: number; assessed_cents: Num; tax_cents: Num; due_on: string | null }
+/** One paper over several properties: a policy, a loan or a tax bill, on each of them. */
+export type Link = { id: string; property_id: string; policy_id: string | null; loan_id: string | null; tax_bill_id: string | null }
+export type Question = { id: string; record_table: string; record_id: string; conflict_key: string; confirmed_at: string | null }
 
 export type AppState = {
   fingerprint: string
   companies: Company[]; companyDetails: CompanyDetail[]; properties: Property[]; propertyFacts: PropertyFact[]; units: Unit[]; tenants: Tenant[]; leases: Lease[]
   rent: RentRow[]; recurring: RecurringRow[]; concessions: ConcessionRow[]; provisions: Provision[]; amendments: Amendment[]; criticalDates: CriticalDate[]; renewals: Renewal[]
-  vendors: Vendor[]; loans: Loan[]; policies: Policy[]; taxBills: TaxBill[]
+  vendors: Vendor[]; loans: Loan[]; policies: Policy[]; taxBills: TaxBill[]; questions: Question[]; links: Link[]
   /** lease id -> QuickBooks cut-off: charges dated on or before it are never posted here (0030). */
   cutoffs: Map<string, string>
 }
@@ -50,7 +53,7 @@ export async function readState(db: SupabaseClient): Promise<{ state: AppState }
     all<Property>('properties', 'id, name, address, city, state, zip, total_sf, property_type, entity_llc, gl_entity_id'),
     all<PropertyFact>('property_facts', 'property_id, year_built, parcel, manager, bought_on, sold_on, holding', 'property_id'),
     all<Unit>('units', 'id, property_id, suite, sf, status'),
-    all<Tenant>('tenants', 'id, name, legal_name, dba, contact_name, contact_email, contact_phone, billing_address, guarantor_name'),
+    all<Tenant>('tenants', 'id, name, legal_name, dba, contact_name, contact_email, contact_phone, billing_address, guarantor_name, notes'),
     all<Lease>('leases', 'id, tenant_id, unit_id, status, start_date, end_date, rent_type, base_rent_monthly, cam_estimate_monthly, security_deposit, proportionate_share_pct, notes'),
     all<RentRow>('lease_rent_schedule', 'id, lease_id, effective_start, effective_end, base_rent_monthly, rent_psf_annual, source, abstract_id, note, superseded_at'),
     all<RecurringRow>('lease_recurring_charges', 'id, lease_id, type, charge_code, description, amount_monthly, effective_start, effective_end, source, abstract_id, clause_ref, superseded_at'),
@@ -59,10 +62,12 @@ export async function readState(db: SupabaseClient): Promise<{ state: AppState }
     all<Amendment>('lease_amendments', 'id, lease_id, effective_date, description, changes'),
     all<CriticalDate>('lease_critical_dates', 'id, lease_id, provision_id, critical_date, kind, description, source'),
     all<Renewal>('renewals', 'id, lease_id, expiration_date'),
-    all<Vendor>('vendors', 'id, name, trade, email, phone, address'),
+    all<Vendor>('vendors', 'id, name, trade, email, phone, address, notes'),
     all<Loan>('property_loans', 'id, property_id, entity_id, lender, kind, original_cents, rate_pct, start_date, maturity_date, payment_cents, prepayment, balance_cents, balance_on'),
     all<Policy>('property_insurance_policies', 'id, property_id, entity_id, carrier, policy_last4, kind, starts_on, ends_on, premium_cents, limits_note, deductible_note'),
     all<TaxBill>('property_tax_bills', 'id, property_id, parcel, tax_year, assessed_cents, tax_cents, due_on'),
+    all<Link>('property_record_links', 'id, property_id, policy_id, loan_id, tax_bill_id'),
+    all<Question>('record_questions', 'id, record_table, record_id, conflict_key, confirmed_at'),
     fetchAllPages<{ id: string; lease_id: string; as_of: string }>((after) => {
       let q = db.from('balance_forwards').select('id, lease_id, as_of').is('voided_at', null)
       if (after !== null) q = q.gt('id', after)
@@ -75,7 +80,7 @@ export async function readState(db: SupabaseClient): Promise<{ state: AppState }
     state: {
       fingerprint: String(mark.data), companies: r[0].data, companyDetails: r[1].data, properties: r[2].data, propertyFacts: r[3].data, units: r[4].data, tenants: r[5].data, leases: r[6].data,
       rent: r[7].data, recurring: r[8].data, concessions: r[9].data, provisions: r[10].data, amendments: r[11].data, criticalDates: r[12].data, renewals: r[13].data,
-      vendors: r[14].data, loans: r[15].data, policies: r[16].data, taxBills: r[17].data, cutoffs: new Map(r[18].data.map((b) => [b.lease_id, b.as_of])),
+      vendors: r[14].data, loans: r[15].data, policies: r[16].data, taxBills: r[17].data, links: r[18].data, questions: r[19].data, cutoffs: new Map(r[20].data.map((b) => [b.lease_id, b.as_of])),
     },
   }
 }

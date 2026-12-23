@@ -2,6 +2,7 @@
 // app. PURE. Nothing here reaches back: `cut` is always the first day of next month, and every row that would bill is
 // dated on or after it, so a repeated or catch-up billing run finds nothing new in an earlier month.
 import { computeScheduledLines, isoDayNumber, type LeaseSchedule } from '../rent-schedule'
+import { isOpenEnd, OPEN_END } from '../open-end'
 import { MAX_PAYMENT_CENTS } from '../schemas'
 import type { AppState, Lease, RecurringRow, RentRow } from './state'
 import type { Writer } from './writer'
@@ -15,7 +16,7 @@ export const toCents = (v: number | string | null | undefined) => (v === null ||
 const DOLLARS = new Intl.NumberFormat('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })
 const DAYS = new Intl.DateTimeFormat('en-US', { month: 'short', day: 'numeric', year: 'numeric', timeZone: 'UTC' })
 export const usd = (cents: number) => `$${DOLLARS.format(cents / 100)}`
-export const say = (iso: string) => DAYS.format(new Date(`${iso}T00:00:00Z`))
+export const say = (iso: string) => isOpenEnd(iso) ? 'Month to month' : DAYS.format(new Date(`${iso}T00:00:00Z`))
 const active = (r: { superseded_at: string | null }) => r.superseded_at === null
 
 export function clip(segs: Seg[], from: string, to: string): Seg[] {
@@ -33,38 +34,60 @@ export const sameSegs = (a: Seg[], b: Seg[]) => a.length === b.length && a.every
 export const saySegs = (s: Seg[]) => s.map((x, i) => (i === 0 ? `${usd(x.cents)} a month` : `${usd(x.cents)} from ${say(x.from)}`)).join(', then ')
 
 export type FileStep = { from: string; to: string | null; cents: number }
+export type FileRent = { segs: Seg[]; warnings: string[] } | { problem: string }
 /**
- * The files' rent from `start` to `end`. The rent stated for today runs until the first listed step; any other day
- * without a rent is a problem, never filled in.
+ * The files' rent over `begin`..`end`. `now` is the day to know the rent on: today, or the lease's first day if later.
+ * Only a rent that is unclear on that day is a problem. After it, a rent stands until the next listed one, and every
+ * place where the papers leave that to be assumed is a warning.
+ * `base` is the one figure on the lease row; it decides when `settled` (somebody weighed the disagreement).
  */
-export function rentFromFiles(steps: FileStep[], base: number | null, start: string, end: string, today: string): { segs: Seg[]; notes: string[] } | { problem: string } {
-  const notes: string[] = []
-  if (steps.length === 0) return base === null ? { problem: 'No monthly rent in the files.' } : { segs: start <= end ? [{ from: start, to: end, cents: base }] : [], notes }
-  const list: Seg[] = []
-  const sorted = [...steps].sort((a, b) => a.from.localeCompare(b.from))
-  for (let i = 0; i < sorted.length; i++) {
-    const s = sorted[i]
-    if (i > 0 && s.from === sorted[i - 1].from && s.to === sorted[i - 1].to && s.cents === sorted[i - 1].cents) continue
-    const to = s.to ?? (i + 1 < sorted.length ? addDays(sorted[i + 1].from, -1) : end)
-    if (to < s.from) return { problem: `A rent step ends before it starts (${say(s.from)}).` }
-    if (s.cents > MAX_PAYMENT_CENTS) return { problem: `The rent step from ${say(s.from)} is over the app's limit of ${usd(MAX_PAYMENT_CENTS)} a month.` }
-    const last = list[list.length - 1]
-    if (last && s.from <= last.to) return { problem: `Two rent steps cover ${say(s.from)}.` }
-    list.push({ from: s.from, to, cents: s.cents })
+export function rentFromFiles(steps: FileStep[], base: number | null, begin: string, end: string, now: string, settled = false): FileRent {
+  if (begin > end) return { segs: [], warnings: [] }
+  if (steps.length === 0) return base === null ? { problem: 'No monthly rent in the files.' } : { segs: [{ from: begin, to: end, cents: base }], warnings: [] }
+  if (steps.some((s) => s.cents > MAX_PAYMENT_CENTS)) return { problem: `A rent step is over the app's limit of ${usd(MAX_PAYMENT_CENTS)} a month.` }
+  const warnings: string[] = []
+  const list = [...steps].sort((a, b) => a.from.localeCompare(b.from) || a.cents - b.cents).filter((s, i, l) => i === 0 || s.from !== l[i - 1].from || s.cents !== l[i - 1].cents || s.to !== l[i - 1].to)
+  const good = list.filter((s) => s.to === null || s.to >= s.from)
+  for (const s of list) if (!good.includes(s) && s.from >= now) warnings.push(`The rent step from ${say(s.from)} ends before it starts, so it is not used. Check it.`)
+  const ends = (s: FileStep) => s.to ?? (() => { const n = good.find((o) => o.from > s.from); return n ? addDays(n.from, -1) : end })()
+
+  const today = good.filter((s) => s.from <= now && ends(s) >= now)
+  const said = [...new Set(today.map((s) => s.cents))]
+  let cents: number
+  let runs = today.length ? today.map(ends).reduce((a, b) => maxDate(a, b)) : now
+  if (base !== null && (settled || said.includes(base) || said.length === 0)) cents = base
+  else if (said.length > 1) return { problem: `Two rent steps cover ${say(now)}: ${said.map(usd).join(' and ')} a month.` }
+  else if (said.length === 1 && base !== null) return { problem: `The lease row says ${usd(base)} a month, but the rent step for ${say(now)} says ${usd(said[0])}.` }
+  else if (said.length === 1) cents = said[0]
+  else {
+    const last = good.filter((s) => ends(s) < now).at(-1)
+    if (!last) return { problem: `The files do not say what the rent is on ${say(now)}.` }
+    cents = last.cents
+    runs = ends(last)
+    warnings.push(`The last listed rent ended ${say(runs)}. ${usd(cents)} a month is taken to carry on. Check it.`)
   }
-  if (list[0].from > start && base !== null) {
-    if (list[0].from > today) notes.push(`Rent stays at ${usd(base)} until the first listed step on ${say(list[0].from)}.`)
-    else return { problem: `The rent steps start ${say(list[0].from)}, after the rent has to start (${say(start)}).` }
-    list.unshift({ from: start, to: addDays(list[0].from, -1), cents: base })
+  const ahead = [...new Set(good.filter((s) => s.from > now).map((s) => s.from))]
+  const segs: Seg[] = []
+  let from = now
+  // Whether the papers themselves say what holds now: a rent from the lease row alone is expected to stand until the first step.
+  let stated = today.length > 0
+  for (const at of ahead) {
+    if (at > end) break
+    const here = good.filter((s) => s.from === at)
+    const amounts = [...new Set(here.map((s) => s.cents))]
+    if (amounts.length > 1) { warnings.push(`Two different rents start ${say(at)} (${amounts.map(usd).join(' and ')}). Neither is used; ${usd(cents)} a month carries on. Check it.`); continue }
+    if (stated && runs < addDays(at, -1)) warnings.push(`No rent is listed for ${say(addDays(runs, 1))} to ${say(addDays(at, -1))}. ${usd(cents)} a month is taken to carry on. Check it.`)
+    else if (stated && runs >= at && ends(here[0]) !== runs) warnings.push(`Two rent steps overlap from ${say(at)}. The later one, ${usd(amounts[0])} a month, is used from then. Check it.`)
+    if (!stated && base !== null) warnings.push(`${usd(cents)} a month is taken to hold until the first listed step on ${say(at)}.`)
+    segs.push({ from, to: addDays(at, -1), cents })
+    from = at
+    cents = amounts[0]
+    runs = here.map(ends).reduce((a, b) => maxDate(a, b))
+    stated = true
   }
-  const segs = clip(list, start, end)
-  let day = start
-  for (const s of segs) {
-    if (s.from > day) return { problem: `The rent steps leave ${say(day)} to ${say(addDays(s.from, -1))} without a rent.` }
-    day = addDays(s.to, 1)
-  }
-  if (day <= end) return { problem: `The rent steps stop ${say(addDays(day, -1))}, but the lease runs to ${say(end)}.` }
-  return { segs, notes }
+  if (stated && runs < end) warnings.push(`The listed rents stop ${say(runs)}${end === OPEN_END ? '' : `, but the lease runs to ${say(end)}`}. ${usd(cents)} a month is taken to carry on. Check it.`)
+  segs.push({ from, to: end, cents })
+  return { segs: clip(segs, begin, end), warnings: [...new Set(warnings)] }
 }
 
 export type Extra = { type: 'cam_estimate' | 'other'; description: string; cents: number }

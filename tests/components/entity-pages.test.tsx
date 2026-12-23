@@ -119,7 +119,7 @@ describe('entity detail pages', () => {
   })
 
   it('TenantDetail leads with the balance and the ledger, newest line first', () => {
-    results.current = { tenant: ok(tenant), 'ar-aging': ok({ data: [arRow], totals: {} }), statement: ok(statement), collections: ok([]) }
+    results.current = { tenant: ok(tenant), 'ar-aging': ok({ data: [arRow], totals: {} }), statement: ok(statement), collections: ok([]), 'company-data-questions': ok({ data: [], total: 0 }) }
     const html = render('/tenants/t1', '/tenants/:id', TenantDetail)
     expect(html).toContain('Balance due')
     expect(html).toContain('$200.00 past due')
@@ -129,7 +129,7 @@ describe('entity detail pages', () => {
   })
 
   it('LeaseDetail shows the term timeline and option notice cards', () => {
-    results.current = { lease: ok(lease), 'company-data-sources': ok([]) }
+    results.current = { lease: ok(lease), 'company-data-sources': ok([]), 'company-data-questions': ok({ data: [], total: 0 }) }
     const html = render('/leases/l1', '/leases/:id', LeaseDetail)
     expect(html).toContain('Acme Test LLC at Acme Test Park, Suite 101')
     expect(html).toContain('Term timeline')
@@ -139,7 +139,7 @@ describe('entity detail pages', () => {
   })
 
   it('TenantDetail renders its five tabs and the correspondence timeline newest first', () => {
-    results.current = { tenant: ok(tenant), 'ar-aging': ok({ data: [], totals: {} }), statement: ok(statement), collections: ok([]) }
+    results.current = { tenant: ok(tenant), 'ar-aging': ok({ data: [], totals: {} }), statement: ok(statement), collections: ok([]), 'company-data-questions': ok({ data: [], total: 0 }) }
     const html = render('/tenants/t1', '/tenants/:id', TenantDetail)
     for (const t of ['Overview', 'Leases', 'Insurance', 'Correspondence', 'Portal']) expect(html).toContain(`>${t}</button>`)
     expect(html.indexOf('Newer email')).toBeGreaterThan(-1)
@@ -147,7 +147,7 @@ describe('entity detail pages', () => {
   })
 
   it('LeaseDetail renders its five tabs', () => {
-    results.current = { lease: ok(lease), 'company-data-sources': ok([]) }
+    results.current = { lease: ok(lease), 'company-data-sources': ok([]), 'company-data-questions': ok({ data: [], total: 0 }) }
     const html = render('/leases/l1', '/leases/:id', LeaseDetail)
     for (const t of ['Terms', 'Amendments', 'Notices', 'Documents', 'Commissions']) expect(html).toContain(`>${t}</button>`)
     expect(html).toContain('Acme Test LLC')

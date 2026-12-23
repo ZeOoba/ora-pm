@@ -8,13 +8,14 @@
 //   - On a matched record every difference keeps the app's value unless a person accepts the file's.
 //   - Papers that disagree about something billed hold the lease back until a person picks.
 //   - Nothing is deleted. A lease's status is never changed. Nothing is dated before the first of next month.
+import { isOpenEnd, OPEN_END } from '../open-end'
 import { MAX_PAYMENT_CENTS } from '../schemas'
 import { billsFor, type Bill } from './billing-effect'
-import { COLUMNS, type FileKind, type FileRow, type ParsedFiles, type Source, type Value } from './files'
-import { attachConflicts, group, type Decision, type Decisions, type Dispute, type Group, type LooseConflict } from './groups'
+import { columnLabel, COLUMNS, type FileKind, type FileRow, type ParsedFiles, type Source, type Value } from './files'
+import { attachConflicts, group, type Decision, type Decisions, type Dispute, type Group, type LooseConflict, type Settled } from './groups'
 import {
   addDays, appTerms, changeLeaseCharges, clip, EXTRA_COLUMNS, extrasFromFiles, insertNewLeaseCharges, maxDate, minDate, rentFromFiles, sameSegs, say, sayExtras, saySegs, toCents, totalOf, unbillableMonth, usd,
-  type FileStep, type Seg,
+  type FileRent, type FileStep, type Seg,
 } from './lease-rent'
 import { compact, nameKey, nearName, nearPlace, placeKey, sameName, unitKey, unitPart, type NameKey } from './match'
 import type { AppState, Lease, Property, Tenant, Unit } from './state'
@@ -31,6 +32,14 @@ export type PlanRecord = {
   /** New, but only added when a person says so; the reason is in `problems`. */
   ask: boolean
   problems: string[]; notes: string[]; disputes: Dispute[]
+  /** Loads, but a person should look. */
+  warnings: string[]
+  /** Disagreements already weighed, and the owner's open questions among them. */
+  settled: Settled[]
+  /** Something a person may say; it already has a safe answer unless `picked` is null. */
+  choices: Dispute[]
+  /** A new company whose books' basis no paper states. */
+  needs_basis: boolean
   candidates: { id: string; label: string }[]
   can_be_new: boolean
   answer: string | null
@@ -72,6 +81,20 @@ const PROPERTY_TYPES: [RegExp, string][] = [
 ]
 const RENT_TYPES: [RegExp, string][] = [[/^(nnn|triple|net)/i, 'nnn'], [/^(mg|modified)/i, 'modified_gross'], [/^(gross|full)/i, 'gross']]
 const RENT_WORDS: Record<string, string> = { nnn: 'NNN', gross: 'Gross', modified_gross: 'Modified gross' }
+/** Stands for the person loading until the route puts their address in. */
+export const BY = '\u0001by'
+const EMAIL_NOTE = 'Other emails: '
+const otherEmails = (g: Group) => [...new Set(g.rows.map((r) => r.words.email).filter(Boolean).flatMap((x) => x.split(', ')))].filter((e) => e !== g.cells.email).join(', ') || null
+/** The rest of a list of addresses, kept in the notes after whatever is there. */
+const emailNote = (others: string, notes: string | null): Spec => ({
+  field: 'other_emails', label: 'Other emails, in the notes', file: others, app: notes?.split('\n').find((l) => l.startsWith(EMAIL_NOTE))?.slice(EMAIL_NOTE.length) ?? null, same: () => others.split(', ').every((e) => (notes ?? '').toLowerCase().includes(e.toLowerCase())),
+})
+const withEmailNote = (take: Row, notes: string | null): Row => {
+  const { other_emails: others, ...rest } = take
+  if (others === undefined || others === null) return rest
+  const kept = (notes ?? '').split('\n').filter((l) => l && !l.startsWith(EMAIL_NOTE))
+  return { ...rest, notes: [...kept, `${EMAIL_NOTE}${String(others)}`].join('\n') }
+}
 /** The app has one due day and one late fee for every lease (billing.ts, cron.ts). */
 const TERM_ONLY = 'Kept as a lease term to read. Billing still uses the app’s own due day and late fee.'
 const mapWord = (list: [RegExp, string][], v: string | null) => (v === null ? null : list.find(([re]) => re.test(v))?.[1] ?? null)
@@ -118,16 +141,19 @@ function build(parsed: ParsedFiles, state: AppState, decisions: Decisions, today
   const options = gather('options', (r) => [compact(c(r, 'lease_key')), c(r, 'kind').toLowerCase(), c(r, 'notice_by') || compact(c(r, 'terms')).slice(0, 60)].join('|'))
   const amendments = gather('amendments', (r) => [compact(c(r, 'lease_key')), compact(c(r, 'number')) || c(r, 'signed_on')].join('|'))
   const vendors = gather('vendors', byName('vendors', 'vendor'))
-  const loans = gather('loans', (r) => [placeKey(c(r, 'property')), nameKey(c(r, 'company')).core, nameKey(c(r, 'lender')).core, c(r, 'start') || c(r, 'original_amount')].join('|'))
-  const policies = gather('insurance', (r) => [placeKey(c(r, 'property')), nameKey(c(r, 'company')).core, nameKey(c(r, 'carrier')).core, c(r, 'policy_last4').toLowerCase(), compact(c(r, 'kind')), c(r, 'starts')].join('|'))
-  const taxes = gather('property_tax', (r) => [placeKey(c(r, 'property')), compact(c(r, 'parcel')), c(r, 'year'), c(r, 'due_on')].join('|'))
+  const several = (r: FileRow) => [...new Set(c(r, 'property').split(';').map((x) => placeKey(x)).filter(Boolean))].sort().join('+')
+  const loans = gather('loans', (r) => [several(r), nameKey(c(r, 'company')).core, nameKey(c(r, 'lender')).core, c(r, 'start') || c(r, 'original_amount')].join('|'))
+  const policies = gather('insurance', (r) => [several(r), nameKey(c(r, 'company')).core, nameKey(c(r, 'carrier')).core, c(r, 'policy_last4').toLowerCase(), compact(c(r, 'kind')), c(r, 'starts')].join('|'))
+  const taxes = gather('property_tax', (r) => [several(r), compact(c(r, 'parcel')), c(r, 'year'), c(r, 'due_on')].join('|'))
   const loose = attachConflicts(parsed.rows.conflicts, [...leases, ...units, ...tenants, ...properties, ...companies, ...vendors], decisions)
 
   // ── one record ──
   const claimed = new Map<string, string>()
+  /** Where each group ended up, for the questions that stay on it. */
+  const placed = new Map<Group, { table: string; id: string }>()
   const start = (g: Group, title: string, where: string): PlanRecord => {
     const r: PlanRecord = {
-      key: g.key, kind: KINDS[g.kind]!, title, where, status: 'new', loads: false, ask: false, problems: [...g.errors], notes: [...g.notes], disputes: g.disputes, candidates: [], can_be_new: true, answer: null,
+      key: g.key, kind: KINDS[g.kind]!, title, where, status: 'new', loads: false, ask: false, problems: [...g.errors], notes: [...g.notes], warnings: [], settled: g.settled, choices: [], needs_basis: false, disputes: g.disputes, candidates: [], can_be_new: true, answer: null,
       fields: [], sources: g.sources, bill: null,
     }
     records.push(r)
@@ -212,7 +238,7 @@ function build(parsed: ParsedFiles, state: AppState, decisions: Decisions, today
     const m = resolve(r, g, companyKeys.filter((e) => sameName(e.k, k)).map((e) => e.x), claimNear('company', companyKeys.filter((e) => !exactly.has(e.x.id) && nearName(e.k, k)).map((e) => e.x)), (x) => x.name, 'The app has a company with a similar name. Is it this one?')
     const ref: Ref = { id: null, record: r, label: name }
     companyRefs.push({ k, ref })
-    const basisText = str(g.cells.basis)
+    const basisText = str(g.cells.basis) ?? decided(g).basis ?? decisions['company:*']?.basis ?? null
     const basis = basisText === null ? null : /accru/i.test(basisText) ? 'accrual' : /cash/i.test(basisText) ? 'cash' : null
     const detail = m.hit ? state.companyDetails.find((x) => x.entity_id === m.hit!.id) : undefined
     const detailSpecs: Spec[] = [
@@ -224,9 +250,10 @@ function build(parsed: ParsedFiles, state: AppState, decisions: Decisions, today
     if (m.hit) {
       if (!claim(r, m.hit.id)) continue
       ref.id = m.hit.id
+      placed.set(g, { table: 'gl_entities', id: m.hit.id })
       const take = compare(r, g, [
         { field: 'name', label: 'Name', file: name, app: m.hit.name },
-        { field: 'accounting_basis', label: 'Basis', file: basis, app: m.hit.accounting_basis, blocked: 'The basis decides how the books post. Change it in the books, not here.' },
+        { field: 'accounting_basis', label: 'Basis', file: str(g.cells.basis) === null ? null : basis, app: m.hit.accounting_basis, blocked: 'The basis decides how the books post. Change it in the books, not here.' },
         ...detailSpecs,
       ])
       const { name: newName, ...details } = take
@@ -235,9 +262,11 @@ function build(parsed: ParsedFiles, state: AppState, decisions: Decisions, today
       if (r.loads) w.log('gl_entities', m.hit.id, 'changed', take, g.sources)
     } else if (m.fresh) {
       fresh(r, [{ field: 'name', label: 'Name', file: name, app: null }, { field: 'accounting_basis', label: 'Basis', file: basis, app: null }, ...detailSpecs])
-      if (basis === null) { refuse(r, 'The files do not say whether this company keeps accrual or cash books, and the app needs one. Put accrual or cash in the basis column.'); continue }
+      r.needs_basis = str(g.cells.basis) === null
+      if (basis === null) { r.ask = true; r.problems.push('No paper says whether this company keeps accrual or cash books. Choose one.'); continue }
       if (!agreed(r, g)) continue
       ref.id = w.insert('gl_entities', { name, accounting_basis: basis })
+      placed.set(g, { table: 'gl_entities', id: ref.id })
       const d = Object.fromEntries(detailSpecs.map((s) => [s.field, s.file]))
       if (Object.values(d).some((v) => v !== null)) w.insert('company_details', { entity_id: ref.id, ...d })
       w.log('gl_entities', ref.id, 'added', { name, accounting_basis: basis, ...d }, g.sources)
@@ -308,6 +337,7 @@ function build(parsed: ParsedFiles, state: AppState, decisions: Decisions, today
     if (m.hit) {
       if (!claim(r, m.hit.id)) continue
       ref.id = m.hit.id
+      placed.set(g, { table: 'properties', id: m.hit.id })
       const p = m.hit
       const linkName = (id: string) => state.companies.find((x) => x.id === id)?.name ?? company?.label ?? 'a new company'
       const take = compare(r, g, [
@@ -321,7 +351,7 @@ function build(parsed: ParsedFiles, state: AppState, decisions: Decisions, today
       const extra = Object.fromEntries(Object.entries(take).filter(([k]) => factKeys.has(k)))
       w.update('properties', p.id, own)
       if (Object.keys(extra).length) { if (fact) w.update('property_facts', p.id, extra); else w.insert('property_facts', { property_id: p.id, year_built: null, parcel: null, manager: null, bought_on: null, sold_on: null, holding: null, ...extra }) }
-      if (r.loads) w.log('properties', p.id, 'changed', take, g.sources)
+      if (r.loads) w.log('properties', p.id, 'changed', take, g.sources, g.words)
     } else if (m.fresh) {
       const specs = [...main(null), ...facts]
       fresh(r, specs)
@@ -340,7 +370,8 @@ function build(parsed: ParsedFiles, state: AppState, decisions: Decisions, today
       })
       const d = Object.fromEntries(facts.map((s) => [s.field, s.file]))
       if (Object.values(d).some((v) => v !== null)) w.insert('property_facts', { property_id: ref.id, ...d })
-      w.log('properties', ref.id, 'added', { name }, g.sources)
+      placed.set(g, { table: 'properties', id: ref.id })
+      w.log('properties', ref.id, 'added', { name }, g.sources, g.words)
     }
   }
   const propertyRef = (name: string | null): Ref | null => {
@@ -392,6 +423,7 @@ function build(parsed: ParsedFiles, state: AppState, decisions: Decisions, today
     if (m.hit) {
       if (!claim(r, m.hit.id)) continue
       ref.id = m.hit.id
+      placed.set(g, { table: 'units', id: m.hit.id })
       const held = openLease(m.hit.id)
       const take = compare(r, g, [
         { field: 'suite', label: 'Unit', file: suite, app: m.hit.suite, same: (a, b) => unitKey(String(a)) === unitKey(String(b)) }, sf,
@@ -405,6 +437,7 @@ function build(parsed: ParsedFiles, state: AppState, decisions: Decisions, today
       fresh(r, [{ field: 'suite', label: 'Unit', file: suite, app: null }, sf, { field: 'status', label: 'Status', file: status, app: null }])
       if (!agreed(r, g)) continue
       ref.id = w.insert('units', { property_id: pid, suite, sf: cells.sf, status: own })
+      placed.set(g, { table: 'units', id: ref.id })
       w.log('units', ref.id, 'added', { suite, sf: cells.sf }, g.sources, unread(g, ['use']))
     }
   }
@@ -446,6 +479,7 @@ function build(parsed: ParsedFiles, state: AppState, decisions: Decisions, today
     tenantRefs.push({ k, ref })
     if (cells.legal_name) tenantRefs.push({ k: nameKey(String(cells.legal_name)), ref })
     const guarantors = [...new Map(mine.map((l) => str(l.cells.guarantor)).filter((x): x is string => !!x).map((x) => [compact(x), x])).values()].join('; ') || null
+    const others = otherEmails(g)
     const specs = (t: Tenant | null): Spec[] => [
       { field: 'name', label: 'Name', file: name, app: t?.name ?? null, note: t ? 'Shown on statements and in the tenant portal.' : null },
       { field: 'legal_name', label: 'Legal name', file: str(cells.legal_name), app: t?.legal_name ?? null },
@@ -454,12 +488,14 @@ function build(parsed: ParsedFiles, state: AppState, decisions: Decisions, today
       { field: 'contact_phone', label: 'Phone', file: str(cells.phone), app: t?.contact_phone ?? null, same: (a, b) => digits(String(a)) === digits(String(b)) },
       { field: 'billing_address', label: 'Billing address', file: str(cells.billing_address), app: t?.billing_address ?? null, same: (a, b) => placeKey(String(a)) === placeKey(String(b)) },
       { field: 'guarantor_name', label: 'Guarantor', file: guarantors, app: t?.guarantor_name ?? null },
+      ...(others ? [emailNote(others, t?.notes ?? null)] : []),
     ]
     if (m.hit) {
       if (!claim(r, m.hit.id)) continue
       ref.id = m.hit.id
+      placed.set(g, { table: 'tenants', id: m.hit.id })
       const take = compare(r, g, specs(m.hit))
-      w.update('tenants', m.hit.id, take)
+      w.update('tenants', m.hit.id, withEmailNote(take, m.hit.notes))
       if (r.loads) w.log('tenants', m.hit.id, 'changed', take, g.sources)
     } else if (m.fresh) {
       const s = specs(null)
@@ -467,8 +503,9 @@ function build(parsed: ParsedFiles, state: AppState, decisions: Decisions, today
       const twin = freshTenants.find((f) => nearName(f.k, k))
       freshTenants.push({ title: name, k })
       if (!agreed(r, g, twin ? [`“${twin.title}” in the same files looks like this tenant. Add both only if they are two.`] : [])) continue
-      const row = Object.fromEntries(s.map((x) => [x.field, x.file]))
+      const row = withEmailNote(Object.fromEntries(s.map((x) => [x.field, x.file])), null)
       ref.id = w.insert('tenants', { dba: null, ...row })
+      placed.set(g, { table: 'tenants', id: ref.id })
       w.log('tenants', ref.id, 'added', row, g.sources)
     }
   }
@@ -483,7 +520,17 @@ function build(parsed: ParsedFiles, state: AppState, decisions: Decisions, today
   // ── leases ──
   const stepsOf = new Map<string, FileRow[]>()
   for (const s of parsed.rows.rent_steps) stepsOf.set(compact(c(s, 'lease_key')), [...(stepsOf.get(compact(c(s, 'lease_key'))) ?? []), s])
-  const spans = leases.map((g) => ({ g, u: unitAt(String(g.cells.property ?? ''), String(g.cells.unit ?? '')), s: str(g.cells.start), e: str(g.cells.end) }))
+  // How each term ends. Month to month only when the papers say so or a person does: a tenant who merely stayed is not.
+  const termOf = (g: Group) => {
+    const [text, signed, pick] = [String(g.cells.status ?? ''), str(g.cells.end), decided(g).picks?.term]
+    const monthly = /month.?(?:to|-).?month|\bmtm\b|\bm-?t-?m\b/i.test(text) && (signed === null || signed < today)
+    const open = pick === 0 || (monthly && pick === undefined)
+    const past = signed !== null && signed < today
+    const choice: Dispute | null = monthly || (signed !== null && !past) || (signed === null && g.disputes.some((d) => d.column === 'end')) ? null
+      : { column: 'term', label: signed === null ? 'how this lease runs' : 'the tenant after the signed end', options: [{ text: 'It runs month to month: keep billing the rent', from: '' }, ...(past ? [{ text: `The term ended ${say(signed)}: do not bill until terms are agreed`, from: '' }] : [])], picked: open ? 0 : past ? 1 : null }
+    return { end: open ? OPEN_END : signed, signed, open, choice }
+  }
+  const spans = leases.map((g) => ({ g, u: unitAt(String(g.cells.property ?? ''), String(g.cells.unit ?? '')), s: str(g.cells.start), e: termOf(g).end }))
   const leaseRefs = new Map<string, { id: string | null; record: PlanRecord }>()
   const leaseRecord = new Map<string, PlanRecord>()
   const matchedLeases = new Set<string>()
@@ -498,7 +545,10 @@ function build(parsed: ParsedFiles, state: AppState, decisions: Decisions, today
     if (g.errors.length) { r.problems = [...g.errors]; r.status = 'refused'; continue }
     const picks = pickNeeded(g)
     if (g.unsettled && picks.length) { r.ask = true; r.problems.push(`The papers disagree about the ${picks.map((p) => p.label).join(', ')}. Choose the right one.`) } else if (g.unsettled) { r.ask = true; r.problems.push('The papers disagree about where or who this is. Read the note, then say to load it.') }
-    const [from, to] = [str(cells.start), str(cells.end)]
+    const term = termOf(g)
+    const [from, to] = [str(cells.start), term.end]
+    if (term.choice) r.choices = [term.choice]
+    const baseSettled = g.settled.some((x) => x.column === 'base_rent_monthly')
     if (from && to && to < from) { refuse(r, `The lease ends (${say(to)}) before it starts (${say(from)}).`); continue }
     const pid = needProperty(r, place)
     if (!pid) continue
@@ -531,29 +581,21 @@ function build(parsed: ParsedFiles, state: AppState, decisions: Decisions, today
     const tooBig = [...(base !== null && base > MAX_PAYMENT_CENTS ? ['rent'] : []), ...EXTRA_COLUMNS.filter((x) => Number(cells[x] ?? 0) > MAX_PAYMENT_CENTS)]
     if (tooBig.length) { refuse(r, `An amount is over the app's limit of ${usd(MAX_PAYMENT_CENTS)} a month (${tooBig.map((x) => x.replace(/_/g, ' ')).join(', ')}).`); continue }
     const fileSteps: FileStep[] = steps.map((s) => ({ from: String(s.cells.from), to: str(s.cells.to), cents: Number(s.cells.base_rent_monthly) }))
-    // Two answers to "what is the rent": the steps, and the one figure on the lease row. If they differ for today, ask.
-    const probe = from && to ? maxDate(from, minDate(today, to)) : today
-    const nowStep = fileSteps.find((s) => s.from <= probe && (s.to === null ? !fileSteps.some((o) => o.from > s.from && o.from <= probe) : s.to >= probe))
-    const rentFor = (end: string, begin: string) => {
-      const whole = base === null ? { problem: 'No monthly rent in the files.' } : rentFromFiles([], base, begin, end, today)
-      if (!fileSteps.length) return whole
-      const stepped = rentFromFiles(fileSteps, base, begin, end, today)
-      const clash = !!nowStep && base !== null && nowStep.cents !== base
-      if (!('problem' in stepped) && !clash) return stepped
-      return { stepped, whole, clash }
-    }
-    const settle = (end: string, begin: string): { segs: Seg[]; notes: string[] } | { problem: string } => {
-      const x = rentFor(end, begin)
-      if (!('stepped' in x)) return x
-      const broken = 'problem' in x.stepped ? x.stepped.problem : null
-      const why = broken ?? `The lease row says ${usd(base!)} a month, but the rent step for ${say(probe)} says ${usd(nowStep!.cents)}.`
+    // The rent now: today's, or the first day's if the lease starts later. Two answers to it are a person's to settle.
+    const probe = from ? maxDate(from, minDate(today, to ?? today)) : today
+    const settle = (end: string, begin: string): FileRent => {
+      const stepped = rentFromFiles(fileSteps, base, begin, end, probe, baseSettled)
+      if (!('problem' in stepped) || base === null || !fileSteps.length) return stepped
       // Always these two, in this order, so an answer never comes to mean the other one.
       const pick = decided(g).picks?.rent_source
-      const options = [{ text: `The rent steps${broken ? ' (not usable as they are)' : ''}`, from: 'rent_steps' }, ...(base !== null ? [{ text: `${usd(base)} a month for the whole term`, from: 'leases' }] : [])]
+      const bySteps = rentFromFiles(fileSteps, null, begin, end, probe)
+      const usable = !('problem' in bySteps)
+      const options = [{ text: `The rent steps${usable ? '' : ' (not usable as they are)'}`, from: 'rent_steps' }, { text: `${usd(base)} a month for the whole term`, from: 'leases' }]
       if (!r.disputes.some((d) => d.column === 'rent_source')) r.disputes = [...r.disputes, { column: 'rent_source', label: 'which rent to use', options, picked: pick !== undefined && options[pick] ? pick : null }]
-      if (pick === 0 && !broken) return x.stepped
-      return pick === 1 && base !== null ? x.whole : { problem: why }
+      if (pick === 0 && usable) return bySteps
+      return pick === 1 ? rentFromFiles([], base, begin, end, probe) : stepped
     }
+    const nowStep = fileSteps.filter((x) => x.from <= probe).at(-1)
     const shareText = num(cells.pro_rata_pct)
     const share = shareText === null ? null : shareText / 100
     if (shareText !== null && shareText > 0 && shareText < 1) r.notes.push(`The share of costs reads ${shareText}%. If it was meant as a fraction, write it as ${(shareText * 100).toFixed(2)}.`)
@@ -563,7 +605,10 @@ function build(parsed: ParsedFiles, state: AppState, decisions: Decisions, today
     const late = lateText === null && num(cells.late_fee_grace_days) === null ? null
       : `Late fee: ${lateText === null ? 'amount not found' : /^\$?[\d,]+(\.\d{1,2})?$/.test(lateText) ? usd(Math.round(Number(lateText.replace(/[$,]/g, '')) * 100)) : lateText}${cells.late_fee_grace_days !== null ? `, after ${cells.late_fee_grace_days} days` : ''}`
     const due = num(cells.due_day) === null ? null : `Rent is due on day ${cells.due_day}`
-    const extraDetails = unread(g, ['signed_on', 'status'])
+    const signedOn = g.words.signed_on ?? (str(cells.signed_on) ? say(String(cells.signed_on)) : null)
+    const signed = signedOn ? `Lease signed ${signedOn}` : null
+    const monthly = term.open ? `Month to month.${term.signed ? ` The signed term ended ${say(term.signed)}.` : ''}` : null
+    const extraDetails = { ...unread(g, ['signed_on', 'status']), ...g.words }
     const statusText = str(cells.status)
 
     const provision = (leaseId: string, category: string, summary: string) => w.insert('lease_provisions', { lease_id: leaseId, category, summary, verbatim_excerpt: null, notice_deadline: null, source: 'manual' })
@@ -572,6 +617,7 @@ function build(parsed: ParsedFiles, state: AppState, decisions: Decisions, today
       const l = m.hit
       r.ask = false
       if (!claim(r, l.id)) continue
+      placed.set(g, { table: 'leases', id: l.id })
       matchedLeases.add(l.id)
       leaseRefs.get(compact(String(cells.lease_key)))!.id = l.id
       const d = decided(g)
@@ -594,7 +640,7 @@ function build(parsed: ParsedFiles, state: AppState, decisions: Decisions, today
         // The app's own schedule may already run past the lease's end; the files are needed only after it stops.
         const covered = app.scheduled ? app.live.map((x) => x.effective_end).reduce((a, b) => maxDate(a, b), l.end_date) : l.end_date
         const need = maxDate(addDays(covered, 1), begin)
-        const reach = need <= endTo ? settle(endTo, begin) : { segs: [], notes: [] }
+        const reach: FileRent = need <= endTo ? settle(endTo, begin) : { segs: [], warnings: [] }
         if (clash) endBlocked = `It would overlap ${tenantName(clash.tenant_id)}'s lease on this unit (${say(clash.start_date)} to ${say(clash.end_date)}).`
         else if ('problem' in reach) endBlocked = `The rent after ${say(covered)} is not clear. ${reach.problem}`
         else extension = clip(reach.segs, need, endTo)
@@ -621,11 +667,13 @@ function build(parsed: ParsedFiles, state: AppState, decisions: Decisions, today
       const appRecs = state.provisions.filter((p) => p.lease_id === l.id)
       const lateRow = appRecs.find((p) => p.category === 'late_fee')
       const dueRow = appRecs.find((p) => p.category === 'other' && /^Rent is due on day /.test(p.summary))
+      const signedRow = appRecs.find((p) => p.category === 'other' && /^Lease signed /.test(p.summary))
+      const monthlyRow = appRecs.find((p) => p.category === 'holdover' && /^Month to month\./.test(p.summary))
       const before = suiteOf(l)
       const take = compare(r, g, [
         ...(l.unit_id !== unit.id ? [{ field: 'unit_id', label: 'Unit', file: suite, app: before, same: () => false, blocked: clash ? `${tenantName(clash.tenant_id)} has a lease on that unit.` : null, note: `Unit ${before} stays in the app. Mark it unavailable if it no longer exists.` } as Spec] : []),
         { field: 'start_date', label: 'Start', file: from, app: l.start_date, ...day, same: (a, b) => a === b, blocked: unpicked('start') ?? (from && from > end ? 'It would start after it ends.' : from && from < l.start_date && clashAt(from, end) ? 'It would overlap another lease on this unit.' : null), note: 'No earlier month is billed because of it.' },
-        { field: 'end_date', label: 'End', file: to, app: l.end_date, ...day, same: (a, b) => a === b, blocked: endBlocked, note: longer && l.end_date < addDays(cut, -1) && !endBlocked ? `Months between ${say(l.end_date)} and ${say(cut)} are not billed by this. Post them by hand if they are owed.` : null },
+        { field: 'end_date', label: 'End', file: to, app: l.end_date, ...day, same: (a, b) => a === b, blocked: endBlocked, note: isOpenEnd(l.end_date) && !isOpenEnd(to) && to ? 'The app has this lease month to month. An end date stops billing after it.' : longer && l.end_date < addDays(cut, -1) && !endBlocked ? `Months between ${say(l.end_date)} and ${say(cut)} are not billed by this. Post them by hand if they are owed.` : null },
         ...(rentSpec ? [rentSpec] : []),
         ...(extras ? [{ field: 'extras', label: open || endOk ? `Charges on top of rent from ${say(begin)}` : 'Charges on top of rent', file: sayExtras(extras), app: sayExtras(app.extras), same: () => appTotal === fileTotal, blocked: extrasBlocked,
           note: [appTotal === fileTotal && app.extras.length !== extras.length ? 'The totals agree; the app keeps its own split.' : '', missingExtras.length ? `Not found in the papers: ${missingExtras.join(', ')}.` : '', app.utilities.length ? 'Utility charges in the app are separate and stay.' : ''].filter(Boolean).join(' ') || null } as Spec] : []),
@@ -634,8 +682,11 @@ function build(parsed: ParsedFiles, state: AppState, decisions: Decisions, today
         { field: 'proportionate_share_pct', label: 'Share of costs', file: share || null, app: cash(l.proportionate_share_pct), show: (v) => `${+(Number(v) * 100).toFixed(4)}%`, same: (a, b) => Math.abs(Number(a) - Number(b)) < 1e-6 },
         { field: 'late_fee', label: 'Late fee', file: late, app: lateRow?.summary ?? null, note: TERM_ONLY },
         { field: 'due_day', label: 'Due day', file: due, app: dueRow?.summary ?? null, note: TERM_ONLY },
+        { field: 'signed_on', label: 'Signed', file: signed, app: signedRow?.summary ?? null },
       ])
-      if (statusText && /hold|month/i.test(statusText) && l.status === 'active' && l.end_date < today) r.notes.push('Past its end date in the app too, so the app does not bill it until someone sets the terms.')
+      for (const x of [read, reach]) if (x && !('problem' in x)) r.warnings.push(...x.warnings)
+      r.warnings = [...new Set(r.warnings)]
+      if (l.status === 'active' && l.end_date < today) r.notes.push('Past its end date in the app, so the app does not bill it until someone sets the terms.')
       if (statusText && /future/i.test(statusText) !== (l.start_date > today)) r.notes.push(`The files call this lease “${statusText}”; the app has it as ${l.status} from ${say(l.start_date)}.`)
       if (r.loads) {
         const row: Row = {}
@@ -658,12 +709,16 @@ function build(parsed: ParsedFiles, state: AppState, decisions: Decisions, today
         if (stuck) stuckLeases.set(g.key, stuck)
         if (take.end_date !== undefined) {
           const renewal = state.renewals.find((x) => x.lease_id === l.id)
-          if (renewal) w.update('renewals', renewal.id, { expiration_date: end }); else w.insert('renewals', { lease_id: l.id, expiration_date: end, status: 'tracking' })
+          if (renewal) w.update('renewals', renewal.id, { expiration_date: end }); else if (!isOpenEnd(end)) w.insert('renewals', { lease_id: l.id, expiration_date: end, status: 'tracking' })
           const expiry = state.criticalDates.find((x) => x.lease_id === l.id && x.kind === 'expiration' && x.source === 'derived')
-          if (expiry) w.update('lease_critical_dates', expiry.id, { critical_date: end }); else w.insert('lease_critical_dates', { lease_id: l.id, provision_id: null, critical_date: end, kind: 'expiration', description: 'Lease expiration', source: 'derived' })
+          if (expiry) w.update('lease_critical_dates', expiry.id, { critical_date: end }); else if (!isOpenEnd(end)) w.insert('lease_critical_dates', { lease_id: l.id, provision_id: null, critical_date: end, kind: 'expiration', description: 'Lease expiration', source: 'derived' })
         }
-        if (newRent || (grown && extension.length)) stepDates(w, l.id, newRent ?? extension, today)
+        // A reminder only where the rent moves, not where the same rent carries on.
+        const rentBefore = (newRent ? app.segs[0] : app.segs.at(-1))?.cents ?? toCents(l.base_rent_monthly)
+        stepDates(w, l.id, (newRent ?? (grown ? extension : [])).filter((x, i) => i > 0 || x.cents !== rentBefore), today)
         if (take.late_fee !== undefined) { if (lateRow) w.update('lease_provisions', lateRow.id, { summary: late }); else provision(l.id, 'late_fee', late!) }
+        if (take.signed_on !== undefined) { if (signedRow) w.update('lease_provisions', signedRow.id, { summary: signed }); else provision(l.id, 'other', signed!) }
+        if (take.end_date !== undefined && monthly) { if (monthlyRow) w.update('lease_provisions', monthlyRow.id, { summary: monthly }); else provision(l.id, 'holdover', monthly) }
         if (take.due_day !== undefined) { if (dueRow) w.update('lease_provisions', dueRow.id, { summary: due }); else provision(l.id, 'other', due!) }
         w.log('leases', l.id, 'changed', Object.fromEntries(r.fields.filter((f) => f.use === 'file').map((f) => [f.field, { from: f.app, to: f.file }])), r.sources, extraDetails)
       }
@@ -676,11 +731,13 @@ function build(parsed: ParsedFiles, state: AppState, decisions: Decisions, today
       { field: 'start_date', label: 'Start', file: from, app: null, ...day }, { field: 'end_date', label: 'End', file: to, app: null, ...day },
       { field: 'rent_type', label: 'Lease type', file: rentType, app: null, show: (v) => RENT_WORDS[String(v)] }, money0('Deposit', num(cells.deposit), 'security_deposit'),
       { field: 'proportionate_share_pct', label: 'Share of costs', file: share || null, app: null, show: (v) => `${+(Number(v) * 100).toFixed(4)}%` },
-      { field: 'late_fee', label: 'Late fee', file: late, app: null, note: TERM_ONLY }, { field: 'due_day', label: 'Due day', file: due, app: null, note: TERM_ONLY },
+      { field: 'late_fee', label: 'Late fee', file: late, app: null, note: TERM_ONLY }, { field: 'due_day', label: 'Due day', file: due, app: null, note: TERM_ONLY }, { field: 'signed_on', label: 'Signed', file: signed, app: null },
     ])
     if (!from || !to) {
       if (g.unsettled) continue
-      refuse(r, `The files have no ${!from ? 'start' : 'end'} date for this lease, and the app needs one.${!to ? ' For a month-to-month tenant, enter the lease by hand with the end date you want billed to.' : ''}`)
+if (!from) { refuse(r, 'The files have no start date for this lease, and the app needs one.'); continue }
+      r.ask = true
+      r.problems.push('The files have no end date for this lease and do not say it runs month to month. Say so below, or add the date to the file.')
       continue
     }
     const twin = spans.find((x) => x.g !== g && x.u === unitAt(place, suite) && x.s && x.e && x.s <= to && x.e >= from)
@@ -693,10 +750,10 @@ function build(parsed: ParsedFiles, state: AppState, decisions: Decisions, today
     if (ahead && (to < today || ahead.status === 'active')) { refuse(r, `The app already has the lease that follows this one: ${tenantName(ahead.tenant_id)}, from ${say(ahead.start_date)}. This one is history and is not added.`); continue }
     const begin = maxDate(cut, from)
     const bills = begin <= to
-    const rent = bills ? settle(to, begin) : base === null && !nowStep ? { problem: 'No monthly rent in the files.' } : { segs: [], notes: [] }
+    const rent = bills ? settle(to, begin) : base === null && !nowStep ? { problem: 'No monthly rent in the files.' } as const : { segs: [], warnings: [] }
     if ('problem' in rent) { r.disputes = [...r.disputes]; if (g.unsettled) continue; refuse(r, rent.problem); if (r.disputes.some((x) => x.column === 'rent_source' && x.options.length)) { r.status = 'new'; r.ask = true } continue }
     const segs = bills ? rent.segs : []
-    r.notes.push(...rent.notes)
+    r.warnings.push(...rent.warnings)
     r.fields.splice(2, 0, { field: 'rent', label: bills ? `Rent from ${say(begin)}` : 'Rent', app: null, file: segs.length ? saySegs(segs) : base !== null ? usd(base) : usd(nowStep?.cents ?? 0), status: 'new', use: 'file', blocked: null, note: null },
       ...(extras ? [{ field: 'extras', label: 'Charges on top of rent', app: null, file: sayExtras(extras), status: 'new' as const, use: 'file' as const, blocked: null, note: null }] : []))
     if (from < begin && bills) r.notes.push(`Billing starts ${say(begin)}. Nothing earlier is billed.`)
@@ -715,16 +772,21 @@ function build(parsed: ParsedFiles, state: AppState, decisions: Decisions, today
       ...(unknownType ? { cam_reconciled: false, cam_exclusion_reason: 'Lease type not known when it was loaded' } : {}),
     })
     leaseRefs.get(compact(String(cells.lease_key)))!.id = id
+    placed.set(g, { table: 'leases', id })
     if (bills) insertNewLeaseCharges(w, id, segs, extras ?? [], begin, to)
     const stuck = unbillableMonth(w.after, id, cut)
     if (stuck) stuckLeases.set(g.key, stuck)
-    w.insert('renewals', { lease_id: id, expiration_date: to, status: 'tracking' })
-    w.insert('lease_critical_dates', { lease_id: id, provision_id: null, critical_date: to, kind: 'expiration', description: 'Lease expiration', source: 'derived' })
+    if (!isOpenEnd(to)) {
+      w.insert('renewals', { lease_id: id, expiration_date: to, status: 'tracking' })
+      w.insert('lease_critical_dates', { lease_id: id, provision_id: null, critical_date: to, kind: 'expiration', description: 'Lease expiration', source: 'derived' })
+    }
     stepDates(w, id, segs.slice(1), today)
     w.insert('lease_move_events', { lease_id: id, event_type: 'move_in', effective_date: from, from_unit_id: null, to_unit_id: unit.id, notes: 'Loaded from company data' })
     if (status === 'active' && w.after.units.find((u) => u.id === unit.id)?.status !== 'occupied') w.update('units', unit.id, { status: 'occupied' })
     if (late) provision(id, 'late_fee', late)
     if (due) provision(id, 'other', due)
+    if (signed) provision(id, 'other', signed)
+    if (monthly) provision(id, 'holdover', monthly)
     w.log('leases', id, 'added', Object.fromEntries(r.fields.map((f) => [f.field, f.file])), r.sources, extraDetails)
   }
   for (const [k, rows] of stepsOf) if (!leaseRefs.has(k)) notes.push(`rent_steps: ${rows.length} row${rows.length === 1 ? '' : 's'} for “${rows[0].cells.lease_key}” match no lease in the files, so they were not used.`)
@@ -795,6 +857,25 @@ function build(parsed: ParsedFiles, state: AppState, decisions: Decisions, today
     const exact = numbered.length ? numbered : here.filter((a) => signed !== null && a.effective_date === signed)
     const m = resolve(r, g, exact.slice(0, 1), [], (a) => `${a.description}, ${say(a.effective_date)}`, '')
     const specs: Spec[] = [{ field: 'effective_date', label: 'Signed', file: signed, app: m.hit?.effective_date ?? null, ...day, same: (a, b) => a === b }, { field: 'what_changed', label: 'What changed', file: what, app: str((m.hit?.changes?.what_changed ?? null) as Value), note: 'Seen only by you. The tenant portal shows the amendment’s name and date.' }]
+    if (!signed && !m.hit) {
+      // The app's amendments need a full date, and the tenant portal lists them. Without one it is kept among the lease's terms.
+      const summary = `${title}, ${g.words.signed_on ? `signed ${g.words.signed_on}` : 'signing date not found'}: ${what ?? 'what changed was not found'}`
+      const kept = w.after.provisions.find((p) => p.lease_id === id && p.category === 'other' && (p.summary === summary || p.summary.startsWith(`${title}, sign`)) && !claimed.has(`note:${p.id}`))
+      r.notes.push('With no full signing date it is kept under the lease’s rights and rules, not in its list of amendments.')
+      if (kept) {
+        claimed.set(`note:${kept.id}`, title)
+        const take = compare(r, g, [{ field: 'summary', label: 'Amendment', file: summary, app: kept.summary }])
+        w.update('lease_provisions', kept.id, take)
+        if (r.loads) w.log('lease_provisions', kept.id, 'changed', take, g.sources)
+        continue
+      }
+      fresh(r, [{ field: 'summary', label: 'Amendment', file: summary, app: null }])
+      if (!agreed(r, g)) continue
+      const pid = w.insert('lease_provisions', { lease_id: id, category: 'other', summary, verbatim_excerpt: g.sources[0].quote, notice_deadline: null, source: 'manual' })
+      claimed.set(`note:${pid}`, title)
+      w.log('lease_provisions', pid, 'added', { summary }, g.sources, g.words)
+      continue
+    }
     r.notes.push('Recorded only. Amounts and dates change through the lease row, not from here.')
     if (m.hit) {
       if (!claim(r, m.hit.id)) continue
@@ -806,7 +887,6 @@ function build(parsed: ParsedFiles, state: AppState, decisions: Decisions, today
       if (r.loads) w.log('lease_amendments', m.hit.id, 'changed', take, g.sources)
     } else if (m.fresh) {
       fresh(r, specs)
-      if (!signed) { refuse(r, 'The files have no signing date for this amendment, and the app needs one.'); continue }
       if (!agreed(r, g)) continue
       const aid = w.insert('lease_amendments', { lease_id: id, effective_date: signed, description: title, changes: { kind: 'company_data', number: n, what_changed: what } })
       w.log('lease_amendments', aid, 'added', { signed_on: signed, what_changed: what }, g.sources)
@@ -831,11 +911,13 @@ function build(parsed: ParsedFiles, state: AppState, decisions: Decisions, today
       { field: 'email', label: 'Email', file: str(g.cells.email), app: v?.email ?? null, same: (a, b) => String(a).toLowerCase() === String(b).toLowerCase() },
       { field: 'phone', label: 'Phone', file: str(g.cells.phone), app: v?.phone ?? null, same: (a, b) => digits(String(a)) === digits(String(b)) },
       { field: 'address', label: 'Address', file: str(g.cells.address), app: v?.address ?? null, same: (a, b) => placeKey(String(a)) === placeKey(String(b)) },
+      ...(otherEmails(g) ? [emailNote(otherEmails(g)!, v?.notes ?? null)] : []),
     ]
     if (m.hit) {
       if (!claim(r, m.hit.id)) continue
+      placed.set(g, { table: 'vendors', id: m.hit.id })
       const take = compare(r, g, specs(m.hit))
-      w.update('vendors', m.hit.id, take)
+      w.update('vendors', m.hit.id, withEmailNote(take, m.hit.notes))
       if (r.loads) w.log('vendors', m.hit.id, 'changed', take, g.sources, usedAt ? { used_at: usedAt } : {})
     } else if (m.fresh) {
       const s = specs(null)
@@ -843,40 +925,55 @@ function build(parsed: ParsedFiles, state: AppState, decisions: Decisions, today
       const twin = freshVendors.find((f) => nearName(f.k, k))
       freshVendors.push({ title: name, k })
       if (!agreed(r, g, twin ? [`“${twin.title}” in the same files looks like this vendor. Add both only if they are two.`] : [])) continue
-      const row = { ...Object.fromEntries(s.map((x) => [x.field, x.file])), notes: usedAt ? `Used at: ${usedAt}` : null }
-      const id = w.insert('vendors', row)
+      const row = withEmailNote({ ...Object.fromEntries(s.map((x) => [x.field, x.file])) }, usedAt ? `Used at: ${usedAt}` : null)
+      const id = w.insert('vendors', { notes: usedAt ? `Used at: ${usedAt}` : null, ...row })
+      placed.set(g, { table: 'vendors', id })
       w.log('vendors', id, 'added', row, g.sources)
     }
   }
 
   // ── loans, insurance, property tax: records only ──
-  /** Property and company ids for a record that may name either. Null: it was refused or waits. */
-  const holder = (r: PlanRecord, g: Group): { property_id: string | null; entity_id: string | null } | null => {
-    const [p, co] = [str(g.cells.property), companyRef(str(g.cells.company))]
-    const pid = p ? needProperty(r, p) : null
-    if (p && !pid) return null
-    if (!pid && !co) { refuse(r, 'It names no property and no company.'); return null }
-    if (!pid && !co!.id) { if (co!.record) { r.status = 'cannot_match'; r.can_be_new = false; r.problems.push(`Waits for the company ${co!.label} above.`) } else refuse(r, `The company “${co!.label}” is not in the files and not in the app.`); return null }
+  type Holder = { property_id: string | null; entity_id: string | null; several: string[] }
+  const namesOf = (g: Group) => [...new Map(String(g.cells.property ?? '').split(';').map((x) => x.trim()).filter(Boolean).map((x) => [placeKey(x), x])).values()]
+  /** The properties and company a record names. Null: it was refused or waits. */
+  const holder = (r: PlanRecord, g: Group): Holder | null => {
+    const [names, co] = [namesOf(g), companyRef(str(g.cells.company))]
+    const ids: string[] = []
+    for (const p of names) { const id = needProperty(r, p); if (!id) return null; if (!ids.includes(id)) ids.push(id) }
+    if (!ids.length && !co) { refuse(r, 'It names no property and no company.'); return null }
+    if (!ids.length && !co!.id) { if (co!.record) { r.status = 'cannot_match'; r.can_be_new = false; r.problems.push(`Waits for the company ${co!.label} above.`) } else refuse(r, `The company “${co!.label}” is not in the files and not in the app.`); return null }
     if (co && !co.id) r.notes.push(`${co.label} is not in the app’s books, so only the property is linked.`)
-    return { property_id: pid, entity_id: co?.id ?? null }
+    if (ids.length > 1) r.notes.push(`One record shown on ${ids.length} properties. Its amounts are held once.`)
+    return { property_id: ids.length === 1 ? ids[0] : null, entity_id: co?.id ?? null, several: ids.length > 1 ? ids.sort() : [] }
   }
+  type LinkKey = 'loan_id' | 'policy_id' | 'tax_bill_id'
+  const LINK: Partial<Record<RecordKind, LinkKey>> = { loan: 'loan_id', policy: 'policy_id', tax_bill: 'tax_bill_id' }
+  const linked = (key: LinkKey, id: string) => w.after.links.filter((x) => x[key] === id).map((x) => x.property_id)
+  const homes = (h: Holder) => (h.several.length ? h.several : h.property_id ? [h.property_id] : [])
+  const homesOf = (kind: RecordKind, x: { id: string; property_id: string | null }) => (x.property_id ? [x.property_id] : linked(LINK[kind]!, x.id))
+  const placeholder = (h: Holder): Row => ({ property_id: h.property_id, entity_id: h.entity_id, covers_several: h.several.length > 0 })
   const placeText = (g: Group) => str(g.cells.property) ?? str(g.cells.company) ?? ''
-  const together = <T extends { property_id: string | null; entity_id: string | null }>(x: T, h: { property_id: string | null; entity_id: string | null }) => (h.property_id ? x.property_id === h.property_id : x.property_id === null && x.entity_id === h.entity_id)
-  function plain<T extends { id: string }>(g: Group, r: PlanRecord, table: string, exact: T[], near: T[], label: (x: T) => string, ask: string, specs: (x: T | null) => Spec[], fixed: Row) {
+  type Held = { id: string; property_id: string | null; entity_id?: string | null }
+  const together = (kind: RecordKind, x: Held, h: Holder) => { const [a, b] = [homesOf(kind, x).sort(), homes(h)]; return b.length ? a.join() === b.join() : a.length === 0 && x.entity_id === h.entity_id }
+  /** Not the same properties, but some of them: the same paper may have been read twice. */
+  const touches = (kind: RecordKind, x: Held, h: Holder) => !together(kind, x, h) && homesOf(kind, x).some((p) => homes(h).includes(p))
+  function plain<T extends { id: string }>(g: Group, r: PlanRecord, table: string, exact: T[], near: T[], label: (x: T) => string, ask: string, specs: (x: T | null) => Spec[], fixed: Row, h: Holder) {
+    const inWords = Object.entries(g.words).map(([k, v]) => `${columnLabel(k)}: ${v}`).join('; ') || null
     const m = resolve(r, g, exact, near, label, ask)
     if (m.hit) {
       if (!claim(r, m.hit.id)) return
       const take = compare(r, g, specs(m.hit))
       w.update(table, m.hit.id, take)
-      if (r.loads) w.log(table, m.hit.id, 'changed', take, g.sources)
+      if (r.loads) w.log(table, m.hit.id, 'changed', take, g.sources, g.words)
     } else if (m.fresh) {
       const s = specs(null)
       fresh(r, s)
       if (!agreed(r, g)) return
-      const row = { ...fixed, ...Object.fromEntries(s.map((x) => [x.field, x.file])) }
+      const row = { ...fixed, notes: inWords ? `In the papers: ${inWords}` : null, ...Object.fromEntries(s.map((x) => [x.field, x.file])) }
       const id = w.insert(table, row)
       claimed.set(`${r.kind}:${id}`, r.title)
-      w.log(table, id, 'added', row, g.sources)
+      for (const p of h.several) w.insert('property_record_links', { [LINK[r.kind]!]: id, property_id: p })
+      w.log(table, id, 'added', row, g.sources, g.words)
     }
   }
   const reversed = (r: PlanRecord, a: Value, b: Value, what: string) => { if (a !== null && b !== null && String(b) < String(a)) { refuse(r, what); return true } return false }
@@ -888,18 +985,19 @@ function build(parsed: ParsedFiles, state: AppState, decisions: Decisions, today
     if (reversed(r, cells.start, cells.maturity, 'The loan matures before it starts.')) continue
     const h = holder(r, g)
     if (!h) continue
-    const here = state.loans.filter((x) => together(x, h) && !claimed.has(`loan:${x.id}`))
+    const free = w.after.loans.filter((x) => !claimed.has(`loan:${x.id}`) || !state.loans.some((o) => o.id === x.id))
+    const here = free.filter((x) => together('loan', x, h) && !claimed.has(`loan:${x.id}`))
     const same = here.filter((x) => sameName(nameKey(x.lender), nameKey(lender)))
     const agree = (x: (typeof same)[number]) => (cells.start === null || x.start_date === null || x.start_date === cells.start) && (cells.original_amount === null || x.original_cents === null || Number(x.original_cents) === cells.original_amount) && (cells.start !== null && x.start_date !== null || cells.original_amount !== null && x.original_cents !== null)
     const exact = same.filter(agree)
-    plain(g, r, 'property_loans', exact.length ? exact : [], exact.length ? [] : same, (x) => `${x.lender}${x.original_cents ? `, ${usd(Number(x.original_cents))}` : ''}${x.start_date ? `, from ${say(x.start_date)}` : ''}`, 'The app has a loan from this lender here. Is it the same loan?', (x) => [
+    plain(g, r, 'property_loans', exact.length ? exact : [], exact.length ? [] : [...same, ...free.filter((x) => touches('loan', x, h) && sameName(nameKey(x.lender), nameKey(lender)) && agree(x))], (x) => `${x.lender}${x.original_cents ? `, ${usd(Number(x.original_cents))}` : ''}${x.start_date ? `, from ${say(x.start_date)}` : ''}`, 'The app has a loan from this lender here. Is it the same loan?', (x) => [
       { field: 'lender', label: 'Lender', file: lender, app: x?.lender ?? null }, { field: 'kind', label: 'Kind', file: str(cells.kind), app: x?.kind ?? null },
       { field: 'original_cents', label: 'Original amount', file: num(cells.original_amount), app: cash(x?.original_cents ?? null), ...money },
       { field: 'rate_pct', label: 'Rate', file: num(cells.rate), app: cash(x?.rate_pct ?? null), show: (v) => `${Number(v)}%`, same: (a, b) => Math.abs(Number(a) - Number(b)) < 1e-6 },
       { field: 'start_date', label: 'Start', file: cells.start, app: x?.start_date ?? null, ...day }, { field: 'maturity_date', label: 'Matures', file: cells.maturity, app: x?.maturity_date ?? null, ...day },
       { field: 'payment_cents', label: 'Payment', file: num(cells.payment), app: cash(x?.payment_cents ?? null), ...money }, { field: 'prepayment', label: 'Prepayment', file: str(cells.prepayment), app: x?.prepayment ?? null },
       { field: 'balance_cents', label: 'Balance', file: num(cells.balance), app: cash(x?.balance_cents ?? null), ...money, note: 'For reference. The books are not changed.' }, { field: 'balance_on', label: 'Balance as of', file: cells.balance_on, app: x?.balance_on ?? null, ...day },
-    ], h)
+    ], placeholder(h), h)
   }
   for (const g of policies) {
     const cells = g.cells
@@ -909,34 +1007,56 @@ function build(parsed: ParsedFiles, state: AppState, decisions: Decisions, today
     if (reversed(r, cells.starts, cells.ends, 'The policy ends before it starts.')) continue
     const h = holder(r, g)
     if (!h) continue
-    const here = state.policies.filter((x) => together(x, h) && !claimed.has(`policy:${x.id}`) && sameName(nameKey(x.carrier), nameKey(carrier)) && (x.kind === null || cells.kind === null || compact(x.kind) === compact(String(cells.kind))))
+    const alike = w.after.policies.filter((x) => sameName(nameKey(x.carrier), nameKey(carrier)) && (x.kind === null || cells.kind === null || compact(x.kind) === compact(String(cells.kind))))
+    const here = alike.filter((x) => together('policy', x, h) && !claimed.has(`policy:${x.id}`))
     const number = (x: (typeof here)[number]) => cells.policy_last4 === null || x.policy_last4 === null || x.policy_last4.toLowerCase() === String(cells.policy_last4).toLowerCase()
     const exact = here.filter((x) => number(x) && x.starts_on === cells.starts && (cells.starts !== null || x.ends_on === cells.ends))
     // Another year of the same policy is another policy; the same year with something else different is a question.
     const near = here.filter((x) => !exact.includes(x) && (x.starts_on === null || cells.starts === null || x.starts_on === cells.starts || (x.ends_on !== null && x.ends_on > String(cells.starts) && cells.ends !== null && x.starts_on < String(cells.ends))))
-    plain(g, r, 'property_insurance_policies', exact, exact.length ? [] : near, (x) => [x.carrier, x.kind, x.policy_last4 ? `ending ${x.policy_last4}` : null, x.starts_on ? `from ${say(x.starts_on)}` : null].filter(Boolean).join(', '), 'The app has a policy from this carrier for the same time. Is it the same one?', (x) => [
+    const again = alike.filter((x) => touches('policy', x, h) && number(x) && x.starts_on === cells.starts)
+    plain(g, r, 'property_insurance_policies', exact, exact.length ? [] : [...near, ...again], (x) => [x.carrier, x.kind, x.policy_last4 ? `ending ${x.policy_last4}` : null, x.starts_on ? `from ${say(x.starts_on)}` : null].filter(Boolean).join(', '), 'The app has a policy from this carrier for the same time. Is it the same one?', (x) => [
       { field: 'carrier', label: 'Carrier', file: carrier, app: x?.carrier ?? null }, { field: 'kind', label: 'Kind', file: str(cells.kind), app: x?.kind ?? null }, { field: 'policy_last4', label: 'Policy ending', file: str(cells.policy_last4), app: x?.policy_last4 ?? null },
       { field: 'starts_on', label: 'Starts', file: cells.starts, app: x?.starts_on ?? null, ...day }, { field: 'ends_on', label: 'Ends', file: cells.ends, app: x?.ends_on ?? null, ...day },
       { field: 'premium_cents', label: 'Premium', file: num(cells.premium), app: cash(x?.premium_cents ?? null), ...money }, { field: 'limits_note', label: 'Limits', file: str(cells.limits), app: x?.limits_note ?? null }, { field: 'deductible_note', label: 'Deductible', file: str(cells.deductible), app: x?.deductible_note ?? null },
-    ], h)
+    ], placeholder(h), h)
   }
   const taxRowsPer = new Map<string, number>()
-  const taxYear = (g: Group) => [placeKey(String(g.cells.property ?? '')), compact(String(g.cells.parcel ?? '')), g.cells.year].join('|')
+  const taxYear = (g: Group) => [namesOf(g).map(placeKey).sort().join('+'), compact(String(g.cells.parcel ?? '')), g.cells.year].join('|')
   for (const g of taxes) taxRowsPer.set(taxYear(g), (taxRowsPer.get(taxYear(g)) ?? 0) + 1)
   for (const g of taxes) {
     const cells = g.cells
     const r = start(g, `${cells.year ?? ''} property tax${cells.parcel ? `, parcel ${cells.parcel}` : ''}`, placeText(g))
     if (g.errors.length) { r.status = 'refused'; continue }
     if (Number(cells.year) < 1950 || Number(cells.year) > 2100) { refuse(r, 'The year is not one from 1950 to 2100.'); continue }
-    const pid = needProperty(r, str(cells.property))
-    if (!pid) continue
-    const here = state.taxBills.filter((x) => x.property_id === pid && x.tax_year === cells.year && compact(x.parcel ?? '') === compact(String(cells.parcel ?? '')) && !claimed.has(`tax_bill:${x.id}`))
+    const h = holder(r, g)
+    if (!h) continue
+    const bills = w.after.taxBills.filter((x) => x.tax_year === cells.year && compact(x.parcel ?? '') === compact(String(cells.parcel ?? '')))
+    const here = bills.filter((x) => together('tax_bill', x, h) && !claimed.has(`tax_bill:${x.id}`))
+    const again = bills.filter((x) => touches('tax_bill', x, h) && x.due_on === cells.due_on)
     const onDay = here.filter((x) => x.due_on === cells.due_on)
     const only = here.length === 1 && taxRowsPer.get(taxYear(g)) === 1 && (here[0].due_on === null || cells.due_on === null)
-    plain(g, r, 'property_tax_bills', onDay.length ? onDay : only ? here : [], onDay.length || only ? [] : here, (x) => `${x.tax_year}${x.due_on ? `, due ${say(x.due_on)}` : ''}${x.tax_cents ? `, ${usd(Number(x.tax_cents))}` : ''}`, 'The app has a bill for this parcel and year with another due date. Is it the same one, or another installment?', (x) => [
+    plain(g, r, 'property_tax_bills', onDay.length ? onDay : only ? here : [], onDay.length || only ? [] : [...here, ...again], (x) => `${x.tax_year}${x.due_on ? `, due ${say(x.due_on)}` : ''}${x.tax_cents ? `, ${usd(Number(x.tax_cents))}` : ''}`, 'The app has a bill for this parcel and year with another due date. Is it the same one, or another installment?', (x) => [
       { field: 'parcel', label: 'Parcel', file: str(cells.parcel), app: x?.parcel ?? null }, { field: 'assessed_cents', label: 'Assessed value', file: num(cells.assessed_value), app: cash(x?.assessed_cents ?? null), ...money },
       { field: 'tax_cents', label: 'Tax', file: num(cells.tax), app: cash(x?.tax_cents ?? null), ...money }, { field: 'due_on', label: 'Due', file: cells.due_on, app: x?.due_on ?? null, ...day },
-    ], { property_id: pid, tax_year: cells.year })
+    ], { property_id: h.property_id, covers_several: h.several.length > 0, tax_year: cells.year }, h)
+  }
+
+  // Questions for the owner stay on the record they are about, until someone confirms the figure used.
+  for (const r of records) {
+    const g = [...placed.keys()].find((x) => x.key === r.key)
+    const at = g && placed.get(g)
+    for (const q of r.settled) {
+      if (q.question === null) continue
+      const held = at && state.questions.find((x) => x.record_table === at.table && x.record_id === at.id && x.conflict_key === q.key)
+      if (held) { q.state = held.confirmed_at ? 'confirmed' : 'open'; continue }
+      const answered = q.state === 'confirmed'
+      if (!answered) q.state = 'open'
+      if (!at || r.status === 'refused') continue
+      w.insert('record_questions', {
+        record_table: at.table, record_id: at.id, conflict_key: q.key, field: q.column, label: q.label, question: q.question, value_used: q.used, choices: q.values, why_used: q.why, money_at_stake: q.stake, key_date: q.key_date,
+        ...(answered ? { confirmed_at: 'now', confirmed_by: BY, answer: `Chosen when loaded: ${q.used}` } : {}),
+      })
+    }
   }
 
   // Papers that disagree about something not billed: shown, and the app's value or a blank stands until someone picks.

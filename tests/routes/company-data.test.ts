@@ -20,7 +20,7 @@ const rows = async <T = Record<string, unknown>>(sql: string) => (await sb.pg.qu
 const find = (p: View, kind: string, title: string) => { const r = p.records.find((x) => x.kind === kind && x.title.includes(title)); if (!r) throw new Error(`no ${kind} ${title}`); return r }
 const field = (r: PlanRecord, f: string) => r.fields.find((x) => x.field === f)!
 const lease = (p: View, n: number) => find(p, 'lease', tenantName(n))
-const TABLES = ['gl_entities', 'company_details', 'properties', 'property_facts', 'units', 'tenants', 'leases', 'lease_rent_schedule', 'lease_recurring_charges', 'lease_provisions', 'lease_amendments', 'lease_critical_dates', 'lease_move_events', 'renewals', 'vendors', 'property_loans', 'property_insurance_policies', 'property_tax_bills', 'company_loads', 'company_load_items',
+const TABLES = ['gl_entities', 'company_details', 'properties', 'property_facts', 'units', 'tenants', 'leases', 'lease_rent_schedule', 'lease_recurring_charges', 'lease_provisions', 'lease_amendments', 'lease_critical_dates', 'lease_move_events', 'renewals', 'vendors', 'property_loans', 'property_insurance_policies', 'property_tax_bills', 'property_record_links', 'record_questions', 'company_loads', 'company_load_items',
   'charges', 'payments', 'gl_journal_entries', 'gl_journal_lines', 'deposit_events', 'balance_forwards', 'sent_notifications', 'tenant_notices']
 const everything = async () => Object.fromEntries(await Promise.all(TABLES.map(async (t) => [t, (await rows(`SELECT md5(coalesce(string_agg(x::text, '|' ORDER BY x::text), '')) AS h, count(*)::int AS n FROM ${t} x`))[0]])))
 const money = async () => { const e = await everything(); return Object.fromEntries(['charges', 'payments', 'gl_journal_entries', 'gl_journal_lines', 'deposit_events', 'balance_forwards', 'sent_notifications', 'tenant_notices'].map((t) => [t, e[t]])) }
@@ -344,7 +344,7 @@ describe('refusals', () => {
   it.each<[string, Record<string, string>, RegExp]>([
     ['a bad date', { start: '2024-02-30' }, /start date is not a real date/], ['an end before the start', { start: '2027-01-01', end: '2026-01-01' }, /ends .* before it starts/], ['rent below zero', { base_rent_monthly: '-100' }, /below zero/],
     ['an unknown property', { property: '9 Nowhere Rd' }, /property .*not in the files and not in the app/], ['an unknown unit', { unit: '999' }, /unit .*not in the files and not in the app/], ['rent over the app’s limit', { base_rent_monthly: '50000.01' }, /over the app/],
-    ['no rent', { base_rent_monthly: '' }, /No monthly rent/], ['no end', { end: '' }, /no end date/],
+    ['no rent', { base_rent_monthly: '' }, /No monthly rent/], ['no start', { start: '' }, /no start date/],
   ])('%s', async (_, change, why) => {
     const r = await one(change)
     expect(r).toMatchObject({ status: 'refused', loads: false })
@@ -423,7 +423,7 @@ describe('all or nothing', () => {
 
 describe('who can reach the new tables', () => {
   it('row level security is on, nobody but the service role has any right, and it cannot truncate', async () => {
-    const T = ['company_details', 'property_facts', 'property_loans', 'property_insurance_policies', 'property_tax_bills', 'company_loads', 'company_load_items']
+    const T = ['company_details', 'property_facts', 'property_loans', 'property_insurance_policies', 'property_tax_bills', 'property_record_links', 'record_questions', 'company_loads', 'company_load_items']
     for (const t of T) {
       expect(await rows(`SELECT relrowsecurity r, (SELECT count(*)::int FROM pg_policies WHERE tablename = '${t}') p FROM pg_class WHERE relname = '${t}'`)).toEqual([{ r: true, p: 0 }])
       for (const role of ['anon', 'authenticated']) expect(await rows(`SELECT has_table_privilege('${role}', '${t}', 'SELECT, INSERT, UPDATE, DELETE, TRUNCATE, REFERENCES, TRIGGER') x`)).toEqual([{ x: false }])

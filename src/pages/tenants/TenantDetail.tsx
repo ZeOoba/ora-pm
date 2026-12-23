@@ -2,6 +2,7 @@ import { useState } from 'react'
 import { useParams, Link } from 'react-router'
 import { useQuery } from '@tanstack/react-query'
 import { api } from '../../lib/api'
+import { OpenQuestions } from '../../components/OpenQuestions'
 import { EntityPage, DetailList, DetailRow, SectionCard } from '../../components/EntityPage'
 import { QueryState } from '../../components/QueryState'
 import { StatusBadge } from '../../components/StatusBadge'
@@ -210,6 +211,7 @@ function TenantView({ data, id }: { data: TenantWithJoins; id: string | undefine
                 <TenantLedger leases={ledgerLeases} />
               </div>
               <div className="flex min-w-0 flex-[1_1_260px] flex-col gap-4">
+                <OpenQuestions table="tenants" id={data.id} />
                 <TenantCollectionsCard tenantId={data.id} leases={ledgerLeases} />
                 <div className="flex flex-col gap-1.5">
                   <span className="text-[11px] uppercase tracking-[0.1em] text-muted-foreground">Leases</span>

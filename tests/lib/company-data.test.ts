@@ -72,14 +72,32 @@ describe('cells', () => {
 })
 
 describe('rent from the files', () => {
-  const at = (steps: [string, string | null, number][], base: number | null = 100, start = '2027-01-01', end = '2028-12-31') => rentFromFiles(steps.map(([from, to, cents]) => ({ from, to, cents })), base, start, end, '2026-12-22')
-  it('one rent for the whole term', () => { expect(at([])).toMatchObject({ segs: [{ from: '2027-01-01', to: '2028-12-31', cents: 100 }] }) })
-  it('steps, the last to the end', () => {
-    expect(at([['2025-01-01', '2027-06-30', 100], ['2027-07-01', null, 110]])).toMatchObject({ segs: [{ from: '2027-01-01', to: '2027-06-30', cents: 100 }, { from: '2027-07-01', to: '2028-12-31', cents: 110 }] })
+  type S = [string, string | null, number]
+  const at = (steps: S[], base: number | null = 100, settled = false, end = '2028-12-31') => rentFromFiles(steps.map(([from, to, cents]) => ({ from, to, cents })), base, '2027-01-01', end, '2026-12-22', settled)
+  const segs = (r: ReturnType<typeof at>) => ('problem' in r ? r.problem : r.segs.map((x) => [x.from, x.to, x.cents]))
+  const warned = (r: ReturnType<typeof at>) => ('problem' in r ? -1 : r.warnings.length)
+  it('one rent for the whole term', () => { expect(segs(at([]))).toEqual([['2027-01-01', '2028-12-31', 100]]) })
+  it('steps, the last to the end, with nothing to warn about', () => {
+    const r = at([['2025-01-01', '2027-06-30', 100], ['2027-07-01', null, 110]])
+    expect([segs(r), warned(r)]).toEqual([[['2027-01-01', '2027-06-30', 100], ['2027-07-01', '2028-12-31', 110]], 0])
   })
-  it('today’s rent holds until the first step to come', () => { expect(at([['2027-07-01', null, 110]])).toMatchObject({ segs: [{ cents: 100, to: '2027-06-30' }, { cents: 110 }] }) })
-  it.each<[string, [string, string | null, number][]]>([['a hole', [['2026-01-01', '2027-03-31', 100], ['2027-05-01', null, 110]]], ['an early stop', [['2026-01-01', '2027-12-31', 100]]], ['an overlap', [['2026-01-01', '2027-12-31', 100], ['2027-12-31', null, 110]]], ['a step that ends first', [['2027-05-01', '2027-04-01', 100]]]])('refuses %s', (_, steps) => {
-    expect(at(steps)).toHaveProperty('problem')
+  it.each<[string, S[], [string, string, number][]]>([
+    ['today’s rent holds until the first step to come', [['2027-07-01', null, 110]], [['2027-01-01', '2027-06-30', 100], ['2027-07-01', '2028-12-31', 110]]],
+    ['a hole is filled by the rent before it', [['2026-01-01', '2027-03-31', 100], ['2027-05-01', null, 110]], [['2027-01-01', '2027-04-30', 100], ['2027-05-01', '2028-12-31', 110]]],
+    ['the last step carries on', [['2026-01-01', '2027-12-31', 100]], [['2027-01-01', '2028-12-31', 100]]],
+    ['steps that ended already leave the lease row’s rent', [['2024-01-01', '2025-12-31', 90]], [['2027-01-01', '2028-12-31', 100]]],
+    ['of two that overlap later, the later one', [['2026-01-01', '2027-12-31', 100], ['2027-12-01', null, 110]], [['2027-01-01', '2027-11-30', 100], ['2027-12-01', '2028-12-31', 110]]],
+    ['two rents from one later day use neither', [['2026-01-01', null, 100], ['2027-12-01', null, 110], ['2027-12-01', null, 120]], [['2027-01-01', '2028-12-31', 100]]],
+  ])('%s', (_, steps, want) => {
+    const r = at(steps)
+    expect(segs(r)).toEqual(want)
+    // Silent only where the lease row itself says what today's rent is.
+    expect(warned(r) > 0).toBe(steps[0][1] !== '2025-12-31')
+  })
+  it('a rent unclear today holds the lease back, unless somebody weighed it', () => {
+    expect(at([['2026-01-01', null, 105]])).toHaveProperty('problem')
+    expect(at([['2026-01-01', '2027-12-31', 105], ['2026-06-01', '2027-12-31', 110]], null)).toHaveProperty('problem')
+    expect(segs(at([['2026-01-01', '2027-06-30', 105], ['2027-07-01', null, 110]], 100, true))).toEqual([['2027-01-01', '2027-06-30', 100], ['2027-07-01', '2028-12-31', 110]])
   })
   it('no rent is not zero rent', () => { expect(at([], null)).toHaveProperty('problem'); expect(at([['2027-07-01', null, 110]], null)).toHaveProperty('problem') })
 })

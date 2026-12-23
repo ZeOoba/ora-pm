@@ -38,6 +38,11 @@ const saveError = (c: Ctx, error: { message: string; code?: string }) =>
   error.code === '23514' && /dates_valid/.test(error.message) ? c.json({ error: 'The end date is before the start date.' }, 422)
     : error.code === '23503' ? c.json({ error: 'Property not found' }, 404) : dbError(c, error, 'Failed to save')
 
+/** With the names of the properties a shared record covers. */
+const WITH_COVERS = '*, property_record_links(properties(name))'
+const covers = (list: unknown) => ((list ?? []) as (Record<string, unknown> & { property_record_links: { properties: { name: string } | null }[] })[])
+  .map(({ property_record_links: l, ...row }) => ({ ...row, covers: l.map((x) => x.properties?.name ?? '').filter(Boolean).sort() }))
+
 propertyRecordsRouter.get('/:propertyId', async (c) => {
   const id = c.req.param('propertyId')
   if (!isUuid(id)) return c.json({ error: 'Property not found' }, 404)
@@ -47,18 +52,21 @@ propertyRecordsRouter.get('/:propertyId', async (c) => {
   if (!p.data) return c.json({ error: 'Property not found' }, 404)
   const co = p.data.gl_entity_id as string | null
   // A company's loan or blanket policy that names no property is shown on each of its properties.
-  const held = co ? `property_id.eq.${id},and(property_id.is.null,entity_id.eq.${co})` : `property_id.eq.${id}`
+  const held = co ? `property_id.eq.${id},and(property_id.is.null,covers_several.is.false,entity_id.eq.${co})` : `property_id.eq.${id}`
+  const links = await db.from('property_record_links').select('policy_id, loan_id, tax_bill_id').eq('property_id', id).limit(1000)
+  if (links.error) return dbError(c, links.error, 'Failed to load the property’s records')
+  const shared = (k: 'policy_id' | 'loan_id' | 'tax_bill_id') => { const ids = (links.data ?? []).map((l) => l[k]).filter(Boolean); return ids.length ? `,id.in.(${ids.join(',')})` : '' }
   const [facts, company, details, loans, policies, taxes] = await Promise.all([
     db.from('property_facts').select('*').eq('property_id', id).maybeSingle(),
     co ? db.from('gl_entities').select('id, name').eq('id', co).maybeSingle() : { data: null, error: null },
     co ? db.from('company_details').select('*').eq('entity_id', co).maybeSingle() : { data: null, error: null },
-    db.from('property_loans').select('*').or(held).order('maturity_date', { ascending: false }).order('id').limit(500),
-    db.from('property_insurance_policies').select('*').or(held).order('ends_on', { ascending: false }).order('id').limit(500),
-    db.from('property_tax_bills').select('*').eq('property_id', id).order('tax_year', { ascending: false }).order('due_on').order('id').limit(500),
+    db.from('property_loans').select(WITH_COVERS).or(held + shared('loan_id')).order('maturity_date', { ascending: false }).order('id').limit(500),
+    db.from('property_insurance_policies').select(WITH_COVERS).or(held + shared('policy_id')).order('ends_on', { ascending: false }).order('id').limit(500),
+    db.from('property_tax_bills').select(WITH_COVERS).or(`property_id.eq.${id}${shared('tax_bill_id')}`).order('tax_year', { ascending: false }).order('due_on').order('id').limit(500),
   ])
   const failed = [facts, company, details, loans, policies, taxes].find((r) => r.error)
   if (failed?.error) return dbError(c, failed.error, 'Failed to load the property’s records')
-  return c.json({ data: { facts: facts.data, company: company.data ? { ...company.data, details: details.data } : null, loans: loans.data, policies: policies.data, tax_bills: taxes.data } })
+  return c.json({ data: { facts: facts.data, company: company.data ? { ...company.data, details: details.data } : null, loans: covers(loans.data), policies: covers(policies.data), tax_bills: covers(taxes.data) } })
 })
 
 propertyRecordsRouter.put('/:propertyId/facts', async (c) => {

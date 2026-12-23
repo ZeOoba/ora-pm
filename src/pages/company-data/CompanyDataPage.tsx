@@ -13,6 +13,7 @@ import { Select, TextInput } from '../../components/form/inputs'
 import type { Decision, Decisions } from '../../../server/lib/company-data/groups'
 import type { RecordKind } from '../../../server/lib/company-data/plan'
 import { blanksIn, change, fillBlanks, inView, KIND_LABELS, MAX_LOAD_BYTES, monthName, needsAnswer, readDropped, usd, VIEWS, type LoadFile, type Preview, type ViewKey } from './company-data-helpers'
+import { OpenQuestions } from '../../components/OpenQuestions'
 import { RecordCard } from './RecordCard'
 
 const PAGE = 25
@@ -92,6 +93,7 @@ export function CompanyDataPage() {
   const ofKind = useMemo(() => records.filter((r) => (!kind || r.kind === kind) && (!q || `${r.title} ${r.where}`.toLowerCase().includes(q))), [records, kind, q])
   const shown = ofKind.filter((r) => inView(r, view))
   const blanks = blanksIn(ofKind)
+  const noBasis = records.filter((r) => r.needs_basis)
   const reset = () => setLimit(PAGE)
   const moves = plan ? plan.totals.changed : 0
 
@@ -104,6 +106,8 @@ export function CompanyDataPage() {
         {!plan && preview.isPending && <p role="status" className="text-sm text-foreground">Comparing with the app…</p>}
         {!plan && preview.isError && <Button onClick={() => setAsked((x) => x + 1)}>Try again</Button>}
       </Card>
+
+      {!plan && <OpenQuestions />}
 
       {plan && (
         <>
@@ -125,6 +129,15 @@ export function CompanyDataPage() {
             <Lines title="In the app and not matched by these files (left as they are)" lines={plan.not_in_files.map((n) => `${KIND_LABELS[n.kind][0]}: ${n.label}`)} />
             <Lines title="Notes about the files" lines={plan.notes} />
           </Card>
+
+          {noBasis.length > 0 && (
+            <Card className="flex flex-wrap items-center justify-between gap-3 p-4">
+              <p className="min-w-0 text-sm text-foreground">No paper says how {noBasis.length} new {noBasis.length === 1 ? 'company keeps its' : 'companies keep their'} books. Set {noBasis.length === 1 ? 'it' : 'them all'} here, or one by one below.</p>
+              <Select aria-label="Books of every company with no basis" className="sm:w-56" value={decisions['company:*']?.basis ?? ''} onChange={(e) => { const v = e.target.value as 'accrual' | 'cash' | ''; setDecisions((d) => ({ ...d, 'company:*': v ? { basis: v } : {} })); setAsked((x) => x + 1) }}>
+                <option value="">Not chosen</option><option value="accrual">All accrual</option><option value="cash">All cash</option>
+              </Select>
+            </Card>
+          )}
 
           <div className="space-y-3">
             <div className="flex gap-2 overflow-x-auto pb-1" role="group" aria-label="Show">

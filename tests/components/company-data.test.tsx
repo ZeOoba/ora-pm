@@ -8,7 +8,7 @@ import { blanksIn, change, fillBlanks, inView, needsAnswer, readDropped } from '
 import type { PlanRecord } from '../../server/lib/company-data/plan'
 
 const rec = (over: Partial<PlanRecord>): PlanRecord => ({
-  key: 'lease:x', kind: 'lease', title: 'Example Tenant', where: '101, 1 Example St', status: 'different', loads: false, ask: false, problems: [], notes: [], disputes: [], candidates: [], can_be_new: true, answer: 'id', sources: [], bill: null,
+  key: 'lease:x', kind: 'lease', title: 'Example Tenant', where: '101, 1 Example St', status: 'different', loads: false, ask: false, problems: [], notes: [], disputes: [], warnings: [], settled: [], choices: [], needs_basis: false, candidates: [], can_be_new: true, answer: 'id', sources: [], bill: null,
   fields: [
     { field: 'rent', label: 'Rent', app: '$1.00', file: '$2.00', status: 'different', use: 'keep', blocked: null, note: null },
     { field: 'legal_name', label: 'Legal name', app: null, file: 'Example LLC', status: 'different', use: 'keep', blocked: null, note: null },

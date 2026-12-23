@@ -14,7 +14,7 @@ export type LogItem = { record_table: string; record_id: string; action: 'added'
 const SHADOW: Record<string, keyof AppState> = {
   gl_entities: 'companies', company_details: 'companyDetails', properties: 'properties', property_facts: 'propertyFacts', units: 'units', tenants: 'tenants', leases: 'leases',
   lease_rent_schedule: 'rent', lease_recurring_charges: 'recurring', lease_provisions: 'provisions', lease_amendments: 'amendments', lease_critical_dates: 'criticalDates', renewals: 'renewals',
-  vendors: 'vendors', property_loans: 'loans', property_insurance_policies: 'policies', property_tax_bills: 'taxBills',
+  vendors: 'vendors', property_loans: 'loans', property_insurance_policies: 'policies', property_tax_bills: 'taxBills', record_questions: 'questions', property_record_links: 'links',
 }
 const KEY: Record<string, string> = { company_details: 'entity_id', property_facts: 'property_id' }
 
@@ -58,9 +58,10 @@ export class Writer {
 }
 
 /** Real ids in place of the planner's stand-ins, everywhere they are used. */
-export function withRealIds<T>(value: T, uuid: () => string): T {
+export function withRealIds<T>(value: T, uuid: () => string, names: Record<string, string> = {}): T {
   const ids = new Map<string, string>()
   const walk = (v: unknown): unknown => {
+    if (typeof v === 'string' && Object.hasOwn(names, v)) return names[v]
     if (typeof v === 'string') return isNewId(v) ? ids.get(v) ?? ids.set(v, uuid()).get(v) : v
     if (Array.isArray(v)) return v.map(walk)
     if (v && typeof v === 'object') return Object.fromEntries(Object.entries(v).map(([k, x]) => [k, walk(x)]))

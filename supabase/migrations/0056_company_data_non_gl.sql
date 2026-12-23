@@ -6,6 +6,8 @@
 --   property_loans               lender, amount, rate, dates, payment, balance as of a day
 --   property_insurance_policies  the owner's own policies (tenants' certificates stay in insurance_certificates)
 --   property_tax_bills           one row per bill or installment
+--   property_record_links        one policy, loan or tax bill over several properties; the record itself, and its amounts, exist once
+--   record_questions             a figure loaded while the papers disagree, and what only the owner can say; open until confirmed
 --   company_loads                one row per load: who, when, which files (names and hashes, never their content)
 --   company_load_items           where each loaded value came from: record, change, paper, place, quote, confidence
 --
@@ -66,7 +68,8 @@ CREATE TABLE IF NOT EXISTS property_loans (
   notes TEXT,
   created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
   updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
-  CONSTRAINT property_loans_held CHECK (property_id IS NOT NULL OR entity_id IS NOT NULL),
+  covers_several BOOLEAN NOT NULL DEFAULT FALSE,
+  CONSTRAINT property_loans_held CHECK (property_id IS NOT NULL OR entity_id IS NOT NULL OR covers_several),
   CONSTRAINT property_loans_dates_valid CHECK (maturity_date >= start_date)
 );
 CREATE INDEX IF NOT EXISTS property_loans_property_idx ON property_loans (property_id);
@@ -87,7 +90,8 @@ CREATE TABLE IF NOT EXISTS property_insurance_policies (
   notes TEXT,
   created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
   updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
-  CONSTRAINT property_policies_held CHECK (property_id IS NOT NULL OR entity_id IS NOT NULL),
+  covers_several BOOLEAN NOT NULL DEFAULT FALSE,
+  CONSTRAINT property_policies_held CHECK (property_id IS NOT NULL OR entity_id IS NOT NULL OR covers_several),
   CONSTRAINT property_policies_dates_valid CHECK (ends_on >= starts_on)
 );
 CREATE INDEX IF NOT EXISTS property_policies_property_idx ON property_insurance_policies (property_id);
@@ -95,7 +99,8 @@ CREATE INDEX IF NOT EXISTS property_policies_entity_idx ON property_insurance_po
 
 CREATE TABLE IF NOT EXISTS property_tax_bills (
   id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
-  property_id UUID NOT NULL REFERENCES properties(id),
+  property_id UUID REFERENCES properties(id),
+  covers_several BOOLEAN NOT NULL DEFAULT FALSE,
   parcel TEXT,
   tax_year INTEGER NOT NULL CONSTRAINT property_tax_bills_year_range CHECK (tax_year BETWEEN 1950 AND 2100),
   assessed_cents BIGINT CONSTRAINT property_tax_bills_assessed_range CHECK (assessed_cents BETWEEN 0 AND 100000000000000),
@@ -104,9 +109,42 @@ CREATE TABLE IF NOT EXISTS property_tax_bills (
   paid_on DATE,
   notes TEXT,
   created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
-  updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  CONSTRAINT property_tax_bills_held CHECK (property_id IS NOT NULL OR covers_several)
 );
 CREATE INDEX IF NOT EXISTS property_tax_bills_property_idx ON property_tax_bills (property_id, tax_year);
+
+CREATE TABLE IF NOT EXISTS property_record_links (
+  id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  property_id UUID NOT NULL REFERENCES properties(id),
+  policy_id UUID REFERENCES property_insurance_policies(id),
+  loan_id UUID REFERENCES property_loans(id),
+  tax_bill_id UUID REFERENCES property_tax_bills(id),
+  CONSTRAINT property_record_links_one CHECK (num_nonnulls(policy_id, loan_id, tax_bill_id) = 1),
+  CONSTRAINT property_record_links_once UNIQUE NULLS NOT DISTINCT (property_id, policy_id, loan_id, tax_bill_id)
+);
+
+-- record_table and record_id name the record (as in company_load_items). Nothing here changes the figure itself.
+CREATE TABLE IF NOT EXISTS record_questions (
+  id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  record_table TEXT NOT NULL,
+  record_id UUID NOT NULL,
+  conflict_key TEXT NOT NULL,
+  field TEXT,
+  label TEXT NOT NULL,
+  question TEXT NOT NULL CONSTRAINT record_questions_nonempty CHECK (btrim(question) <> ''),
+  value_used TEXT NOT NULL,
+  choices JSONB NOT NULL,
+  why_used TEXT,
+  money_at_stake TEXT,
+  key_date TEXT,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  confirmed_at TIMESTAMPTZ,
+  confirmed_by TEXT,
+  answer TEXT,
+  CONSTRAINT record_questions_once UNIQUE (record_table, record_id, conflict_key),
+  CONSTRAINT record_questions_confirmed CHECK ((confirmed_at IS NULL) = (confirmed_by IS NULL))
+);
 
 CREATE TABLE IF NOT EXISTS company_loads (
   id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
@@ -146,7 +184,7 @@ AS $$
     WHEN 'properties' THEN ARRAY['name', 'address', 'city', 'state', 'zip', 'total_sf', 'property_type', 'entity_llc', 'gl_entity_id'] || CASE WHEN p_update THEN '{}'::text[] ELSE ARRAY['id'] END
     WHEN 'property_facts' THEN ARRAY['year_built', 'parcel', 'manager', 'bought_on', 'sold_on', 'holding'] || CASE WHEN p_update THEN '{}'::text[] ELSE ARRAY['property_id'] END
     WHEN 'units' THEN ARRAY['suite', 'sf', 'status'] || CASE WHEN p_update THEN '{}'::text[] ELSE ARRAY['id', 'property_id'] END
-    WHEN 'tenants' THEN ARRAY['name', 'legal_name', 'contact_name', 'contact_email', 'contact_phone', 'billing_address', 'guarantor_name'] || CASE WHEN p_update THEN '{}'::text[] ELSE ARRAY['id', 'dba'] END
+    WHEN 'tenants' THEN ARRAY['name', 'legal_name', 'contact_name', 'contact_email', 'contact_phone', 'billing_address', 'guarantor_name', 'notes'] || CASE WHEN p_update THEN '{}'::text[] ELSE ARRAY['id', 'dba'] END
     WHEN 'leases' THEN ARRAY['unit_id', 'start_date', 'end_date', 'rent_type', 'cam_estimate_monthly', 'security_deposit', 'proportionate_share_pct']
       || CASE WHEN p_update THEN '{}'::text[] ELSE ARRAY['id', 'tenant_id', 'status', 'base_rent_monthly', 'notes', 'cam_reconciled', 'cam_exclusion_reason'] END
     WHEN 'lease_rent_schedule' THEN CASE WHEN p_update THEN ARRAY['superseded_at'] ELSE ARRAY['id', 'lease_id', 'effective_start', 'effective_end', 'base_rent_monthly', 'rent_psf_annual', 'source', 'abstract_id', 'note'] END
@@ -157,10 +195,13 @@ AS $$
     WHEN 'lease_critical_dates' THEN ARRAY['critical_date', 'description'] || CASE WHEN p_update THEN '{}'::text[] ELSE ARRAY['id', 'lease_id', 'provision_id', 'kind', 'source'] END
     WHEN 'renewals' THEN ARRAY['expiration_date'] || CASE WHEN p_update THEN '{}'::text[] ELSE ARRAY['id', 'lease_id', 'status'] END
     WHEN 'lease_move_events' THEN CASE WHEN p_update THEN NULL ELSE ARRAY['id', 'lease_id', 'event_type', 'effective_date', 'from_unit_id', 'to_unit_id', 'notes'] END
-    WHEN 'vendors' THEN ARRAY['name', 'trade', 'email', 'phone', 'address'] || CASE WHEN p_update THEN '{}'::text[] ELSE ARRAY['id', 'notes'] END
-    WHEN 'property_loans' THEN ARRAY['lender', 'kind', 'original_cents', 'rate_pct', 'start_date', 'maturity_date', 'payment_cents', 'prepayment', 'balance_cents', 'balance_on'] || CASE WHEN p_update THEN '{}'::text[] ELSE ARRAY['id', 'property_id', 'entity_id'] END
-    WHEN 'property_insurance_policies' THEN ARRAY['carrier', 'kind', 'policy_last4', 'starts_on', 'ends_on', 'premium_cents', 'limits_note', 'deductible_note'] || CASE WHEN p_update THEN '{}'::text[] ELSE ARRAY['id', 'property_id', 'entity_id'] END
-    WHEN 'property_tax_bills' THEN ARRAY['parcel', 'assessed_cents', 'tax_cents', 'due_on'] || CASE WHEN p_update THEN '{}'::text[] ELSE ARRAY['id', 'property_id', 'tax_year'] END
+    WHEN 'vendors' THEN ARRAY['name', 'trade', 'email', 'phone', 'address', 'notes'] || CASE WHEN p_update THEN '{}'::text[] ELSE ARRAY['id'] END
+    WHEN 'property_loans' THEN ARRAY['lender', 'kind', 'original_cents', 'rate_pct', 'start_date', 'maturity_date', 'payment_cents', 'prepayment', 'balance_cents', 'balance_on'] || CASE WHEN p_update THEN '{}'::text[] ELSE ARRAY['id', 'property_id', 'entity_id', 'covers_several', 'notes'] END
+    WHEN 'property_insurance_policies' THEN ARRAY['carrier', 'kind', 'policy_last4', 'starts_on', 'ends_on', 'premium_cents', 'limits_note', 'deductible_note'] || CASE WHEN p_update THEN '{}'::text[] ELSE ARRAY['id', 'property_id', 'entity_id', 'covers_several', 'notes'] END
+    WHEN 'property_tax_bills' THEN ARRAY['parcel', 'assessed_cents', 'tax_cents', 'due_on'] || CASE WHEN p_update THEN '{}'::text[] ELSE ARRAY['id', 'property_id', 'covers_several', 'tax_year', 'notes'] END
+    WHEN 'property_record_links' THEN CASE WHEN p_update THEN NULL ELSE ARRAY['id', 'property_id', 'policy_id', 'loan_id', 'tax_bill_id'] END
+    WHEN 'record_questions' THEN CASE WHEN p_update THEN NULL
+      ELSE ARRAY['id', 'record_table', 'record_id', 'conflict_key', 'field', 'label', 'question', 'value_used', 'choices', 'why_used', 'money_at_stake', 'key_date', 'confirmed_at', 'confirmed_by', 'answer'] END
   END
 $$;
 
@@ -175,7 +216,7 @@ DECLARE
   v_all TEXT := '';
 BEGIN
   FOREACH t IN ARRAY ARRAY['gl_entities', 'company_details', 'properties', 'property_facts', 'units', 'tenants', 'leases', 'lease_rent_schedule', 'lease_recurring_charges', 'lease_concessions',
-    'lease_provisions', 'lease_amendments', 'lease_critical_dates', 'renewals', 'balance_forwards', 'vendors', 'property_loans', 'property_insurance_policies', 'property_tax_bills'] LOOP
+    'lease_provisions', 'lease_amendments', 'lease_critical_dates', 'renewals', 'balance_forwards', 'vendors', 'property_loans', 'property_insurance_policies', 'property_tax_bills', 'property_record_links', 'record_questions'] LOOP
     -- Hash of each row, then of the hashes in order, so column order and row order cannot matter.
     EXECUTE pg_catalog.format('SELECT pg_catalog.md5(coalesce(pg_catalog.string_agg(h, '''' ORDER BY h), '''')) FROM (SELECT pg_catalog.md5(pg_catalog.to_jsonb(x)::text) AS h FROM public.%I x) r', t) INTO v_one;
     v_all := v_all || v_one;
@@ -215,7 +256,7 @@ BEGIN
 
   -- Other writers wait until this load is done or refused. Readers do not.
   LOCK TABLE gl_entities, properties, units, tenants, leases, lease_rent_schedule, lease_recurring_charges, lease_concessions, lease_provisions, lease_amendments, lease_critical_dates, renewals, balance_forwards,
-    vendors, company_details, property_facts, property_loans, property_insurance_policies, property_tax_bills IN SHARE ROW EXCLUSIVE MODE;
+    vendors, company_details, property_facts, property_loans, property_insurance_policies, property_tax_bills, property_record_links IN SHARE ROW EXCLUSIVE MODE;
   IF company_load_state() <> p->>'state' THEN
     RAISE EXCEPTION 'company data: something in the app changed while this was being prepared. Nothing was loaded. Check the preview again.' USING ERRCODE = 'unique_violation';
   END IF;
@@ -264,6 +305,16 @@ BEGIN
       FROM jsonb_array_elements(p->'items') i;
   RETURN jsonb_build_object('load_id', v_load, 'added', v_added, 'changed', v_changed);
 END;
+$$;
+
+-- The properties a record covers, by name: its own one, or each it is linked to.
+CREATE OR REPLACE FUNCTION property_record_names(p_property UUID, p_policy UUID, p_loan UUID, p_tax UUID) RETURNS TEXT
+LANGUAGE sql STABLE
+SET search_path = public, pg_temp
+AS $$
+  SELECT CASE WHEN p_property IS NOT NULL THEN (SELECT p.name FROM properties p WHERE p.id = p_property)
+    ELSE (SELECT string_agg(p.name, '; ' ORDER BY p.name) FROM property_record_links l JOIN properties p ON p.id = l.property_id
+           WHERE l.policy_id = p_policy OR l.loan_id = p_loan OR l.tax_bill_id = p_tax) END
 $$;
 
 -- ── Critical dates ─────────────────────────────────────────────────────────────────────────────
@@ -340,31 +391,29 @@ WITH due AS (
   UNION ALL
 
   -- 0056. The party (lender, carrier) stands where a lease row shows the tenant.
-  SELECT 'loan_maturity', n.id, n.lender, coalesce(p.name, e.name), NULL, n.maturity_date, 'Loan matures', NULL
+  SELECT 'loan_maturity', n.id, n.lender, coalesce(property_record_names(n.property_id, NULL, n.id, NULL), e.name), NULL, n.maturity_date, 'Loan matures', NULL
   FROM property_loans n
-  LEFT JOIN properties p ON p.id = n.property_id
   LEFT JOIN gl_entities e ON e.id = n.entity_id
   WHERE n.paid_off_on IS NULL AND n.maturity_date BETWEEN CURRENT_DATE - 30 AND CURRENT_DATE + 180
 
   UNION ALL
 
-  SELECT 'policy_expiration', i.id, i.carrier, coalesce(p.name, e.name), NULL, i.ends_on, coalesce(i.kind || ' policy', 'Policy') || ' ends', NULL
+  SELECT 'policy_expiration', i.id, i.carrier, coalesce(property_record_names(i.property_id, i.id, NULL, NULL), e.name), NULL, i.ends_on, coalesce(i.kind || ' policy', 'Policy') || ' ends', NULL
   FROM property_insurance_policies i
-  LEFT JOIN properties p ON p.id = i.property_id
   LEFT JOIN gl_entities e ON e.id = i.entity_id
   WHERE i.ends_on BETWEEN CURRENT_DATE - 30 AND CURRENT_DATE + 90
     AND NOT EXISTS (
       SELECT 1 FROM property_insurance_policies x
-      WHERE x.id <> i.id AND x.property_id IS NOT DISTINCT FROM i.property_id AND (i.property_id IS NOT NULL OR x.entity_id = i.entity_id)
+      WHERE x.id <> i.id AND property_record_names(x.property_id, x.id, NULL, NULL) IS NOT DISTINCT FROM property_record_names(i.property_id, i.id, NULL, NULL)
+        AND (i.property_id IS NOT NULL OR i.covers_several OR x.entity_id = i.entity_id)
         AND lower(btrim(coalesce(x.kind, ''))) = lower(btrim(coalesce(i.kind, ''))) AND x.ends_on > i.ends_on
     )
 
   UNION ALL
 
-  SELECT 'property_tax_due', b.id, b.tax_year || ' property tax', p.name, NULL, b.due_on,
+  SELECT 'property_tax_due', b.id, b.tax_year || ' property tax', property_record_names(b.property_id, NULL, NULL, b.id), NULL, b.due_on,
     concat_ws(', ', 'Property tax bill due', 'parcel ' || b.parcel, '$' || to_char(b.tax_cents::numeric / 100, 'FM999,999,999,990.00')), NULL
   FROM property_tax_bills b
-  JOIN properties p ON p.id = b.property_id
   WHERE b.paid_on IS NULL AND b.due_on BETWEEN CURRENT_DATE - 30 AND CURRENT_DATE + 90
 )
 SELECT
@@ -386,24 +435,30 @@ ALTER TABLE property_facts ENABLE ROW LEVEL SECURITY;
 ALTER TABLE property_loans ENABLE ROW LEVEL SECURITY;
 ALTER TABLE property_insurance_policies ENABLE ROW LEVEL SECURITY;
 ALTER TABLE property_tax_bills ENABLE ROW LEVEL SECURITY;
+ALTER TABLE property_record_links ENABLE ROW LEVEL SECURITY;
+ALTER TABLE record_questions ENABLE ROW LEVEL SECURITY;
 ALTER TABLE company_loads ENABLE ROW LEVEL SECURITY;
 ALTER TABLE company_load_items ENABLE ROW LEVEL SECURITY;
 DO $$
 DECLARE t TEXT; f TEXT;
 BEGIN
-  FOREACH t IN ARRAY ARRAY['company_details', 'property_facts', 'property_loans', 'property_insurance_policies', 'property_tax_bills', 'company_loads', 'company_load_items'] LOOP
+  FOREACH t IN ARRAY ARRAY['company_details', 'property_facts', 'property_loans', 'property_insurance_policies', 'property_tax_bills', 'property_record_links', 'record_questions', 'company_loads', 'company_load_items'] LOOP
     EXECUTE 'REVOKE ALL ON ' || t || ' FROM PUBLIC, anon, authenticated';
     EXECUTE 'REVOKE TRIGGER, TRUNCATE, REFERENCES ON ' || t || ' FROM service_role';
     IF pg_catalog.current_setting('server_version_num')::int >= 170000 THEN EXECUTE 'REVOKE MAINTAIN ON ' || t || ' FROM service_role'; END IF;
   END LOOP;
   -- The log of what was loaded is added to, never edited.
   REVOKE UPDATE, DELETE ON company_loads, company_load_items FROM service_role;
-  FOREACH f IN ARRAY ARRAY['company_load_columns(text, boolean)', 'company_load_state()', 'apply_company_load(jsonb)'] LOOP
+  -- A question is answered, never reworded or removed.
+  REVOKE UPDATE, DELETE ON record_questions FROM service_role;
+  GRANT UPDATE (confirmed_at, confirmed_by, answer) ON record_questions TO service_role;
+  FOREACH f IN ARRAY ARRAY['property_record_names(uuid, uuid, uuid, uuid)', 'company_load_columns(text, boolean)', 'company_load_state()', 'apply_company_load(jsonb)'] LOOP
     EXECUTE 'REVOKE EXECUTE ON FUNCTION ' || f || ' FROM PUBLIC, anon, authenticated';
     EXECUTE 'GRANT EXECUTE ON FUNCTION ' || f || ' TO service_role';
   END LOOP;
 END $$;
+COMMENT ON COLUMN leases.end_date IS 'Inclusive last day. 2099-12-31 means month to month, no end agreed (server/lib/open-end.ts).';
 COMMENT ON TABLE company_load_items IS 'Where each loaded value came from. details holds what the papers said that the app has no field for.';
 
--- Rollback: DROP FUNCTION apply_company_load(jsonb), company_load_state(), company_load_columns(text, boolean); restore the
--- critical_dates view from 0041; then drop the seven tables (export them first).
+-- Rollback: DROP FUNCTION apply_company_load(jsonb), company_load_state(), company_load_columns(text, boolean), property_record_names(uuid, uuid, uuid, uuid); restore the
+-- critical_dates view from 0041; then drop the nine tables (export them first).

@@ -5,6 +5,7 @@ import { api } from '../../lib/api'
 import { useSaveMutation } from '../../lib/mutations'
 import { EntityPage, SectionCard } from '../../components/EntityPage'
 import { QueryState } from '../../components/QueryState'
+import { OpenQuestions } from '../../components/OpenQuestions'
 import { SourceList } from '../../components/SourceList'
 import { StatusBadge } from '../../components/StatusBadge'
 import { Button } from '../../components/ui/Button'
@@ -286,6 +287,7 @@ export function LeaseDetail() {
               label: 'Terms',
               content: (
                 <div className="flex flex-col gap-6">
+                <OpenQuestions table="leases" id={data.id} />
                 {(data.options ?? []).length > 0 && (
                   <div className="grid grid-cols-[repeat(auto-fill,minmax(220px,1fr))] gap-3">
                     {(data.options ?? []).map((o, i) => (
