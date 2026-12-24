@@ -1,4 +1,6 @@
 import { describe, it, expect, vi } from 'vitest'
+import { readFileSync } from 'node:fs'
+import { join } from 'node:path'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { createElement } from 'react'
 import { MemoryRouter } from 'react-router'
@@ -67,4 +69,13 @@ describe('<PortalPayNow> with a failed background refetch', () => {
     expect(html).not.toContain('all caught up')
     expect(html).toContain('Loading charges')
   })
+})
+
+it('the confirmation shows what was paid, not a total that follows the charges list', () => {
+  const source = readFileSync(join(__dirname, '../../src/portal/pages/PortalPayNow.tsx'), 'utf-8')
+  expect(source).toMatch(/setPaidCents\(totalCents\)\s*setStep\('done'\)/)
+  const start = source.indexOf("if (step === 'done')")
+  const done = source.slice(start, source.indexOf('<div className="p-6 max-w-2xl', start))
+  expect(done).toContain('formatCurrency(paidCents / 100)')
+  expect(done).not.toContain('totalCents')
 })

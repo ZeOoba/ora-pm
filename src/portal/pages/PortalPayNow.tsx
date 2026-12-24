@@ -24,6 +24,8 @@ export function PortalPayNow() {
 
   /** Set when this press found a payment that was made before: how that one stands. */
   const [earlier, setEarlier] = useState<string | null>(null)
+  /** What was paid. The total above the Pay button follows the charges list, which can reload without them. */
+  const [paidCents, setPaidCents] = useState(0)
   /** What is still processing, when the server asks whether to pay as well. */
   const [asking, setAsking] = useState<SecondPaymentError | null>(null)
 
@@ -71,6 +73,7 @@ export function PortalPayNow() {
         description: `Rent payment — ${selectedCharges.length} charge(s)`,
       }, { api: portalApi, stripe: stripePromise }, yesTo)
       setEarlier(result.deduped ? result.status : null)
+      setPaidCents(totalCents)
       setStep('done')
       qc.invalidateQueries({ queryKey: ['portal-me'] })
       qc.invalidateQueries({ queryKey: ['portal-payments'] })
@@ -107,7 +110,7 @@ export function PortalPayNow() {
   }
 
   if (step === 'done') {
-    const amount = formatCurrency(totalCents / 100)
+    const amount = formatCurrency(paidCents / 100)
     const [title, text] = earlier === null || earlier === 'pending' || earlier === 'processing'
       ? ['Payment Initiated', `${earlier === null ? '' : 'We already had this payment from your earlier try, and did not take it twice. '}Your ACH payment of ${amount} has been submitted. ACH payments typically settle in 3–5 business days. You will see the payment as "processing" in your payment history.`]
       : earlier === 'succeeded' ? ['Already Paid', `Your earlier payment of ${amount} for these charges went through. Nothing was taken now.`]
