@@ -90,10 +90,12 @@ export interface TenantMe {
   balance_forward?: { amount: number; as_of: string } | null
 }
 
-export interface Charge extends DBCharge {
+// Mirrors PORTAL_CHARGE_SELECT in server/lib/portal-data.ts.
+export interface Charge extends Pick<DBCharge, 'id' | 'lease_id' | 'type' | 'amount' | 'due_date' | 'description'> {
   leases?: { units?: { properties?: { name: string; address: string } } }
 }
 
+// Mirrors PORTAL_PAYMENT_SELECT in server/lib/portal-data.ts. No notes: those are the admin's own.
 export interface Payment {
   id: string
   lease_id: string
@@ -103,7 +105,6 @@ export interface Payment {
   stripe_status: string | null
   /** The day the bank returned a check, wire or other payment (0053). */
   returned_on?: string | null
-  notes: string | null
 }
 
 // Mirrors PORTAL_LEASE_SELECT in server/routes/portal.ts (M8): the tenant endpoint returns only
@@ -145,6 +146,13 @@ export const portalApi = {
   getDocuments: () => portalFetch<{ data: Document[] }>('/documents'),
 
   getAging: () => portalFetch<PortalAging>('/aging'),
+
+  /** The server picks the folder and the stored name; the answer goes into the certificate as storage_path. */
+  uploadCoi: (file: File) => {
+    const body = new FormData()
+    body.append('file', file)
+    return portalFetch<{ storage_path: string }>('/insurance/file', { method: 'POST', body })
+  },
 
   setAutopay: (lease_id: string, enabled: boolean, payment_method_id?: string) =>
     portalFetch<{ autopay_enabled: boolean }>('/autopay', {

@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import type { Charge, Lease } from '../../src/portal/lib/portal-api'
+import type { Charge, Lease, Payment } from '../../src/portal/lib/portal-api'
 
 // Regression guard for the 2026-07-16 audit finding #7 (re-confirmed by REFUTE pass 2026-07-18):
 // portal-api.ts hand-rolled Charge/Lease interfaces that diverged from the real Supabase schema
@@ -12,24 +12,27 @@ import type { Charge, Lease } from '../../src/portal/lib/portal-api'
 // a real one, `tsc --noEmit` fails on this file (excess/missing property checks on the object
 // literals below), independent of any runtime harness.
 describe('portal-api Charge/Lease — schema-derived, no reintroduced field drift', () => {
-  it('Charge accepts only real charges-table columns (no charge_type, no status)', () => {
+  // Since 2026-12-23 it is also a Pick of the fields the portal endpoint sends (PORTAL_CHARGE_SELECT).
+  it('Charge accepts only the charges columns the portal endpoint returns (no charge_type, no status)', () => {
     const charge: Charge = {
       id: 'c1',
       lease_id: 'l1',
-      charge_date: '2026-07-01',
       due_date: '2026-07-01',
-      period_start: '2026-07-01',
-      period_end: '2026-07-31',
       type: 'rent',
       amount: 3000,
       description: null,
-      source: 'auto',
-      idempotency_key: null,
-      created_at: '2026-07-01T00:00:00Z',
-      voided_at: null,
-      void_reason: null,
     }
     expect(charge.type).toBe('rent')
+    // @ts-expect-error billing internals are not part of the tenant projection
+    const withKey: Charge = { ...charge, idempotency_key: 'k' }
+    expect(withKey.id).toBe('c1')
+  })
+
+  it('Payment has no notes: those are the admin\'s own', () => {
+    const payment: Payment = { id: 'p1', lease_id: 'l1', amount: 100, payment_date: '2026-07-01', stripe_status: null, returned_on: null }
+    // @ts-expect-error internal payment notes are not part of the tenant projection
+    const withNotes: Payment = { ...payment, notes: 'internal' }
+    expect(withNotes.id).toBe('p1')
   })
 
   // M8 (2026-11-08): the portal Lease type is the tenant-safe projection the server returns

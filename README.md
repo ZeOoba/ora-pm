@@ -94,7 +94,7 @@ flowchart TB
 
 **Colour key:** purple person or trigger · blue code · green data · grey external service · amber check · red blocked.
 
-The browser talks to Supabase directly only to sign in, manage MFA and upload insurance certificates, and the portal sends payment details straight to Stripe. Everything else goes through the API. The Pages Functions entry in [`functions/api/`](functions/api/) hands every `/api/*` request to the app assembled in [`server/index.ts`](server/index.ts). The IIF file is downloaded by an admin and imported into QuickBooks by hand.
+The browser talks to Supabase directly only to sign in and manage MFA, and the portal sends payment details straight to Stripe. Everything else goes through the API. The Pages Functions entry in [`functions/api/`](functions/api/) hands every `/api/*` request to the app assembled in [`server/index.ts`](server/index.ts). The IIF file is downloaded by an admin and imported into QuickBooks by hand.
 
 ## How it works
 
@@ -163,7 +163,7 @@ A request that fails a credential check is refused. `/api/health`, not drawn, is
 | `/api/search` | `search.ts` | Global search |
 | `/api/cron` | `cron.ts` | `monthly-billing`, `critical-dates-alerts` (+ `/ack`), `delinquency-check`, `maintenance-schedules` |
 | `/api/stripe`, `/api/webhooks` | `stripe.ts`, `webhook.ts` | Tenant customer, setup intent, payment intent; `POST /webhooks/stripe` |
-| `/api/portal`, `/api/portal/insurance` | `portal.ts`, `portal-insurance.ts` | `/me`, `/charges`, `/payments`, `/lease`, `/aging`, `/documents`, `PATCH /autopay`; certificate metadata |
+| `/api/portal`, `/api/portal/insurance` | `portal.ts`, `portal-insurance.ts` | `/me`, `/charges`, `/payments`, `/lease`, `/aging`, `/documents`, `PATCH /autopay`; certificate file (`/insurance/file`, 10 MB, PDF/JPG/PNG) and details |
 | `/api/admin` | `portal-auth.ts` | Tenant portal invite and revoke access |
 
 </details>
@@ -523,7 +523,7 @@ If a scheduled call does fire in the gap, it fails loudly (`401`) and posts noth
 
 ## Security and operational notes
 
-- **Tenant isolation is enforced in the API.** Every `/api/portal` and `/api/stripe` handler first resolves the caller's own tenant by `auth_user_id`, then scopes its queries to it. The API uses the service-role key, so RLS policies cover direct client access instead; the portal's insurance-certificate upload to Storage is the one live direct path. Details: [`supabase/migrations/README.md`](supabase/migrations/README.md).
+- **Tenant isolation is enforced in the API.** Every `/api/portal` and `/api/stripe` handler first resolves the caller's own tenant by `auth_user_id`, then scopes its queries to it. The API uses the service-role key, so RLS policies cover direct client access instead, which nothing uses today. Details: [`supabase/migrations/README.md`](supabase/migrations/README.md).
 - **Admin access** requires a confirmed email on the `ADMIN_EMAILS` exact-match allowlist (not a domain suffix) that does not also resolve to a tenant record. The allowlist is the sole authority for access; roles (`owner`, `manager`, `bookkeeper`, `viewer`) are recorded on each request.
 - **Admin MFA:** admins complete a TOTP step on every session. With `ADMIN_MFA_REQUIRED=true`, an admin who has not enrolled gets 403 `mfa_enrollment_required`.
 - **Adding an admin:** create the Supabase Auth user; have them sign in at `/login` and enroll an authenticator; confirm the enrollment with them out of band; only then re-set the full `ADMIN_EMAILS` list with `wrangler pages secret put ADMIN_EMAILS` (it overwrites, it does not append).

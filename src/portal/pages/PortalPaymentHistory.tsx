@@ -39,7 +39,6 @@ export function PortalPaymentHistory() {
                   <th className="text-left px-4 py-3 font-medium text-navy">Date</th>
                   <th className="text-left px-4 py-3 font-medium text-navy">Amount</th>
                   <th className="text-left px-4 py-3 font-medium text-navy">Status</th>
-                  <th className="text-left px-4 py-3 font-medium text-navy">Notes</th>
                 </tr>
               </thead>
               <tbody>
@@ -55,7 +54,6 @@ export function PortalPaymentHistory() {
                         </span>
                         {p.returned_on && <p className="mt-1 text-xs text-status-danger">Returned by the bank on {formatDate(p.returned_on)}. This amount is due again.</p>}
                       </td>
-                      <td className="px-4 py-3 text-status-neutral text-xs">{p.notes ?? '—'}</td>
                     </tr>
                   )
                 })}

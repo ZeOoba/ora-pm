@@ -1,8 +1,7 @@
 // server/lib/coi-file-name.ts
 //
 // The one rule for a COI file name inside insurance-certs/<tenants.id>/ (OI-083), shared by the
-// API (POST /api/portal/insurance checks it) and the portal (PortalInsurance.tsx uploads under it).
-// Pure, no imports, so the client bundle can use it.
+// two routes in server/routes/portal-insurance.ts: POST /file names the upload, POST / checks the path.
 //
 // The alphabet is Supabase Storage's own object-key alphabet minus '?', and excludes '%' / '#', so a
 // stored path cannot later decode or parse into a different key when it is put into a signed-URL
