@@ -170,6 +170,11 @@ const TENANT_FILLED = {
   contact_name: 'Jane Smith',
   contact_email: 'jane@acmelogistics.example',
   contact_phone: '614-555-0142',
+  legal_name: 'Acme Logistics LLC',
+  dba: 'Acme',
+  notice_address: '1 Main St\nSampletown, OH 43000',
+  billing_address: 'PO Box 1',
+  guarantor_name: 'Pat Example',
   notes: 'Net 10 on CAM true-ups',
 }
 
@@ -178,6 +183,11 @@ const TENANT_BLANK = {
   contact_name: null,
   contact_email: null,
   contact_phone: null,
+  legal_name: null,
+  dba: null,
+  notice_address: null,
+  billing_address: null,
+  guarantor_name: null,
   notes: null,
 }
 
@@ -318,14 +328,14 @@ const root = join(__dirname, '../..')
 
 function sentKeys(componentPath: string): string[] {
   const src = readFileSync(join(root, componentPath), 'utf-8')
-  const block = src.match(/mutation\.mutate\(\{([\s\S]*?)\}\)/)
+  const block = src.match(/mutation\.mutate\(\{([\s\S]*?)\}\)/) ?? src.match(/^ {2}return \{([\s\S]*?)^ {2}\}/m)
   expect(block, `mutation.mutate({...}) payload not found in ${componentPath}`).not.toBeNull()
   return [...block![1].matchAll(/^\s*([a-z_]+):/gm)].map(m => m[1]).sort()
 }
 
 function tableColumns(table: string): Set<string> {
   const cols = new Set<string>()
-  for (const file of ['0001_core_entities.sql', '0002_financial_tables.sql', '0011_appsec_idempotency_and_scale.sql', '0015_payments_idempotency_key.sql', '0021_cam_proportionate_share_base_year.sql']) {
+  for (const file of ['0001_core_entities.sql', '0002_financial_tables.sql', '0011_appsec_idempotency_and_scale.sql', '0015_payments_idempotency_key.sql', '0020_lease_abstraction.sql', '0021_cam_proportionate_share_base_year.sql']) {
     const sql = readFileSync(join(root, 'supabase/migrations', file), 'utf-8')
     const create = sql.match(new RegExp(`CREATE TABLE ${table} \\(([\\s\\S]*?)\\n\\);`))
     if (create) for (const m of create[1].matchAll(/^\s*([a-z_]+)\s+[A-Z]/gm)) cols.add(m[1])
@@ -337,7 +347,7 @@ function tableColumns(table: string): Set<string> {
 
 describe.each([
   { name: 'Property', schema: PropertyInsertSchema, component: 'src/pages/properties/PropertyForm.tsx', table: 'properties' },
-  { name: 'Tenant', schema: TenantInsertSchema, component: 'src/pages/tenants/TenantForm.tsx', table: 'tenants' },
+  { name: 'Tenant', schema: TenantInsertSchema, component: 'src/pages/tenants/tenant-form-helpers.ts', table: 'tenants' },
   { name: 'Payment', schema: PaymentInsertSchema, component: 'src/pages/payments/PaymentsList.tsx', table: 'payments' },
 ])('$name field drift guard', ({ schema, component, table }) => {
   const schemaKeys = Object.keys(schema.shape).sort()

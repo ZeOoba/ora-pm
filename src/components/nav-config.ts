@@ -29,6 +29,7 @@ import {
   FileCheck2,
   FolderInput,
   GitCompare,
+  ListChecks,
   Vault,
   Wrench,
   type LucideIcon,
@@ -57,6 +58,7 @@ export const NAV_GROUPS: NavGroup[] = [
       { to: '/rent-roll', label: 'Rent roll', icon: ScrollText },
       { to: '/insurance', label: 'Insurance', icon: ShieldCheck },
       { to: '/company-data', label: 'Load company data', icon: FolderInput },
+      { to: '/data-health', label: 'Data health', icon: ListChecks },
     ],
   },
   {

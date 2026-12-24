@@ -147,7 +147,8 @@ for (const width of [1280, 375]) {
     const button = root.getByRole('button', { name }).first()
     await button.click({ timeout: 3_000 }).catch(async () => {
       await page.mouse.move(0, 0)
-      await page.locator('[data-sonner-toast]').first().waitFor({ state: 'detached', timeout: 15_000 }).catch(() => {})
+      // All of them: with two up, the second lies over the button after the first has gone.
+      await page.waitForFunction(() => !document.querySelector('[data-sonner-toast]'), null, { timeout: 15_000 }).catch(() => {})
       await button.click()
     })
   }

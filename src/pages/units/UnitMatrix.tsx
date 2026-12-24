@@ -1,11 +1,11 @@
 import { useQuery } from '@tanstack/react-query'
 import { api } from '../../lib/api'
-import { StatusBadge } from '../../components/StatusBadge'
 import { QueryState } from '../../components/QueryState'
 import { EmptyState } from '../../components/ui/EmptyState'
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '../../components/ui/table'
 import { formatSF } from '../../lib/format'
 import type { Unit } from '../../types'
+import { UnitStatusSelect } from './UnitStatusSelect'
 
 export function UnitMatrix({ propertyId }: { propertyId: string }) {
   const query = useQuery({
@@ -36,7 +36,7 @@ export function UnitMatrix({ propertyId }: { propertyId: string }) {
                 <TableCell className="font-medium text-navy">{u.suite}</TableCell>
                 <TableCell className="text-status-neutral">{u.floor ?? '—'}</TableCell>
                 <TableCell className="font-mono">{formatSF(u.sf)}</TableCell>
-                <TableCell><StatusBadge status={u.status} /></TableCell>
+                <TableCell><UnitStatusSelect unit={u} /></TableCell>
               </TableRow>
             ))}
           </TableBody>

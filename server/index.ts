@@ -37,6 +37,7 @@ import { compareRouter } from './routes/compare'
 import { closeRouter } from './routes/close'
 import { workOrdersRouter } from './routes/work-orders'
 import { vendorsRouter } from './routes/vendors'
+import { dataHealthRouter } from './routes/data-health'
 import { companyDataRouter } from './routes/company-data'
 import { propertyRecordsRouter } from './routes/property-records'
 import { errorHandlerMiddleware } from './middleware/error-handler'
@@ -185,6 +186,7 @@ export function createApp() {
   app.route('/api/vendors', vendorsRouter)
   app.route('/api/company-data', companyDataRouter)
   app.route('/api/property-records', propertyRecordsRouter)
+  app.route('/api/data-health', dataHealthRouter)
   app.route('/api/stripe', stripeRouter)
   app.route('/api/admin', portalAuthRouter)
   app.route('/api/portal', portalRouter)

@@ -56,6 +56,7 @@ const ClosePage = lazy(() => import('./pages/close/ClosePage').then((m) => ({ de
 const WorkOrdersPage = lazy(() => import('./pages/work-orders/WorkOrdersPage').then((m) => ({ default: m.WorkOrdersPage })))
 const VendorsPage = lazy(() => import('./pages/vendors/VendorsPage').then((m) => ({ default: m.VendorsPage })))
 const CompanyDataPage = lazy(() => import('./pages/company-data/CompanyDataPage').then((m) => ({ default: m.CompanyDataPage })))
+const DataHealthPage = lazy(() => import('./pages/data-health/DataHealthPage').then((m) => ({ default: m.DataHealthPage })))
 const StyleGuide = lazy(() => import('./pages/StyleGuide').then((m) => ({ default: m.StyleGuide })))
 
 // Layout is route glue local to this file; `router` (a non-component export) is the real export,
@@ -111,6 +112,7 @@ export const router = createBrowserRouter([
   { path: '/work-orders', errorElement: <RouteError />, element: <Layout><WorkOrdersPage /></Layout> },
   { path: '/vendors', errorElement: <RouteError />, element: <Layout><VendorsPage /></Layout> },
   { path: '/company-data', errorElement: <RouteError />, element: <Layout><CompanyDataPage /></Layout> },
+  { path: '/data-health', errorElement: <RouteError />, element: <Layout><DataHealthPage /></Layout> },
   { path: '/payments',  errorElement: <RouteError />, element: <Layout><PaymentsList /></Layout> },
   { path: '/cam',       errorElement: <RouteError />, element: <Layout><CAMList /></Layout> },
   { path: '/expenses',  errorElement: <RouteError />, element: <Layout><ExpensesList /></Layout> },

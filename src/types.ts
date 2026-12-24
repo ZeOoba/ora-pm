@@ -36,6 +36,7 @@ export interface Unit {
 export interface Tenant {
   id: string; name: string; contact_name: string | null; contact_email: string | null
   contact_phone: string | null; auth_user_id: string | null; stripe_customer_id: string | null
+  legal_name?: string | null; dba?: string | null; notice_address?: string | null; billing_address?: string | null; guarantor_name?: string | null
   notes: string | null; created_at: string
 }
 
