@@ -21,6 +21,7 @@ import {
   ReceiptText,
   ScrollText,
   ShieldCheck,
+  UserCog,
   Users,
   Wallet,
   CalendarCheck2,
@@ -29,6 +30,7 @@ import {
   FileCheck2,
   FolderInput,
   GitCompare,
+  History,
   ListChecks,
   Vault,
   Wrench,
@@ -105,6 +107,13 @@ export const NAV_GROUPS: NavGroup[] = [
       { to: '/books/ar-posting', label: 'AR posting', icon: BookCheck },
       { to: '/books/balance-forward', label: 'Balance forward', icon: ArrowRightLeft },
       { to: '/exports', label: 'QB export', icon: Download },
+    ],
+  },
+  {
+    heading: 'Control',
+    items: [
+      { to: '/history', label: 'Change history', icon: History },
+      { to: '/team', label: 'Team', icon: UserCog },
     ],
   },
 ]

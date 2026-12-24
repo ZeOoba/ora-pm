@@ -19,6 +19,7 @@ import { leaseRowsOf } from './property-leases'
 import { StackingPlan } from '../portfolio/StackingPlan'
 import { stackingPlan, walt } from '../portfolio/portfolio-derive'
 import { compactMoney, computeVitals, pastDue, type ArAgingLeaseRow } from '../today/today-queue'
+import { HistoryTable } from '../history/HistoryTable'
 import type { AgingTotals } from '../ar/ar-aging-view'
 import type { MonthlyIncomeStatementResponse } from '../../lib/report-types'
 import type { QueryLike } from '../../components/query-state'
@@ -290,6 +291,7 @@ export function PropertyDetail() {
                 </QueryState>
               ),
             },
+            { value: 'history', label: 'History', content: <HistoryTable recordId={id!} /> },
           ]}
         />
       )}

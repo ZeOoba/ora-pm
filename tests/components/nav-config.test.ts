@@ -9,8 +9,8 @@ const routerSrc = readFileSync(join(__dirname, '../../src/router.tsx'), 'utf-8')
 const ROUTE_PATHS = new Set([...routerSrc.matchAll(/path:\s*'([^']+)'/g)].map((m) => m[1]))
 
 describe('nav-config', () => {
-  it('follows the prototype IA: Today, then Portfolio · Leasing · Maintenance · Money · Books', () => {
-    expect(NAV_GROUPS.map((g) => g.heading)).toEqual([undefined, 'Portfolio', 'Leasing', 'Maintenance', 'Money', 'Books'])
+  it('follows the prototype IA: Today, then Portfolio · Leasing · Maintenance · Money · Books · Control', () => {
+    expect(NAV_GROUPS.map((g) => g.heading)).toEqual([undefined, 'Portfolio', 'Leasing', 'Maintenance', 'Money', 'Books', 'Control'])
     expect(NAV_GROUPS[0].items).toEqual([expect.objectContaining({ to: '/', label: 'Today' })])
   })
 

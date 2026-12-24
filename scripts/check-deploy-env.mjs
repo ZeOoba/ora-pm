@@ -42,6 +42,7 @@ export const RUNTIME_ENV = {
   CRON_SECRET: 'required', // cron auth fails closed without it
   ADMIN_EMAILS: 'required', // admin-auth.ts 503s every admin route without it (OI-036)
   ADMIN_MFA_REQUIRED: 'optional', // 'true' = every admin needs an aal2 (TOTP) session; unset = only enrolled admins (audit 2026-12-10 #2)
+  ADMIN_ROLES_ENFORCED: 'optional', // on = roles decide what each admin may do; unset = every admin may do everything. Hand out roles on /team first
   CONFIDENTIAL_TERMS: 'required', // intake.ts 503s lease intake without it
   ANTHROPIC_API_KEY: 'required', // intake.ts 501s lease extraction without it
   STRIPE_SECRET_KEY: 'deferred', // tenant payments / autopay — pre-launch

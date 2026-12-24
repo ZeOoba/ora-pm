@@ -1,6 +1,7 @@
 import { Hono } from 'hono'
 import { cors } from 'hono/cors'
 import { adminAuthMiddleware } from './middleware/admin-auth'
+import { adminRoleMiddleware } from './middleware/admin-role'
 import { propertiesRouter } from './routes/properties'
 import { unitsRouter } from './routes/units'
 import { tenantsRouter } from './routes/tenants'
@@ -38,6 +39,8 @@ import { closeRouter } from './routes/close'
 import { workOrdersRouter } from './routes/work-orders'
 import { vendorsRouter } from './routes/vendors'
 import { dataHealthRouter } from './routes/data-health'
+import { teamRouter } from './routes/team'
+import { historyRouter } from './routes/history'
 import { companyDataRouter } from './routes/company-data'
 import { propertyRecordsRouter } from './routes/property-records'
 import { errorHandlerMiddleware } from './middleware/error-handler'
@@ -71,6 +74,7 @@ export interface Env {
   CONFIDENTIAL_TERMS?: string  // comma-separated denylist; never commit real terms
   INTAKE_MODEL?: string        // optional override for the lease-intake extraction model
   ADMIN_EMAILS?: string        // comma-separated exact-match admin allowlist (OI-036); see admin-auth.ts
+  ADMIN_ROLES_ENFORCED?: string // on = each admin may do only what their role allows (middleware/admin-role.ts). Unset = off
   GL_PERIOD_LOCK_EMAILS?: string // comma-separated: who may lock a GL period (B8). Unset = nobody (fail-closed)
   CRIT_ALERT_RECIPIENTS?: string
   SUBREQUEST_LIMIT?: string      // outgoing calls one request may make (call-budget.ts). Unset = 50, Cloudflare's Free plan
@@ -127,6 +131,12 @@ export function createApp() {
   app.use('/api/*', async (c, next) => {
     if (isAdminExempt(c.req.path)) return next()
     return adminAuthMiddleware(c as unknown as Parameters<typeof adminAuthMiddleware>[0], next)
+  })
+
+  // What this admin's role allows (server/lib/admin-permissions.ts). Does nothing until ADMIN_ROLES_ENFORCED is on.
+  app.use('/api/*', async (c, next) => {
+    if (isAdminExempt(c.req.path)) return next()
+    return adminRoleMiddleware(c as unknown as Parameters<typeof adminRoleMiddleware>[0], next)
   })
 
   // OI-038 remainder: generic abuse-protection cap on every admin-gated
@@ -187,6 +197,8 @@ export function createApp() {
   app.route('/api/company-data', companyDataRouter)
   app.route('/api/property-records', propertyRecordsRouter)
   app.route('/api/data-health', dataHealthRouter)
+  app.route('/api/team', teamRouter)
+  app.route('/api/history', historyRouter)
   app.route('/api/stripe', stripeRouter)
   app.route('/api/admin', portalAuthRouter)
   app.route('/api/portal', portalRouter)

@@ -57,6 +57,7 @@ Read `supabase/migrations/README.md` first.
 
 - **RLS does not protect API requests.** The API uses the service-role key, which bypasses it. Every portal and Stripe handler must first resolve the caller's tenant by `auth_user_id`, then scope each query to that tenant. Never trust a `tenant_id` or `lease_id` from the client.
 - New `/api/*` routes require an admin by default. Do not add to `ADMIN_EXEMPT` (`server/index.ts`) unless the route authenticates itself.
+- A new route that changes something needs a rule in `server/lib/admin-permissions.ts` saying which roles may use it. Until then only owners can, and a test fails.
 - Keep the webhook route mounted before CORS. Stripe signature checks need the raw body.
 - Lease intake fails closed. Keep the confidential-term scans before and after extraction, and never send PDF bytes to the model.
 - The default model id lives only in `server/lib/models.ts`.
