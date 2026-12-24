@@ -19,31 +19,18 @@ import type { SupabaseClient } from '@supabase/supabase-js'
 // The table-level policies (0004) currently have no known live caller: as of
 // this task, no `supabase-js` client in src/** calls `.from(<table>)`
 // directly (grep confirms it — admin and portal frontends only use
-// `supabase.auth.*` and, in one case, `supabase.storage.*`). If a direct
+// `supabase.auth.*`). If a direct
 // PostgREST client is added later, those policies are what stops it from
 // reading another tenant's rows — until then they're inert-but-correct.
 //
-// The storage-level policies (0008) are NOT hypothetical: src/portal/pages/
-// PortalInsurance.tsx uploads COI files with `portalSupabase.storage
-// .from('insurance-certs').upload(...)` — a direct Supabase Storage call
-// using the anon key + the tenant's own JWT, bypassing this API. RLS is the
-// only thing that can scope that upload to the caller's own folder.
-// FINDING (not fixed here — out of scope, report only): that upload path is
-// built from `session.user.id` (the auth.users id, i.e. `tenants.auth_user_id`),
-// but `tenant_upload_insurance`'s WITH CHECK matches the folder against
-// `t.id` (the tenants table's own primary key) — see
-// supabase/migrations/0008_storage_rls.sql:14. Those are different UUIDs
-// (tenants.id is a separate gen_random_uuid(), not auth_user_id — see
-// supabase/migrations/0001_core_entities.sql:31,36). Whether this means
-// every real upload through this path currently fails RLS, or the policy
-// was never actually applied to prod (see the note on 0008 below) and so
-// isn't being checked at all, is unverified from the repo alone — resolve
-// it as part of the manual scripts/verify-rls.sql check, not by guessing
-// here.
+// The storage-level policies (0008) are in the same position since 2026-12-23. The
+// portal used to upload COI files straight to Storage with the tenant's own JWT,
+// and tenant_upload_insurance refused every one: its check reads `tenants`, which
+// a tenant cannot see (RLS on, no policy: 0013). POST /api/portal/insurance/file
+// (server/routes/portal-insurance.ts) now stores the file with the service role.
 //
 // The PRIMARY, currently-load-bearing tenant-isolation control for
-// everything that goes through this API (which is everything except that one
-// direct storage upload above) is the
+// everything that goes through this API is the
 // per-route guard pattern in server/routes/portal.ts and
 // server/routes/stripe.ts: every handler resolves the caller's own tenant
 // row via `.eq('auth_user_id', <jwt-derived userId>)` BEFORE issuing any

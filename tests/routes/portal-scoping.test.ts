@@ -205,6 +205,15 @@ describe('portal-scoping scanner — real route source (OI-048)', () => {
     }
   })
 
+  it('every portal-insurance.ts handler resolves the tenant via the auth_user_id guard before any other table query', () => {
+    const handlers = extractHandlers(readRoute('portal-insurance.ts'), 'portalInsuranceRouter')
+    expect(handlers.length).toBe(2)
+    for (const h of handlers) {
+      const result = checkHandlerGuard(h.body)
+      expect(result.ok, `portalInsuranceRouter.${h.method}('${h.path}'): ${result.reason}`).toBe(true)
+    }
+  })
+
   it('every stripe.ts handler resolves the tenant via the auth_user_id guard before any other table query', () => {
     const source = readRoute('stripe.ts')
     const handlers = extractHandlers(source, 'stripeRouter')

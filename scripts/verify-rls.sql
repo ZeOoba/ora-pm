@@ -15,17 +15,10 @@
 -- runner — so whether its policies exist in any given environment is
 -- otherwise unverifiable from the repo alone.
 --
--- SEPARATE finding this script does NOT check (policy existence != policy
--- correctness): src/portal/pages/PortalInsurance.tsx uploads COI files
--- straight to Supabase Storage via a direct `supabase-js` client (anon key +
--- tenant JWT), to path `${session.user.id}/${file.name}` — but the
--- `tenant_upload_insurance` WITH CHECK below matches the folder against
--- `tenants.id`, not `auth.users.id`/`session.user.id` (those are different
--- UUIDs — see server/db/client.ts's comment block and
--- supabase/migrations/README.md for the full writeup). If this policy DOES
--- exist per the query below, that mismatch means real uploads through that
--- page are worth testing end-to-end, not just confirming the policy is
--- present.
+-- Policy existence is not policy correctness: `tenant_upload_insurance` refuses
+-- every tenant, because its check reads `tenants`, which a tenant cannot see.
+-- Nothing depends on it: certificates go through POST /api/portal/insurance/file
+-- (service role). See supabase/migrations/README.md.
 --
 -- Expected result set — this is the SAME claim set locked down by
 -- tests/db/rls-inventory.test.ts's EXPECTED_MANIFEST. If you change one,

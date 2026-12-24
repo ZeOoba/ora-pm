@@ -5,7 +5,6 @@ import { portalApi } from '../lib/portal-api'
 import { Button } from '../../components/ui/Button'
 import { Card } from '../../components/ui/Card'
 import { QueryState } from '../../components/QueryState'
-import { toSafeCoiFileName } from '../../../server/lib/coi-file-name'
 
 export function PortalInsurance() {
   const [form, setForm] = useState({
@@ -21,18 +20,13 @@ export function PortalInsurance() {
   const [errorMsg, setErrorMsg] = useState('')
   const qc = useQueryClient()
 
-  // OI-071: the storage RLS policy (tenant_upload_insurance, migration 0008)
-  // keys the folder on public.tenants.id — NOT the Supabase auth user id
-  // (session.user.id), which is a different uuid. Same query PortalPayNow and
-  // PortalDashboard use.
   const meQuery = useQuery({ queryKey: ['portal-me'], queryFn: portalApi.getMe })
   const { data: meData } = meQuery
 
   async function handleSubmit(e: React.FormEvent) {
     e.preventDefault()
 
-    const tenantId = meData?.tenant.id
-    if (!tenantId) { setStatus('error'); setErrorMsg('Your account details are still loading — try again in a moment.'); return }
+    if (!meData?.tenant) { setStatus('error'); setErrorMsg('Your account details are still loading — try again in a moment.'); return }
 
     setStatus('uploading')
     setErrorMsg('')
@@ -40,22 +34,9 @@ export function PortalInsurance() {
     const { data: { session } } = await portalSupabase.auth.getSession()
     if (!session) { setStatus('error'); setErrorMsg('Not authenticated'); return }
 
-    let storagePath: string | null = null
-
-    if (file) {
-      // OI-083: upload under the same file-name rule POST /api/portal/insurance enforces, so a name
-      // like "coi?.pdf" can't upload and then be refused, leaving an orphaned object.
-      const fileName = `${tenantId}/${toSafeCoiFileName(file.name)}`
-
-      const { error: uploadErr } = await portalSupabase.storage
-        .from('insurance-certs')
-        .upload(fileName, file, { upsert: true })
-
-      if (uploadErr) { setStatus('error'); setErrorMsg(uploadErr.message); return }
-      storagePath = fileName
-    }
-
     try {
+      // Through the API, never straight to Storage: the server picks the folder and checks the file.
+      const storagePath = file ? (await portalApi.uploadCoi(file)).storage_path : null
       const res = await fetch('/api/portal/insurance', {
         method: 'POST',
         headers: {
@@ -172,10 +153,10 @@ export function PortalInsurance() {
         </div>
 
         <div>
-          <label className="block text-sm font-medium text-navy mb-1">Upload COI (PDF)</label>
+          <label className="block text-sm font-medium text-navy mb-1">Upload COI (PDF, JPG or PNG, up to 10 MB)</label>
           <input
             type="file"
-            accept=".pdf,.jpg,.png"
+            accept=".pdf,.jpg,.jpeg,.png"
             onChange={e => setFile(e.target.files?.[0] ?? null)}
             className="w-full text-sm text-status-neutral"
           />

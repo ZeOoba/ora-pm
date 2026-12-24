@@ -178,6 +178,16 @@ describe('DELETE /api/admin/tenants/:id/revoke-access', () => {
     expect(mockDeleteUser).toHaveBeenCalledWith('existing_auth_id')
   })
 
+  it('ends in a 500 and keeps the login when the link cannot be cleared', async () => {
+    mockFrom.mockReturnValue(mockTenantsTable({ data: { auth_user_id: 'existing_auth_id' }, error: null }, {
+      update: vi.fn().mockReturnValue({ eq: vi.fn().mockResolvedValue({ error: { message: 'relation tenants is locked' } }) }),
+    }))
+    const res = await app.request('/api/admin/tenants/tenant_1/revoke-access', { method: 'DELETE', headers: AUTH }, env)
+    expect(res.status).toBe(500)
+    expect(await res.json()).toEqual({ error: 'Failed to revoke portal access' })
+    expect(mockDeleteUser).not.toHaveBeenCalled()
+  })
+
   it('returns 404 if tenant has no portal access to revoke', async () => {
     mockFrom.mockReturnValue(mockTenantsTable({ data: { auth_user_id: null }, error: null }))
 
@@ -188,9 +198,9 @@ describe('DELETE /api/admin/tenants/:id/revoke-access', () => {
     expect(res.status).toBe(404)
   })
 
-  // OI-063 (OI-042's self-flagged 5-file gap): the delete call's error was
-  // returned raw (deleteErr.message) to the client. Fixed via dbError().
-  it('returns a generic 500 message, never the raw Supabase Auth error, if deleteUser fails', async () => {
+  // The link is already cleared when deleteUser runs, so access has ended either way (real foreign key:
+  // tests/portal/portal-boundary.test.ts). OI-063 still holds: the raw Auth error never reaches the client.
+  it('reports the leftover login, never the raw Supabase Auth error, if deleteUser fails', async () => {
     mockFrom.mockReturnValue(mockTenantsTable({ data: { auth_user_id: 'existing_auth_id' }, error: null }))
     mockDeleteUser.mockResolvedValue({
       data: null,
@@ -201,10 +211,10 @@ describe('DELETE /api/admin/tenants/:id/revoke-access', () => {
       method: 'DELETE',
       headers: AUTH,
     }, env)
-    expect(res.status).toBe(500)
-    const json = await res.json() as { error: string }
-    expect(json.error).not.toMatch(/auth\.users|admin_7f3a/)
-    expect(json.error).toBe('Failed to revoke portal access')
+    expect(res.status).toBe(200)
+    const text = await res.text()
+    expect(text).not.toMatch(/auth\.users|admin_7f3a/)
+    expect(JSON.parse(text)).toEqual({ revoked: true, login_deleted: false })
   })
 })
 

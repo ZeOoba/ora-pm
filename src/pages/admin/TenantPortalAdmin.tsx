@@ -39,9 +39,10 @@ export function TenantPortalAdmin({ tenant }: { tenant: Tenant }) {
     await runExclusive(revokeInFlight, async () => {
       setRevoking(true)
       try {
-        await api.del(`/admin/tenants/${tenant.id}/revoke-access`)
+        const r = await api.del<{ revoked: boolean; login_deleted: boolean }>(`/admin/tenants/${tenant.id}/revoke-access`)
         await qc.invalidateQueries({ queryKey: ['tenant', tenant.id] })
-        toast.success(`Portal access revoked for ${tenant.name}`)
+        if (r.login_deleted) toast.success(`Portal access revoked for ${tenant.name}`)
+        else toast.warning(`Portal access revoked for ${tenant.name}, but the old login could not be deleted. Delete it in Supabase before inviting the same email again.`)
       } catch (e) {
         // Surface the failure so a revoke can't silently no-op.
         toast.error(`Failed to revoke access: ${(e as Error).message}`)

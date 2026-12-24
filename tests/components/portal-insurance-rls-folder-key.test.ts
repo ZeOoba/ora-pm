@@ -6,17 +6,14 @@ import { renderToStaticMarkup } from 'react-dom/server'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { PortalInsurance } from '../../src/portal/pages/PortalInsurance'
 
-// OI-071: PortalInsurance uploaded COIs to insurance-certs/<auth.uid()>/<file>,
-// but the storage RLS policy `tenant_upload_insurance`
-// (supabase/migrations/0008_storage_rls.sql) requires the first folder segment
-// to equal public.tenants.id for the row whose auth_user_id = auth.uid() — a
-// DIFFERENT uuid. Every real tenant upload therefore failed RLS. The fix keys
-// the folder on meData.tenant.id from GET /api/portal/me (the same query
-// PortalPayNow/PortalDashboard already use), never on session.user.id.
+// The browser never chooses where a certificate is stored. It used to upload straight to Storage
+// (OI-071: at first under the auth user id, later under tenants.id), and the storage policy refused
+// both. The file now goes through POST /api/portal/insurance/file, which finds the tenant from the
+// JWT; that route is tested on the real schema in tests/portal/portal-boundary.test.ts.
 //
 // No React-rendering test harness exists in this repo — no jsdom environment,
 // no @testing-library/react (see vitest.config.ts's `environment: 'node'` and
-// package.json's devDependencies) — so the upload-path derivation is verified
+// package.json's devDependencies) — so the upload call is verified
 // by reading the component source, matching the established pattern in
 // portal-paynow-client-request-id.test.ts / portal-account-autopay-error-handling.test.ts.
 // The "meData not yet loaded" guard IS render-observable without a DOM
@@ -26,7 +23,6 @@ import { PortalInsurance } from '../../src/portal/pages/PortalInsurance'
 vi.mock('../../src/portal/lib/supabase-portal', () => ({
   portalSupabase: {
     auth: { getSession: vi.fn().mockResolvedValue({ data: { session: null } }) },
-    storage: { from: vi.fn(() => ({ upload: vi.fn() })) },
   },
 }))
 
@@ -34,7 +30,7 @@ vi.mock('../../src/portal/lib/portal-api', () => ({
   portalApi: { getMe: vi.fn() },
 }))
 
-describe('PortalInsurance — storage folder key must be tenants.id, not auth.uid() (OI-071)', () => {
+describe('PortalInsurance — the certificate goes through the API, never straight to Storage', () => {
   const source = readFileSync(
     join(__dirname, '../../src/portal/pages/PortalInsurance.tsx'),
     'utf-8'
@@ -46,12 +42,10 @@ describe('PortalInsurance — storage folder key must be tenants.id, not auth.ui
     expect(source).toMatch(/useQuery\(\{\s*queryKey:\s*\['portal-me'\],\s*queryFn:\s*portalApi\.getMe\s*\}\)/)
   })
 
-  it('derives the upload folder from meData.tenant.id', () => {
-    expect(source).toMatch(/const tenantId = meData\?\.tenant\.id/)
-    // OI-083 nit: the file name is made safe with the route's own rule before upload.
-    expect(source).toMatch(/const fileName = `\$\{tenantId\}\/\$\{toSafeCoiFileName\(file\.name\)\}`/)
-    expect(source).toMatch(/import\s*\{\s*toSafeCoiFileName\s*\}\s*from\s*['"][./]+server\/lib\/coi-file-name['"]/)
-    expect(source).toMatch(/\.from\('insurance-certs'\)\s*\.upload\(fileName, file/)
+  it('sends the file with portalApi.uploadCoi and saves the path the server answers with', () => {
+    expect(source).toMatch(/const storagePath = file \? \(await portalApi\.uploadCoi\(file\)\)\.storage_path : null/)
+    expect(source).toMatch(/storage_path: storagePath/)
+    expect(source).not.toMatch(/portalSupabase\.storage|\.upload\(|insurance-certs/)
   })
 
   it('never uses the Supabase auth user id (session.user.id) anywhere in the component code', () => {
@@ -63,14 +57,9 @@ describe('PortalInsurance — storage folder key must be tenants.id, not auth.ui
   })
 
   it('refuses to submit (before any upload) when the tenant profile has not loaded', () => {
-    // The guard must sit between the tenantId derivation and the storage upload,
-    // so an undefined id can never reach `.upload(...)` as "undefined/<file>".
-    const tenantIdIdx = source.indexOf('const tenantId = meData?.tenant.id')
-    const guardIdx = source.search(/if\s*\(!tenantId\)\s*\{[^}]*return\s*\}/)
-    const uploadIdx = source.indexOf(".from('insurance-certs')")
-    expect(tenantIdIdx).toBeGreaterThan(-1)
-    expect(guardIdx).toBeGreaterThan(tenantIdIdx)
-    expect(uploadIdx).toBeGreaterThan(guardIdx)
+    const guardIdx = source.search(/if\s*\(!meData\?\.tenant\)\s*\{[^}]*return\s*\}/)
+    expect(guardIdx).toBeGreaterThan(-1)
+    expect(source.indexOf('portalApi.uploadCoi(')).toBeGreaterThan(guardIdx)
   })
 
   it('renders the submit button disabled while the tenant profile is still loading', () => {
