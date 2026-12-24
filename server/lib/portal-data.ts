@@ -40,6 +40,13 @@ export const PORTAL_LEASE_SELECT = [
   'lease_amendments(id, effective_date, description)',
 ].join(', ')
 
+// The same rule for money rows. payments.* carried the admin's internal `notes` (and raw Stripe error
+// text), check numbers and idempotency keys; charges.* carried source and void details. These are the
+// fields the portal reads (src/portal/lib/portal-api.ts Charge and Payment). If a tenant should ever
+// see a remark on a payment, give it its own column; never send `notes`.
+export const PORTAL_PAYMENT_SELECT = 'id, lease_id, amount, payment_date, stripe_status, returned_on'
+export const PORTAL_CHARGE_SELECT = 'id, lease_id, type, amount, due_date, description, leases(units(properties(name, address)))'
+
 export interface PortalBalance {
   total: number
   /** The part of `total` brought over from QuickBooks (0030), summed over the tenant's leases; null when none. */
@@ -90,7 +97,7 @@ export async function portalCharges(d: Db, tenantId: string): Promise<PortalResu
   // tenant, and never part of the balance ar_ledger reports.
   const { data, error } = await d
     .from('charges')
-    .select('*, leases(units(properties(name,address)))')
+    .select(PORTAL_CHARGE_SELECT)
     .in('lease_id', ids.data)
     .is('voided_at', null)
     .order('due_date', { ascending: false })
@@ -105,7 +112,7 @@ export async function portalPayments(d: Db, tenantId: string): Promise<PortalRes
   if (!ids.data.length) return { ok: true, data: [] }
   const { data, error } = await d
     .from('payments')
-    .select('*')
+    .select(PORTAL_PAYMENT_SELECT)
     .in('lease_id', ids.data)
     .order('payment_date', { ascending: false })
   if (error) return db(error, 'Failed to load payment history')

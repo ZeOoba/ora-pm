@@ -23,27 +23,17 @@ to Postgres/PostgREST/Storage that bypasses this API entirely.
 - The **table policies** in `0004_views_and_rls.sql` currently protect a code
   path that doesn't exist yet: no `supabase-js` client in `src/**` calls
   `.from(<table>)` directly (verified by grep — the admin and portal
-  frontends only use `supabase.auth.*`, plus one `supabase.storage.*` call,
-  see below). Keep them anyway — they're what would stop cross-tenant reads
+  frontends only use `supabase.auth.*`). Keep them anyway — they're what would stop cross-tenant reads
   the day a direct PostgREST client is added, and removing them would be a
   regression against that future, not a cleanup.
-- The **storage policies** in `0008_storage_rls.sql` are NOT hypothetical:
-  `src/portal/pages/PortalInsurance.tsx` uploads COI files with
-  `portalSupabase.storage.from('insurance-certs').upload(...)` — a direct
-  Supabase Storage call using the anon key + the tenant's own JWT, bypassing
-  this API. RLS is the only thing that can scope that upload to the caller's
-  own folder.
-  **Open finding, not fixed by this task:** that upload path builds the
-  storage folder from `session.user.id` (`auth.users.id`, i.e.
-  `tenants.auth_user_id`), but `tenant_upload_insurance`'s `WITH CHECK`
-  matches the folder against `t.id` — the `tenants` table's own primary key,
-  a *different* UUID (`tenants.id` is its own `gen_random_uuid()`, not a copy
-  of `auth_user_id` — see `0001_core_entities.sql`). Whether this means every
-  real upload through that path currently fails RLS, or the policy was never
-  applied to prod at all (see below) and so isn't being checked, can't be
-  determined from the repo alone. This needs a human to check — either via
-  `scripts/verify-rls.sql` (policy exists?) plus a real upload attempt
-  (folder-check passes?), not by guessing from the SQL text.
+- The **storage policies** in `0008_storage_rls.sql` are in the same position
+  since 2026-12-23. The portal used to upload certificates straight to Storage
+  with the tenant's own JWT. `tenant_upload_insurance` refused every one: its
+  check reads `tenants`, which a tenant cannot see (RLS on, no policy: `0013`),
+  so it finds no row. `POST /api/portal/insurance/file` now stores the file with
+  the service role, in the caller's own folder. **Do not "fix" this with a policy
+  that lets tenants read `tenants`:** it would switch on the other dormant
+  policies that read only that table (see `0039_insurance_insert_lockdown.sql`).
 
 **What actually enforces tenant isolation today:** the per-route guard
 pattern in `server/routes/portal.ts` and `server/routes/stripe.ts`. Every

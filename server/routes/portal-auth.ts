@@ -64,12 +64,16 @@ portalAuthRouter.delete('/tenants/:id/revoke-access', async (c) => {
   if (fetchErr) return c.json({ error: 'Failed to fetch tenant' }, 500)
   if (!tenant?.auth_user_id) return c.json({ error: 'No portal access to revoke' }, 404)
 
-  const admin = adminClient(c.env)
-  const { error: deleteErr } = await admin.auth.admin.deleteUser(tenant.auth_user_id)
-  if (deleteErr) return dbError(c, deleteErr, 'Failed to revoke portal access')
-
+  // The link goes first. tenants.auth_user_id references auth.users with no ON DELETE action (0001), so
+  // deleting the user while the link stands is refused. Clearing it is also what ends access: every
+  // portal and Stripe route finds the tenant by auth_user_id.
   const { error: updateErr } = await db.from('tenants').update({ auth_user_id: null }).eq('id', tenantId)
-  if (updateErr) return c.json({ error: 'Failed to clear auth_user_id' }, 500)
+  if (updateErr) return dbError(c, updateErr, 'Failed to revoke portal access')
 
-  return c.json({ revoked: true })
+  // If this fails the link is not put back: that would hand access back to someone being cut off. What
+  // is left is a login that opens nothing, and the admin is told, because it blocks a new invite to that email.
+  const { error: deleteErr } = await adminClient(c.env).auth.admin.deleteUser(tenant.auth_user_id)
+  if (deleteErr) console.error(`[ORA PM] revoke-access: tenant ${tenantId} is unlinked, but auth user ${tenant.auth_user_id} was not deleted:`, deleteErr.message)
+
+  return c.json({ revoked: true, login_deleted: !deleteErr })
 })
