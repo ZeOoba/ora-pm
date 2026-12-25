@@ -47,17 +47,19 @@ export function TenantForm() {
   const [form, setForm] = useState<TenantFormState>(EMPTY)
   const [errors, setErrors] = useState<FormErrors>({})
   /** The values the form opened with; null until they are loaded. */
-  const [opened, setOpened] = useState<TenantFormState | null>(null)
+  const [opened, setOpened] = useState<{ values: TenantFormState; version: number } | null>(null)
 
   const tenant = useQuery({
     queryKey: ['tenant', id],
     queryFn: () => api.get<{ data: Tenant }>(`/tenants/${id}`).then(r => r.data),
     enabled: isEdit,
+    // Start from what is saved now, not from a copy another page loaded earlier.
+    refetchOnMount: 'always',
   })
-  const { data } = tenant
+  const { data, isFetching } = tenant
 
   useEffect(() => {
-    if (data && !opened) {
+    if (data && !isFetching && !opened) {
       const values = {
         name: data.name ?? '',
         contact_name: data.contact_name ?? '',
@@ -71,9 +73,9 @@ export function TenantForm() {
         notes: data.notes ?? '',
       }
       setForm(values)
-      setOpened(values)
+      setOpened({ values, version: data.version })
     }
-  }, [data, opened])
+  }, [data, isFetching, opened])
 
   const mutation = useSaveMutation<Tenant>({
     method: isEdit ? 'put' : 'post',
@@ -100,9 +102,9 @@ export function TenantForm() {
     }
     if (!isEdit) return mutation.mutate(tenantPayload(form))
     if (!opened) return
-    const changed = changedTenantFields(opened, form)
+    const changed = changedTenantFields(opened.values, form)
     if (Object.keys(changed).length === 0) return navigate(`/tenants/${id}`)
-    mutation.mutate(changed)
+    mutation.mutate({ ...changed, version: opened.version })
   }
 
   // No form until the record is loaded: an empty one, saved, would blank the tenant.

@@ -18,10 +18,11 @@ import type { Lease } from '../../types'
  */
 export function CamTermsEditor({ leaseId, lease }: {
   leaseId: string
-  lease: CamTermsLease
+  lease: CamTermsLease & { version: number }
 }) {
   const [open, setOpen] = useState(false)
   const [form, setForm] = useState<CamTermsForm>(() => camTermsFormFromLease(lease))
+  const [version, setVersion] = useState(lease.version)
   const [errors, setErrors] = useState<CamTermsErrors>({})
 
   const mutation = useSaveMutation<Lease>({
@@ -33,6 +34,7 @@ export function CamTermsEditor({ leaseId, lease }: {
 
   function openEditor() {
     setForm(camTermsFormFromLease(lease))
+    setVersion(lease.version)
     setErrors({})
     mutation.reset()
     setOpen(true)
@@ -50,7 +52,7 @@ export function CamTermsEditor({ leaseId, lease }: {
       setErrors(errs)
       return
     }
-    mutation.mutate(camTermsPayload(form))
+    mutation.mutate({ ...camTermsPayload(form), version })
   }
 
   function toggleCategory(c: CamCategory, on: boolean) {

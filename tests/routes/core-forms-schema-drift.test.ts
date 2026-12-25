@@ -346,7 +346,7 @@ function tableColumns(table: string): Set<string> {
 }
 
 describe.each([
-  { name: 'Property', schema: PropertyInsertSchema, component: 'src/pages/properties/PropertyForm.tsx', table: 'properties' },
+  { name: 'Property', schema: PropertyInsertSchema, component: 'src/pages/properties/property-form-helpers.ts', table: 'properties' },
   { name: 'Tenant', schema: TenantInsertSchema, component: 'src/pages/tenants/tenant-form-helpers.ts', table: 'tenants' },
   { name: 'Payment', schema: PaymentInsertSchema, component: 'src/pages/payments/PaymentsList.tsx', table: 'payments' },
 ])('$name field drift guard', ({ schema, component, table }) => {

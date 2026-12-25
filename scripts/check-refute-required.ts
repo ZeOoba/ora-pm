@@ -156,6 +156,8 @@ export const FINANCIAL_SOURCE_PATHS: ReadonlySet<string> = new Set([
   'server/lib/company-data/plan.ts',
   'scripts/company-data/load.ts',
   'server/lib/ap.ts',
+  // Who may approve a bill: the owner's limit, and not one's own.
+  'server/lib/bill-approval.ts',
   'server/lib/bank-import.ts',
   'server/lib/bank-match.ts',
   'server/lib/work-orders.ts',

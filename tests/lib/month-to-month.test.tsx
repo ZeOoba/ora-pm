@@ -41,7 +41,7 @@ describe('a month-to-month lease', () => {
   })
   it('ends when someone gives it an end date', () => {
     expect(scheduledLeaseEditProblem({ end_date: OPEN_END }, { end_date: '2027-03-31' }, { rent: [{ effective_start: '2027-01-01', effective_end: OPEN_END, superseded_at: null }], hasActiveCam: false })).toBeNull()
-    const html = renderToStaticMarkup(createElement(QueryClientProvider, { client: new QueryClient() }, createElement(EndMonthToMonth, { leaseId: 'l' })))
+    const html = renderToStaticMarkup(createElement(QueryClientProvider, { client: new QueryClient() }, createElement(EndMonthToMonth, { leaseId: 'l', version: 1 })))
     expect(html).toContain('Set an end date')
   })
 })

@@ -46,7 +46,8 @@ export function fieldValue(column: string, value: unknown): string | null {
 
 /** One line per column, in words. */
 export function describeChanges(c: RecordChange): string[] {
-  return Object.keys(c.changes).sort().flatMap((column) => {
+  // `version` counts the changes (0060); it says nothing itself.
+  return Object.keys(c.changes).filter((k) => k !== 'version').sort().flatMap((column) => {
     const { from, to } = c.changes[column]
     const label = fieldLabel(column)
     const [was, is] = [fieldValue(column, from), fieldValue(column, to)]

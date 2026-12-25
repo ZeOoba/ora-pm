@@ -29,7 +29,7 @@ describe('change history', () => {
     expect(add).toMatchObject({ actor: TEST_ADMIN.email, action: 'insert', table_name: 'properties', label: 'Sample Park' })
     expect(add.changes.city).toEqual({ from: null, to: 'Sampletown' })
     expect(edit).toMatchObject({ actor: OTHER.email, action: 'update', changes: { city: { from: 'Sampletown', to: 'Newtown' } } })
-    expect(Object.keys(edit.changes)).toEqual(['city'])
+    expect(Object.keys(edit.changes).sort()).toEqual(['city', 'version'])
     expect(gone).toMatchObject({ actor: TEST_ADMIN.email, action: 'delete', label: 'Sample Park' })
     expect(gone.changes.city).toEqual({ from: 'Newtown', to: null })
   })

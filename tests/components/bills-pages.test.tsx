@@ -46,7 +46,7 @@ const render = (el: React.ReactElement, data: [unknown[], unknown][], at = '/') 
 }
 const bill = (over: Partial<BillDetailData> = {}): BillDetailData => ({
   id: 'b1', entity_id: 'e1', entity_name: 'Elm LLC', vendor_id: 'v1', vendor_name: 'Northside Paving', kind: 'bill', bill_number: '77', bill_date: '2026-03-01', due_date: '2026-03-31', total_cents: 5000,
-  open_cents: 0, status: 'draft', version: 1, is_opening: false, memo: null, posting_date: null, created_by: 'x', approved_by: null, voided_by: null, void_date: null, void_reason: null, payments: [], warnings: [],
+  open_cents: 0, status: 'draft', version: 1, is_opening: false, memo: null, posting_date: null, created_by: 'x', edited_by: [], approval_block: null, approved_by: null, voided_by: null, void_date: null, void_reason: null, payments: [], warnings: [],
   lines: [{ id: 'l1', line_no: 1, account_id: 'a', account_name: 'Repairs', amount_cents: 5000, memo: null, property_id: 'p', property_name: 'Elm Court', category: 'maintenance', recoverable: true, tax_box: null }], ...over,
 })
 const detail = (b: BillDetailData) => render(createElement(BillDetail, { id: 'b1', onBack: () => {}, onEdit: () => {}, onPay: () => {} }), [[['ap', 'bill', 'b1'], { data: b }]])
@@ -57,6 +57,12 @@ describe('bill page', () => {
     const html = detail(bill())
     expect(html).toContain('shared with tenants')
     expect(approveButton(html)).not.toContain('disabled=""')
+  })
+  it('says who entered it, and why this person cannot approve it', () => {
+    const html = detail(bill({ created_by: 'pat@example.com', edited_by: ['pat@example.com', 'lee@example.com'], approval_block: 'Above $5,000, an owner has to approve.' }))
+    expect(html).toContain('Above $5,000, an owner has to approve.')
+    expect(html).toContain('>lee@example.com<')
+    expect(approveButton(html)).toContain('disabled=""')
   })
   it('a possible duplicate must be confirmed before Approve is enabled', () => {
     const html = detail(bill({ warnings: [{ code: 'similar_bill', message: 'Same vendor and amount as number 76', needs_ack: true }] }))
