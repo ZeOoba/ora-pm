@@ -16,6 +16,8 @@ import { Field } from '../../components/form/Field'
 import { TextInput, DateInput, Select } from '../../components/form/inputs'
 import { formatCurrency, formatDate, formatSF, formatPSF } from '../../lib/format'
 import { CamTermsEditor } from './CamTermsEditor'
+import { ChangeTerms } from './ChangeTerms'
+import { EditLeaseDetails } from './EditLeaseDetails'
 import { ExtendLease } from './ExtendLease'
 import { EndMonthToMonth } from './EndMonthToMonth'
 import { LeaseCharges } from './LeaseCharges'
@@ -193,6 +195,8 @@ function NoticesSection({ leaseId, notices }: { leaseId: string; notices: Tenant
   )
 }
 
+const easternToday = () => new Intl.DateTimeFormat('en-CA', { timeZone: 'America/New_York' }).format(new Date())
+
 export function LeaseDetail() {
   const { id } = useParams<{ id: string }>()
   const [searchParams] = useSearchParams()
@@ -262,7 +266,8 @@ export function LeaseDetail() {
           banner={<LeaseTermTimeline start={data.start_date} end={data.end_date} options={data.options} />}
           status={<StatusBadge status={data.status} />}
           actions={
-            <div className="flex gap-2">
+            <div className="flex flex-wrap gap-2">
+              {(data.status === 'active' || data.status === 'pending') && <ChangeTerms lease={data} />}
               {data.status === 'active' && (isOpenEnd(data.end_date) ? <EndMonthToMonth leaseId={data.id} version={data.version} /> : <ExtendLease lease={data} />)}
               <Button asChild variant="ghost" className="border border-border">
                 <Link to="/leases">← Back to leases</Link>
@@ -305,7 +310,7 @@ export function LeaseDetail() {
                   </div>
                 )}
                 <div className="grid grid-cols-1 gap-6 lg:grid-cols-2">
-                  <SectionCard title="Lease Terms" action={<CamTermsEditor leaseId={data.id} lease={data} />}>
+                  <SectionCard title="Lease Terms" action={<div className="flex flex-wrap justify-end gap-2"><EditLeaseDetails lease={data} today={easternToday()} /><CamTermsEditor leaseId={data.id} lease={data} /></div>}>
                     <dl className="space-y-2">
                       <TermRow label="Status"><StatusBadge status={data.status} /></TermRow>
                       <TermRow label="Type">{data.rent_type.toUpperCase()}</TermRow>

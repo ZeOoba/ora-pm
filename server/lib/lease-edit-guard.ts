@@ -4,7 +4,7 @@
 // leases.base_rent_monthly; once it has an active cam_estimate recurring row, it ignores cam_estimate_monthly
 // too (rent-schedule.ts). Editing those fields on the lease form would change nothing billed while looking
 // like it did, and moving the term past the schedule makes billing stop for that lease (schedule_gap). So the
-// lease PUT refuses such edits with a reason; the schedule is changed through an abstract/amendment instead.
+// lease PUT refuses such edits with a reason; Change terms (lease-change.ts), Extend lease or an abstract changes the schedule instead.
 
 export interface LeaseMoneyFields {
   base_rent_monthly?: number | string | null
@@ -26,10 +26,10 @@ const sameMoney = (a: unknown, b: unknown) => Math.round(Number(a ?? 0) * 100) =
 export function scheduledLeaseEditProblem(current: LeaseMoneyFields, patch: LeaseMoneyFields, s: LeaseScheduleShape): string | null {
   if (s.rent.length === 0) return null
   if ('base_rent_monthly' in patch && !sameMoney(patch.base_rent_monthly, current.base_rent_monthly)) {
-    return 'This lease bills from its rent schedule; base rent on the lease record is display only. Change the rent through a lease amendment.'
+    return 'This lease bills from its rent schedule; base rent on the lease record is display only. Use Change terms on the lease page.'
   }
   if (s.hasActiveCam && 'cam_estimate_monthly' in patch && !sameMoney(patch.cam_estimate_monthly, current.cam_estimate_monthly)) {
-    return 'This lease bills CAM from its recurring charges; CAM on the lease record is display only. Change it through a lease amendment.'
+    return 'This lease bills CAM from its recurring charges; CAM on the lease record is display only. Use Change terms on the lease page.'
   }
   const active = s.rent.filter((r) => r.superseded_at === null)
   if (active.length === 0) return null

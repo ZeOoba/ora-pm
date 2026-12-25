@@ -248,7 +248,7 @@ export function PropertyDetail() {
                     <h2 className="font-display text-base text-navy">Units</h2>
                     <Button type="button" onClick={() => setShowUnitForm(true)}>+ Add Unit</Button>
                   </div>
-                  <UnitMatrix propertyId={id!} />
+                  <UnitMatrix propertyId={id!} denominator={data?.cam_denominator_rsf == null ? null : Number(data.cam_denominator_rsf)} />
                 </div>
               ),
             },

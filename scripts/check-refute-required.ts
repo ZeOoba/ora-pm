@@ -75,6 +75,8 @@ export const FINANCIAL_SOURCE_PATHS: ReadonlySet<string> = new Set([
   'server/lib/lease-edit-guard.ts',
   // Lease extension: decides which rent and recurring rows are retired and added.
   'server/lib/lease-extension.ts',
+  // Rent, CAM and end-date changes: the same, within the current term.
+  'server/lib/lease-change.ts',
   // Months due but not billed, and the day billing's retry window closes (lease-extension.ts relies on it).
   'server/lib/billing-gaps.ts',
   // Lease abstraction v2 (Phase 3): the money/date fields and cross-checks a human approves into the

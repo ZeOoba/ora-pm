@@ -5,9 +5,10 @@ import { EmptyState } from '../../components/ui/EmptyState'
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '../../components/ui/table'
 import { formatSF } from '../../lib/format'
 import type { Unit } from '../../types'
+import { EditUnit } from './EditUnit'
 import { UnitStatusSelect } from './UnitStatusSelect'
 
-export function UnitMatrix({ propertyId }: { propertyId: string }) {
+export function UnitMatrix({ propertyId, denominator }: { propertyId: string; denominator: number | null }) {
   const query = useQuery({
     queryKey: ['units', propertyId],
     queryFn: () =>
@@ -28,6 +29,7 @@ export function UnitMatrix({ propertyId }: { propertyId: string }) {
               {['Suite', 'Floor', 'SF', 'Status'].map(h => (
                 <TableHead key={h}>{h}</TableHead>
               ))}
+              <TableHead><span className="sr-only">Edit</span></TableHead>
             </TableRow>
           </TableHeader>
           <TableBody>
@@ -37,6 +39,7 @@ export function UnitMatrix({ propertyId }: { propertyId: string }) {
                 <TableCell className="text-status-neutral">{u.floor ?? '—'}</TableCell>
                 <TableCell className="font-mono">{formatSF(u.sf)}</TableCell>
                 <TableCell><UnitStatusSelect unit={u} /></TableCell>
+                <TableCell><EditUnit unit={u} denominator={denominator} /></TableCell>
               </TableRow>
             ))}
           </TableBody>

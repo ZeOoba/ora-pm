@@ -22,6 +22,7 @@ export const CHANGE_RULES: Readonly<Record<string, Who>> = {
   'POST /api/tenants': 'M', 'PUT /api/tenants/:id': 'M', 'POST /api/tenants/:id/correspondence': 'MB',
   'POST /api/leases': 'M', 'PUT /api/leases/:id': 'M', 'POST /api/leases/:id/amendments': 'M', 'POST /api/leases/:id/notices': 'M',
   'POST /api/leases/:id/extension/preview': 'M', 'POST /api/leases/:id/extension': 'M',
+  'POST /api/leases/:id/terms/preview': 'M', 'POST /api/leases/:id/terms': 'M',
   'POST /api/intake/lease': 'M', 'POST /api/intake/lease/recheck': 'M', 'POST /api/intake/lease/approve': 'M',
   'PUT /api/renewals/:id': 'M', 'POST /api/insurance': 'M', 'PUT /api/insurance/:id': 'M',
   'PUT /api/property-records/:propertyId/facts': 'M', 'PUT /api/property-records/company/:entityId': 'O',
