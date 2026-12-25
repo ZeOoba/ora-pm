@@ -5,7 +5,20 @@ name: Monthly billing (off-host backup trigger)
 # That task only fires while Claude Desktop is open on the ORA laptop; the
 # 2026-08-29 -> 09-01 host outage made it miss its 2026-09-01 fire entirely.
 #
-# This workflow fires 17:40 UTC on the 1st = 13:40 EDT / 12:40 EST, i.e. 90-150
+# It also backs up the Cloudflare timer (workers/billing-timer, days 1-3 at 13:10 UTC),
+# which replaces the laptop task once it is switched to live.
+#
+# Days 1 and 2, not 3: GitHub can start a scheduled run most of a day late (the
+# December 2026 run started 21 hours late), and a run for the 3rd would then bill on
+# the 4th, after the app has told people the month's billing is closed. For the same
+# reason a scheduled run that starts after the 3rd bills nothing and fails.
+#
+# A scheduled run that had to bill most of the month itself then FAILS on purpose, and any
+# failed scheduled run opens an issue: that is the only notice that the main trigger did
+# not run. It compares posted with skipped, not skipped with 0, because skipped also counts
+# an autopay lease that has nothing to debit.
+#
+# This workflow fires 17:40 UTC on the 1st and 2nd = 13:40 EDT / 12:40 EST, i.e. 90-150
 # minutes AFTER the laptop slot AND always in a LATER fixed UTC-hour bucket of
 # the endpoint's rate limiter (server/lib/rate-limit.ts: 10 calls/hour/path).
 # The laptop drain can spend up to 8 of those; at 16:40 UTC this backup would
@@ -13,7 +26,7 @@ name: Monthly billing (off-host backup trigger)
 # throttled after 2 calls (PR #24 review, cross-repo finding). Charge posting
 # is idempotent (bulk upsert, ON CONFLICT DO NOTHING on idempotency_key), so:
 #   - laptop already ran  -> this posts 0, skips everything, exits 0
-#   - laptop was closed   -> this catches the month within ~2 hours
+#   - laptop was closed   -> this catches the month when GitHub starts it (see above)
 # Drain semantics mirror scripts/trigger-billing.ps1: at most 8 calls, stop
 # and FAIL the moment `remaining` stops decreasing, never silently under-drain.
 # A 2xx body that is not the endpoint's documented shape (all five counters
@@ -45,7 +58,7 @@ name: Monthly billing (off-host backup trigger)
 
 on:
   schedule:
-    - cron: '40 17 1 * *'
+    - cron: '40 17 1,2 * *'
   workflow_dispatch:
     inputs:
       year:
@@ -63,6 +76,7 @@ on:
 
 permissions:
   contents: read
+  issues: write # the alert at the end
 
 jobs:
   drain-monthly-billing:
@@ -73,6 +87,7 @@ jobs:
         env:
           CRON_SECRET: ${{ secrets.ORA_PM_CRON_SECRET }}
           BASE_URL: https://ora-pm.pages.dev
+          EVENT: ${{ github.event_name }}
           IN_YEAR: ${{ github.event.inputs.year }}
           IN_MONTH: ${{ github.event.inputs.month }}
           IN_BACKFILL: ${{ github.event.inputs.allow_backfill }}
@@ -80,6 +95,10 @@ jobs:
           set -uo pipefail
           if [ -z "${CRON_SECRET}" ]; then
             echo "::error::ORA_PM_CRON_SECRET repo secret is not set -- refusing to run"
+            exit 1
+          fi
+          if [ "$EVENT" = "schedule" ] && [ "$(TZ=America/New_York date +%-d)" -gt 3 ]; then
+            echo "::error::GitHub started this run after the 3rd, so it billed nothing. Check under Billing in the app that the month is billed. If it is not, run this workflow by hand."
             exit 1
           fi
           YEAR="${IN_YEAR:-$(TZ=America/New_York date +%Y)}"
@@ -150,6 +169,7 @@ jobs:
             held=$(printf '%s' "$body" | jq -r '(.autopayHeld // []) | length' | grep -oE '^[0-9]+$' || true)
             if [ "$inv" -eq 1 ] && [ "${exc:-0}" -gt 0 ]; then echo "::warning::$exc lease(s) need billing review for ${YEAR}-${MONTH}: see Billing in the app"; fi
             if [ "$inv" -eq 1 ] && [ "${held:-0}" -gt 0 ]; then echo "::warning::$held autopay debit(s) held for review for ${YEAR}-${MONTH}"; fi
+            if [ "$inv" -eq 1 ]; then first_posted=$posted; first_skipped=$skipped; fi
             total_posted=$((total_posted+posted)); total_skipped=$((total_skipped+skipped))
             total_charge_err=$((total_charge_err+cerr)); total_autopay_err=$((total_autopay_err+aerr))
             if [ -n "$prev" ] && [ "$remaining" -ge "$prev" ] && [ "$remaining" -gt 0 ]; then
@@ -161,3 +181,24 @@ jobs:
           echo "TOTAL ${YEAR}-${MONTH}: posted=$total_posted skipped=$total_skipped chargeErrors=$total_charge_err autopayErrors=$total_autopay_err remaining=$remaining"
           if [ "$remaining" -gt 0 ]; then echo "::error::remaining=$remaining after $inv invocation(s)"; exit 1; fi
           if [ "$total_charge_err" -gt 0 ] || [ "$total_autopay_err" -gt 0 ]; then echo "::error::non-zero error counts"; exit 1; fi
+          if [ "$EVENT" = "schedule" ] && [ "$first_posted" -gt 0 ] && [ "$first_posted" -ge "$first_skipped" ]; then
+            echo "::error::The month is billed, by this backup. Little or nothing had been billed before it ran, so the main trigger did not run: check it. Do not re-run this job."
+            exit 1
+          fi
+
+      # As in ci.yml: nobody watches this job, and an issue notifies the repo owner. The repo is
+      # public, so the issue names the run only.
+      - name: Alert on a failed scheduled run
+        if: (failure() || cancelled()) && github.event_name == 'schedule'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          run_url="${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}"
+          body="The monthly billing backup needs a look: ${run_url}. The last error in the run says what happened and what to do. Close this issue once it is settled."
+          existing="$(gh issue list --repo "$GITHUB_REPOSITORY" --state open --search 'in:title "Monthly billing needs a look"' --json number --jq '.[0].number // empty')"
+          if [ -n "$existing" ]; then
+            gh issue comment "$existing" --repo "$GITHUB_REPOSITORY" --body "$body"
+          else
+            gh issue create --repo "$GITHUB_REPOSITORY" --title "Monthly billing needs a look" --body "$body"
+          fi

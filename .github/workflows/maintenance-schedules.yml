@@ -6,7 +6,7 @@ name: Maintenance schedules (daily)
 #
 # 12:25 UTC = 7:25 CDT / 6:25 CST: after midnight Central (the date the endpoint uses), before the
 # working day, and in an hour no other job uses (branch-cleanup 15:00 Mondays, delinquency-backup 16:10,
-# monthly-billing-backup 17:40 on the 1st; laptop tasks 13:40-16:10).
+# monthly-billing-backup 17:40 on the 1st and 2nd, billing timer 13:10; laptop tasks 13:40-16:10).
 #
 # Running it twice in a day is safe: each due date creates one work order, ever, so the second run
 # creates 0. A missed day is caught up by the next run. It contacts no tenant and no vendor.

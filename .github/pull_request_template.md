@@ -18,7 +18,7 @@ through the "DB Migrate (manual)" workflow. Pick ONE option and delete the rest.
 
 **Window between the two steps:** <!-- What breaks or double-posts if the second step is late? "None" is a valid answer. -->
 
-**Billing timing:** monthly billing runs on the 1st (plus the off-host backup trigger the same day). A PR
+**Billing timing:** monthly billing runs on days 1-3 (plus the off-host backup on the 1st and 2nd). A PR
 that touches billing, autopay, schedules or charges merges well clear of the 1st, never in the days before it.
 
 **After applying:** <!-- The verification to run, e.g. a Part of scripts/verify-rls.sql, or "n/a". -->

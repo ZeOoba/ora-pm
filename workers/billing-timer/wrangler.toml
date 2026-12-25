@@ -1,0 +1,24 @@
+# The monthly billing timer (index.ts). A separate Worker from the app: Cloudflare Pages has no timers.
+# Deploy it only with .github/workflows/billing-timer.yml, which sets the mode and the secret.
+name = "ora-pm-billing-timer"
+main = "index.ts"
+compatibility_date = "2024-09-23"
+
+# No public address: only the timer can start it.
+workers_dev = false
+preview_urls = false
+
+[triggers]
+# Daily at 13:10 UTC: 8:10 EST, 9:10 EDT. index.ts bills only on days 1-3, and only in live mode. The app allows 10 calls an hour, and no other caller uses this hour
+# (laptop 15:10 or 16:10 UTC, GitHub backup 17:40).
+crons = ["10 13 * * *"]
+
+[vars]
+BASE_URL = "https://ora-pm.pages.dev"
+BILLING_MODE = "practice" # a deploy that does not say 'live' never bills
+
+[secrets]
+required = ["CRON_SECRET"]
+
+[observability]
+enabled = true

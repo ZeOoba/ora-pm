@@ -176,7 +176,7 @@ A request that fails a credential check is refused. `/api/health`, not drawn, is
 ```mermaid
 flowchart TB
     laptop(["Primary task<br/>days 1-3"]) --> bill
-    backup(["GitHub backup<br/>1st, 17:40 UTC"]) --> bill
+    backup(["GitHub backup<br/>1st and 2nd, 17:40 UTC"]) --> bill
     bill["monthly-billing<br/>cron endpoint"] --> build["Build charges<br/>from schedules"]
     build --> charges[("charges")]
     charges --> ok{"Autopay on,<br/>amount normal?"}
@@ -488,7 +488,7 @@ The API CORS allowlist in `server/index.ts` names both hosts and `ora-pm.pages.d
 
 | Endpoint | Behavior | GitHub Actions job |
 |---|---|---|
-| `POST /api/cron/monthly-billing` | Idempotent charge generation plus Stripe ACH autopay, at most 8 debits per call and fewer when the call has used most of its outgoing-call limit (`SUBREQUEST_LIMIT`). Returns `posted`, `skipped`, `chargeErrors`, `autopayErrors`, `remaining`; callers repeat until `remaining` is 0, for at most 8 calls, and fail if it stops falling | [`monthly-billing-backup.yml`](.github/workflows/monthly-billing-backup.yml), 17:40 UTC on the 1st |
+| `POST /api/cron/monthly-billing` | Idempotent charge generation plus Stripe ACH autopay, at most 8 debits per call and fewer when the call has used most of its outgoing-call limit (`SUBREQUEST_LIMIT`). Returns `posted`, `skipped`, `chargeErrors`, `autopayErrors`, `remaining`; callers repeat until `remaining` is 0, for at most 8 calls, and fail if it stops falling | [`monthly-billing-backup.yml`](.github/workflows/monthly-billing-backup.yml), 17:40 UTC on the 1st and 2nd. A scheduled run fails, and opens an issue, if it had to bill most of the month itself or billing has errors |
 | `POST /api/cron/delinquency-check` | Returns a delinquency digest. Posts one late fee per lease per month after a 30-day grace, only when `LATE_FEES_ENABLED` is `true` and a counted payment is dated in the last 45 days. When a payment is returned (a check, wire or other manual payment, or an online payment that had cleared and was returned or disputed), the amount it put back gets the same 30 days again, once, from the return date; money received since the return pays that amount first, and rent whose payment bounces again keeps its first return date, whatever is handed in for it. Anything else overdue still draws the fee ([`return-grace.ts`](server/lib/return-grace.ts)) | [`delinquency-backup.yml`](.github/workflows/delinquency-backup.yml), daily 16:10 UTC |
 | `POST /api/cron/critical-dates-alerts` | 180-day-horizon digest plus an `ack_token`; read-only. Option and termination notices appear from 180 days ahead, other dates from 90. The caller POSTs the token to `/critical-dates-alerts/ack` only after a confirmed send, which records the dedup rows in `sent_notifications`, so a failed send repeats instead of being lost | none by design: the backup job has no send path, so it must neither call nor ack |
 | `POST /api/cron/maintenance-schedules` | Creates the work orders that recurring maintenance has made due, one per due date ever, so a repeated call creates 0 and a missed day is caught up. Contacts no tenant or vendor. Returns `created` | [`maintenance-schedules.yml`](.github/workflows/maintenance-schedules.yml), daily 12:25 UTC; the only scheduled caller. Fails, naming the cause, until the app that has the endpoint is deployed and migration 0048 is applied |
@@ -498,7 +498,25 @@ The Worker sends no email; digest endpoints return an `email` field for the call
 > [!WARNING]
 > If every database-backed route fails at once, check the project status in the Supabase dashboard first.
 >
-> To catch up a missed month, run `monthly-billing-backup.yml` manually **with explicit `year` and `month` inputs**: a plain re-run bills the current month. The endpoint bills only the current or previous America/New_York month by default; for an older month (up to 12 back) also set the `allow_backfill` input to `1`. A future month is always refused.
+> To catch up a missed month, run `monthly-billing-backup.yml` manually **with explicit `year` and `month` inputs**: a plain re-run bills the current month, or nothing after the 3rd. The endpoint bills only the current or previous America/New_York month by default; for an older month (up to 12 back) also set the `allow_backfill` input to `1`. A future month is always refused.
+
+### Billing timer on Cloudflare
+
+[`workers/billing-timer`](workers/billing-timer/index.ts) is a separate Worker that starts daily at 13:10 UTC, to replace the laptop's billing task. It has no public address, and nothing deploys it on a merge: run [`billing-timer.yml`](.github/workflows/billing-timer.yml) by hand and pick a mode.
+
+- **practice** (the default): asks the app for a dry run every day, which writes nothing, and logs how many leases would bill.
+- **live**: posts real charges on days 1–3 and does nothing on other days. It can run in the same month as the laptop and the GitHub backup, because each charge posts once.
+
+To move billing over:
+
+1. Once: register a `workers.dev` address in the Cloudflare dashboard (Workers & Pages) and give `CLOUDFLARE_API_TOKEN` the **Workers Scripts: Edit** permission.
+2. Deploy in **practice** and read the Worker's log the next day.
+3. Deploy in **live**, and leave the laptop task on for the next billing.
+4. When the log shows that billing ran clean, turn off the laptop's billing task. The weekly alerts task stays on the laptop.
+
+To stop it, deploy in **practice** again. The run list of `billing-timer.yml` shows the mode it is in. A failed run can still have changed the mode, so run it again until it succeeds.
+
+Cloudflare sends no message when a run fails. The only notice is the GitHub issue the backup opens on the 1st or 2nd, which can come most of a day late. If the timer posts the charges but fails during the autopay debits, and the backup finishes them, no issue opens. While the laptop task still runs, it bills before the backup and hides a dead timer, so step 4 has to be read from the log. GitHub turns off scheduled jobs in a public repository that has had no activity for 60 days.
 
 ### Rotating CRON_SECRET
 
@@ -507,7 +525,7 @@ The Worker sends no email; digest endpoints return an `email` field for the call
 
 `cronAuthMiddleware` (`server/middleware/auth.ts`) compares the `Authorization` header against exactly one value, `Bearer ${CRON_SECRET}`. A caller still holding the old value gets `401` from the moment the server flips until that caller is updated, so rotation is a coordinated cutover, not a rolling change.
 
-The value lives in four places, and all four must match:
+The value lives in five places (four until the billing timer is deployed), and all must match:
 
 | # | Where | Read by | How to set |
 |---|---|---|---|
@@ -515,13 +533,14 @@ The value lives in four places, and all four must match:
 | 2 | Environment variable `ORA_PM_CRON_SECRET` on the ORA laptop, for the account that runs the billing task | `scripts/trigger-billing.ps1` (default for `-Secret`) | set it at user scope; the scheduled task reads it at its next start |
 | 3 | The secret store used by `ping-crons.ps1` (outside this repo) | `ping-crons.ps1` (weekly alerts and delinquency check) | replace the stored value; the script documents where it reads it |
 | 4 | GitHub Actions repo secret `ORA_PM_CRON_SECRET` | [`monthly-billing-backup.yml`](.github/workflows/monthly-billing-backup.yml), [`delinquency-backup.yml`](.github/workflows/delinquency-backup.yml) and [`maintenance-schedules.yml`](.github/workflows/maintenance-schedules.yml) | GitHub → Settings → Secrets and variables → Actions, or `gh secret set ORA_PM_CRON_SECRET -R ZeOoba/ora-pm` |
+| 5 | Secret `CRON_SECRET` on the Cloudflare Worker `ora-pm-billing-timer` | [`workers/billing-timer`](workers/billing-timer/index.ts) | after changing row 4, run `billing-timer.yml` with the mode its latest successful run shows. The form starts on practice, which would stop live billing |
 
 Order:
 
-1. **Pick a window with no scheduled caller.** Avoid days 1–3 of the month (billing, including the 17:40 UTC backup on the 1st), Mondays (`ping-crons.ps1`), and 12:25 UTC (maintenance schedules) and 16:10 UTC (delinquency backup) daily.
+1. **Pick a window with no scheduled caller.** Avoid days 1–3 of the month (billing, including the 17:40 UTC backup), Mondays (`ping-crons.ps1`), and 12:25 UTC (maintenance schedules), 13:10 UTC (billing timer) and 16:10 UTC (delinquency backup) daily.
 2. **Generate the new value** (32+ random characters). Never commit it or paste it into an issue or PR.
 3. **Stage the server value:** `wrangler pages secret put CRON_SECRET`. Cloudflare Pages applies a changed secret only to the **next deployment**; the running deployment keeps accepting the old value. Any production deploy from here on (including an unrelated merge to `main`) flips the server, so finish the remaining steps in the same sitting.
-4. **Update the three consumers** (rows 2–4). They now hold the new value while the server still expects the old one; no scheduled caller runs inside the window, so nothing fails.
+4. **Update the consumers** (rows 2–5). They now hold the new value while the server still expects the old one; no scheduled caller runs inside the window, so nothing fails.
 5. **Flip the server** with a production redeploy of current `main`, by re-running the latest CI deploy. Do not deploy from a local build: it skips every gate above. This is a production deploy and needs the owner's go-ahead.
 6. **Verify** with `POST /api/cron/critical-dates-alerts`, which is read-only (it never acks, so it records nothing). The new value must return anything other than `401`, and the old value must return `401`. Then run `delinquency-backup.yml` manually to confirm the GitHub secret.
 
