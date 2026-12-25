@@ -1,6 +1,8 @@
 import { createClient } from '@supabase/supabase-js'
 import type { SupabaseClient } from '@supabase/supabase-js'
 import type { Context, Next } from 'hono'
+import { setActor } from '../lib/actor'
+import { adminAllowlist, switchedOn } from '../lib/admin-env'
 import { isAdminRole, type AdminRole, type AdminRoleSource } from '../lib/admin-roles'
 
 type AdminEnv = {
@@ -16,10 +18,9 @@ declare module 'hono' {
   interface ContextVariableMap {
     adminUserId: string
     adminEmail: string
-    // P1 T12: recorded, NOT enforced (see lookupAdminRole). null = no role (no row, or the lookup
-    // failed: adminRoleSource says which); undefined on routes this middleware did not run on
-    // (ADMIN_EXEMPT in server/index.ts), so every reader must handle it. Future enforcement must
-    // treat null AND undefined as deny.
+    // null = no role (no row, or the lookup failed: adminRoleSource says which); undefined on routes this
+    // middleware did not run on (ADMIN_EXEMPT in server/index.ts). Enforced by ./admin-role.ts when
+    // ADMIN_ROLES_ENFORCED is on; it treats null AND undefined as deny.
     adminRole: AdminRole | null | undefined
     adminEntityScope: string[] | null | undefined
     adminRoleSource: AdminRoleSource | undefined
@@ -39,10 +40,7 @@ export async function adminAuthMiddleware(
   // with an @oxfordra.net contact email would otherwise also pass. Fail-CLOSED: never
   // authorize admin access with no allowlist configured (mirrors the confidentiality
   // denylist pattern at server/routes/intake.ts:23-27).
-  const adminEmails = (c.env.ADMIN_EMAILS ?? '')
-    .split(',')
-    .map((e) => e.trim().toLowerCase())
-    .filter(Boolean)
+  const adminEmails = adminAllowlist(c.env.ADMIN_EMAILS)
   if (adminEmails.length === 0) {
     return c.json({ error: 'Admin access is disabled: ADMIN_EMAILS is not configured.' }, 503)
   }
@@ -103,7 +101,7 @@ export async function adminAuthMiddleware(
     if (enrolled) {
       return c.json({ error: 'Multi-factor authentication required: complete the authenticator step', code: 'mfa_challenge_required' }, 403)
     }
-    if (mfaRequiredForAll(c.env.ADMIN_MFA_REQUIRED)) {
+    if (switchedOn(c.env.ADMIN_MFA_REQUIRED)) {
       return c.json({ error: 'Multi-factor authentication is required for admin access: enroll an authenticator app', code: 'mfa_enrollment_required' }, 403)
     }
   }
@@ -111,18 +109,11 @@ export async function adminAuthMiddleware(
   c.set('adminUserId', user.id)
   c.set('adminEmail', user.email)
 
-  // P1 T12: admin role DATA MODEL — recorded on the context, NOT enforced (no route reads it yet).
-  // It runs only after every check above has passed, and ADMIN_EMAILS stays the sole authority
-  // for admin access: an admin_users row cannot admit a non-allowlisted email or a tenant, because
-  // those requests were rejected above and this table is never read for them. Whatever the
-  // lookup returns — and it always settles within ROLE_LOOKUP_TIMEOUT_MS — the request proceeds:
-  // the access decision is unchanged in P1.
-  //
-  // FUTURE ROLE ENFORCEMENT MUST FAIL CLOSED:
-  //   * treat adminRole null (no row, or the lookup failed) AND undefined (this middleware did not
-  //     run) as DENY; never coalesce either to a role;
-  //   * P3 must seed one admin_users row per ADMIN_EMAILS entry BEFORE enforcing: an allowlisted
-  //     admin with no row has no role, so enforcing first would lock every admin out.
+  setActor(c, user.email.toLowerCase())
+
+  // The role is only read here, after every check above has passed: ADMIN_EMAILS stays the sole authority for who may
+  // sign in, so an admin_users row cannot admit a non-allowlisted email or a tenant. Whatever the lookup returns, and
+  // it always settles within ROLE_LOOKUP_TIMEOUT_MS, the request proceeds to ./admin-role.ts, which decides.
   const lookup = await lookupAdminRole(supabase, user.email.toLowerCase())
   c.set('adminRole', lookup.role)
   c.set('adminEntityScope', lookup.entityScope)
@@ -145,21 +136,13 @@ export function readAal(jwt: string): string | null {
   }
 }
 
-// ADMIN_MFA_REQUIRED: unset, empty, 'false', '0', 'off' or 'no' (any case, trimmed) = off; ANY other value
-// = on. Fails closed on a typo ('TRUE', 'true ', 'ture'): a value someone set means they meant to enforce,
-// and a silent off would leave every unenrolled admin on the email OTP alone (REFUTE 2026-12-10).
-export function mfaRequiredForAll(value: string | undefined): boolean {
-  const v = (value ?? '').trim().toLowerCase()
-  return !(v === '' || v === 'false' || v === '0' || v === 'off' || v === 'no')
-}
 
 function hasVerifiedFactor(user: { factors?: unknown }): boolean {
   return Array.isArray(user.factors) && user.factors.some((f) =>
     !!f && typeof f === 'object' && (f as { status?: unknown }).status === 'verified')
 }
 
-// Upper bound on the admin_users role lookup. It runs on every admin-gated request but decides
-// nothing in P1, so a stalled query (e.g. waiting on a lock held by a future ALTER TABLE) must not
+// Upper bound on the admin_users role lookup. It runs on every admin-gated request, so a stalled query (e.g. waiting on a lock held by a future ALTER TABLE) must not
 // stall the request: past this bound the query is aborted and the lookup reports source 'error'.
 export const ROLE_LOOKUP_TIMEOUT_MS = 1500
 
@@ -176,8 +159,8 @@ const TIMED_OUT = Symbol('admin_users role lookup timed out')
 //   a PostgREST error (including admin_users not existing yet because 0018 is unapplied: 42P01 /
 //   PGRST205), a thrown or rejected client call, no answer within ROLE_LOOKUP_TIMEOUT_MS (the
 //   query is aborted), a malformed result, an unrecognized role, or a malformed entity_scope.
-// Never throws and always settles within the bound, so the role lookup can neither grant access,
-// deny it, nor hold the request. One round trip: emails are stored lower-cased and trimmed (0018
+// Never throws and always settles within the bound: it cannot hold the request, and what a missing
+// role means is decided in ./admin-role.ts. One round trip: emails are stored lower-cased and trimmed (0018
 // CHECKs) and the caller passes the lower-cased auth email.
 async function lookupAdminRole(supabase: SupabaseClient, email: string): Promise<AdminRoleLookup> {
   const failed = (reason: string, ...detail: string[]): AdminRoleLookup => {
@@ -186,7 +169,7 @@ async function lookupAdminRole(supabase: SupabaseClient, email: string): Promise
     // detail is scrubbed of the email, raw and encoded, and capped. Plain strings only, so
     // logging cannot throw either.
     console.warn(
-      `[ORA PM] admin_users role lookup failed (${reason}); adminRole=null, adminRoleSource=error, access unchanged`,
+      `[ORA PM] admin_users role lookup failed (${reason}); adminRole=null, adminRoleSource=error`,
       ...detail.map((d) => redactLogDetail(d, email)),
     )
     return { source: 'error', role: null, entityScope: null }

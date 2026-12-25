@@ -1,5 +1,6 @@
 import { createClient } from '@supabase/supabase-js'
 import type { SupabaseClient } from '@supabase/supabase-js'
+import { ACTOR_HEADER, actorOf } from '../lib/actor'
 
 // ── OI-048: what actually enforces tenant isolation on this API ────────────
 //
@@ -46,16 +47,21 @@ import type { SupabaseClient } from '@supabase/supabase-js'
 // See supabase/migrations/README.md for the same explanation aimed at
 // someone reading the migrations in isolation, without this file open.
 
-// Module-level singleton (safe in Workers — each request gets a fresh isolate in production)
-let _client: SupabaseClient | null = null
+// One client per signed-in admin (their email goes with every call, for the change history), and one for everything
+// else. Kept for the life of the isolate; ADMIN_EMAILS bounds how many there can be.
+const clients = new Map<string | null, SupabaseClient>()
 
 export function getDb(env: { SUPABASE_URL: string; SUPABASE_SERVICE_ROLE_KEY: string }): SupabaseClient {
-  if (!_client) {
-    _client = createClient(env.SUPABASE_URL, env.SUPABASE_SERVICE_ROLE_KEY, {
+  const actor = actorOf(env)
+  let client = clients.get(actor)
+  if (!client) {
+    client = createClient(env.SUPABASE_URL, env.SUPABASE_SERVICE_ROLE_KEY, {
       auth: { persistSession: false },
+      ...(actor === null ? {} : { global: { headers: { [ACTOR_HEADER]: actor } } }),
     })
+    clients.set(actor, client)
   }
-  return _client
+  return client
 }
 
 // Same client, more honest name: makes the service-role-bypasses-RLS fact

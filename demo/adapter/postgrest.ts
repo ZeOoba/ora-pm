@@ -44,12 +44,15 @@ type Request_ = {
 
 type Join = { rel: Relation; many: boolean; on: (parent: string, child: string) => { from: string; where: string } }
 
+// PostgREST exposes request headers as one JSON setting, with lower-case names.
+const headersJson = (request: Request) => JSON.stringify(Object.fromEntries(request.headers))
+
 export class PostgrestAdapter {
-  private schema: SchemaCache | null = null
   private readonly maxRows: number
   private readonly role: string
 
-  constructor(private readonly pg: PGliteInterface, opts: PostgrestOptions = {}) {
+  // `headers`: this request's, as JSON; handle() answers each request through its own copy, so two cannot mix.
+  constructor(private readonly pg: PGliteInterface, opts: PostgrestOptions = {}, private schema: SchemaCache | null = null, private readonly headers = '{}') {
     this.maxRows = opts.maxRows ?? 1000
     this.role = opts.role ?? 'service_role'
   }
@@ -63,7 +66,7 @@ export class PostgrestAdapter {
   async handle(path: string, url: URL, request: Request): Promise<Response> {
     try {
       if (!this.schema) await this.reloadSchema()
-      return await this.route(path, url, request)
+      return await new PostgrestAdapter(this.pg, { maxRows: this.maxRows, role: this.role }, this.schema, headersJson(request)).route(path, url, request)
     } catch (e) {
       return errorResponse(e)
     }
@@ -100,7 +103,7 @@ export class PostgrestAdapter {
   private async run<T>(work: (tx: Transaction) => Promise<T>): Promise<T> {
     return this.pg.transaction(async (tx) => {
       await tx.exec(`SET LOCAL ROLE ${ident(this.role)}; SET LOCAL search_path = public; SET LOCAL TIME ZONE 'UTC';
-        SELECT set_config('request.jwt.claims', ${literal(JSON.stringify({ role: this.role }))}, true)`)
+        SELECT set_config('request.jwt.claims', ${literal(JSON.stringify({ role: this.role }))}, true), set_config('request.headers', ${literal(this.headers)}, true)`)
       return work(tx)
     })
   }

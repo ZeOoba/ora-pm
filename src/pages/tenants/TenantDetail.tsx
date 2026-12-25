@@ -17,6 +17,7 @@ import { formatCurrency, formatDate } from '../../lib/format'
 import type { Tenant, Lease, InsuranceCertificate, Unit, Property, CorrespondenceEntry } from '../../types'
 import { TenantPortalAdmin } from '../admin/TenantPortalAdmin'
 import { useSaveMutation } from '../../lib/mutations'
+import { HistoryTable } from '../history/HistoryTable'
 import { TenantLedger } from './TenantLedger'
 import { TenantCollectionsCard } from '../money/TenantCollectionsCard'
 import { over30, pastDue, type ArAgingLeaseRow } from '../today/today-queue'
@@ -338,6 +339,7 @@ function TenantView({ data, id }: { data: TenantWithJoins; id: string | undefine
           label: 'Portal',
           content: <TenantPortalAdmin tenant={data} />,
         },
+        { value: 'history', label: 'History', content: <HistoryTable recordId={data.id} /> },
       ]}
     />
   )

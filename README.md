@@ -162,6 +162,8 @@ A request that fails a credential check is refused. `/api/health`, not drawn, is
 | `/api/intake` | `intake.ts` | `POST /lease`, `/lease/recheck`, `/lease/approve` (see [Lease intake](#lease-intake)) |
 | `/api/search` | `search.ts` | Global search |
 | `/api/data-health` | `data-health.ts` | Incomplete or contradictory records and where to fix each; read-only |
+| `/api/history` | `history.ts` | Who changed which property, unit, tenant, lease or team role, with the values before and after; read-only |
+| `/api/team` | `team.ts` | Each admin's role; owners only once there is an owner |
 | `/api/cron` | `cron.ts` | `monthly-billing`, `critical-dates-alerts` (+ `/ack`), `delinquency-check`, `maintenance-schedules` |
 | `/api/stripe`, `/api/webhooks` | `stripe.ts`, `webhook.ts` | Tenant customer, setup intent, payment intent; `POST /webhooks/stripe` |
 | `/api/portal`, `/api/portal/insurance` | `portal.ts`, `portal-insurance.ts` | `/me`, `/charges`, `/payments`, `/lease`, `/aging`, `/documents`, `PATCH /autopay`; certificate file (`/insurance/file`, 10 MB, PDF/JPG/PNG) and details |
@@ -346,6 +348,7 @@ Names only. `scripts/check-deploy-env.mjs` is the authoritative classification, 
 | `CRON_SECRET` | runtime | required | Bearer token for `/api/cron/*` |
 | `ADMIN_EMAILS` | runtime | required | Comma-separated exact-match admin allowlist; admin routes return 503 when unset |
 | `ADMIN_MFA_REQUIRED` | runtime | optional | `true` requires a TOTP (aal2) step of every admin. Set it once every `ADMIN_EMAILS` admin has enrolled |
+| `ADMIN_ROLES_ENFORCED` | runtime | optional | `true` limits each admin to what their role allows. Give everyone a role on the Team page first: with it on, someone with no role can do nothing |
 | `CONFIDENTIAL_TERMS` | runtime | required | Lease-intake denylist; intake returns 503 when unset |
 | `ANTHROPIC_API_KEY` | runtime | required | Lease extraction |
 | `STRIPE_SECRET_KEY` | runtime | deferred | Stripe API (tenant payments, autopay) |
@@ -529,7 +532,9 @@ If a scheduled call does fire in the gap, it fails loudly (`401`) and posts noth
 ## Security and operational notes
 
 - **Tenant isolation is enforced in the API.** Every `/api/portal` and `/api/stripe` handler first resolves the caller's own tenant by `auth_user_id`, then scopes its queries to it. The API uses the service-role key, so RLS policies cover direct client access instead, which nothing uses today. Details: [`supabase/migrations/README.md`](supabase/migrations/README.md).
-- **Admin access** requires a confirmed email on the `ADMIN_EMAILS` exact-match allowlist (not a domain suffix) that does not also resolve to a tenant record. The allowlist is the sole authority for access; roles (`owner`, `manager`, `bookkeeper`, `viewer`) are recorded on each request.
+- **Admin access** requires a confirmed email on the `ADMIN_EMAILS` exact-match allowlist (not a domain suffix) that does not also resolve to a tenant record. The allowlist is the sole authority for who may sign in.
+- **Admin roles** (`owner`, `manager`, `bookkeeper`, `viewer`) are handed out on the Team page (Control menu) and enforced when `ADMIN_ROLES_ENFORCED` is on. What each role may change is listed route by route in [`server/lib/admin-permissions.ts`](server/lib/admin-permissions.ts); a route that is not listed is for owners only, and a test fails until it is listed. A viewer reads everything except the team. To turn roles on: apply 0059, give every `ADMIN_EMAILS` person a role, then set the variable and redeploy. To undo, unset it. Limiting a role to some companies (`admin_users.entity_scope`) is not built, so such a row is refused.
+- **Change history.** The database records every change to a property, unit, tenant, lease, rent step, recurring charge or team role, with the values before and after and who made it (0059). It cannot be edited or deleted, not even with the service-role key. A change with no signed-in admin (a scheduled job, the tenant portal, work in the database) shows as "System or tenant".
 - **Admin MFA:** admins complete a TOTP step on every session. With `ADMIN_MFA_REQUIRED=true`, an admin who has not enrolled gets 403 `mfa_enrollment_required`.
 - **Adding an admin:** create the Supabase Auth user; have them sign in at `/login` and enroll an authenticator; confirm the enrollment with them out of band; only then re-set the full `ADMIN_EMAILS` list with `wrangler pages secret put ADMIN_EMAILS` (it overwrites, it does not append).
 - **Lost authenticator:** after confirming the request with the person out of band, remove the factor in the Supabase dashboard (Authentication → Users → MFA factors); they enroll a new one at next sign-in. The same applies to tenants, who enroll on the portal Account page. There are no backup codes.

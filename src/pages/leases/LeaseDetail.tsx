@@ -21,6 +21,7 @@ import { EndMonthToMonth } from './EndMonthToMonth'
 import { LeaseCharges } from './LeaseCharges'
 import { isOpenEnd } from '../../../server/lib/open-end'
 import { LeaseTermTimeline } from './LeaseTermTimeline'
+import { HistoryTable } from '../history/HistoryTable'
 import type { Lease, Tenant, Unit, Property, LeaseAmendment, BrokerCommission, LeaseDocument, TenantNotice } from '../../types'
 
 type LeaseDetail = Lease & {
@@ -456,6 +457,7 @@ export function LeaseDetail() {
                 </SectionCard>
               ),
             },
+            { value: 'history', label: 'History', content: <HistoryTable recordId={data.id} /> },
           ]}
         />
       )}
