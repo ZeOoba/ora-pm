@@ -13,7 +13,11 @@ export function setActor(c: { env: unknown }, email: string): void {
   actors.set(c.env as object, email)
 }
 
+/** An email as the header, and so the database, holds it: anything a header cannot carry becomes `?`. */
+export const headerSafe = (email: string) => email.replace(/[^\x20-\x7e]/g, '?')
+
 /** The admin this env belongs to, as a legal header value; null for a job, the portal or a webhook. */
 export function actorOf(env: object): string | null {
-  return actors.get(env)?.replace(/[^\x20-\x7e]/g, '?') ?? null
+  const email = actors.get(env)
+  return email === undefined ? null : headerSafe(email)
 }

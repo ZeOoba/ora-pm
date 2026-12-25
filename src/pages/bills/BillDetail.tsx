@@ -42,9 +42,11 @@ function Loaded({ b, onBack, onEdit, onPay }: { b: BillDetailData; onBack: () =>
   const word = b.kind === 'credit' ? 'credit' : 'bill'
   const status = billStatus(b, today())
   const mustCheck = b.status === 'draft' && b.warnings.some((w) => w.needs_ack)
+  const editors = b.edited_by.filter((e) => e !== b.created_by.toLowerCase())
   const facts: [string, string][] = [
     ['Company', b.entity_name], ['Date', formatDate(b.bill_date)], ...(b.kind === 'bill' ? [['Due', formatDate(b.due_date)] as [string, string]] : []),
     ['Total', money(b.total_cents)], ...(b.status === 'approved' ? [[b.kind === 'credit' ? 'Unused' : 'Still owed', money(b.open_cents)] as [string, string]] : []),
+    ['Entered by', b.created_by], ...(editors.length ? [['Changed by', editors.join(', ')] as [string, string]] : []),
     ...(b.approved_by ? [['Approved by', b.approved_by] as [string, string]] : []),
     ...(b.posting_date && b.posting_date !== b.bill_date && !b.is_opening ? [['Posted on', formatDate(b.posting_date)] as [string, string]] : []),
     ...(b.void_date ? [['Voided', `${formatDate(b.void_date)}: ${b.void_reason ?? ''}`] as [string, string]] : []),
@@ -89,10 +91,11 @@ function Loaded({ b, onBack, onEdit, onPay }: { b: BillDetailData; onBack: () =>
           </div>
         )}
 
+        {b.status === 'draft' && b.approval_block && <p className="mt-4 text-sm font-medium text-foreground">{b.approval_block}</p>}
         <div className="mt-4 flex flex-wrap gap-3">
           {b.status === 'draft' && (
             <>
-              <Button disabled={approve.isPending || (mustCheck && !checked)} onClick={() => approve.mutate()}>{approve.isPending ? 'Approving…' : 'Approve'}</Button>
+              <Button disabled={approve.isPending || b.approval_block !== null || (mustCheck && !checked)} onClick={() => approve.mutate()}>{approve.isPending ? 'Approving…' : 'Approve'}</Button>
               <Button variant="ghost" onClick={() => onEdit(b)}>Edit</Button>
               <Button variant="ghost" onClick={() => setDeleting(true)}>Delete draft</Button>
             </>

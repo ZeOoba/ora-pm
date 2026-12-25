@@ -1,4 +1,5 @@
 import { Hono } from 'hono'
+import { BAD_VERSION, saveRecord, takeVersion } from '../lib/record-save'
 import { getDb } from '../db/client'
 import { UnitInsertSchema, UnitUpdateSchema } from '../lib/schemas'
 import { dbError } from '../lib/api-error'
@@ -45,14 +46,12 @@ unitsRouter.post('/', async (c) => {
 unitsRouter.put('/:id', async (c) => {
   const db = getDb(c.env)
   const raw = await c.req.json()
-  const parsed = UnitUpdateSchema.safeParse(raw)
+  const { version, fields } = takeVersion(raw)
+  if (version === null) return c.json(BAD_VERSION, 422)
+  const parsed = UnitUpdateSchema.safeParse(fields)
   if (!parsed.success) return c.json({ error: parsed.error.flatten().fieldErrors }, 422)
-  const { data, error } = await db
-    .from('units')
-    .update(parsed.data)
-    .eq('id', c.req.param('id'))
-    .select()
-    .single()
+  const { data, error, conflict } = await saveRecord(c, db, 'units', c.req.param('id'), parsed.data, version)
+  if (conflict !== null) return c.json({ error: conflict }, 409)
   if (error) return dbError(c, error, 'Failed to update unit')
   return c.json({ data })
 })

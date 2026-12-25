@@ -3,26 +3,15 @@ import { useParams, useNavigate } from 'react-router'
 import { useQuery } from '@tanstack/react-query'
 import { api } from '../../lib/api'
 import { useSaveMutation } from '../../lib/mutations'
+import { QueryState } from '../../components/QueryState'
 import { PageHeader } from '../../components/PageHeader'
 import { Field } from '../../components/form/Field'
 import { TextInput, NumberInput, Select, Textarea } from '../../components/form/inputs'
 import { FormActions } from '../../components/form/FormActions'
-import type { Property, PropertyType } from '../../types'
+import type { Property } from '../../types'
+import { changedPropertyFields, propertyPayload, type PropertyFormState } from './property-form-helpers'
 
-interface FormState {
-  name: string
-  address: string
-  city: string
-  state: string
-  zip: string
-  property_type: PropertyType
-  total_sf: string
-  cam_denominator_rsf: string
-  entity_llc: string
-  notes: string
-}
-
-const EMPTY: FormState = {
+const EMPTY: PropertyFormState = {
   name: '',
   address: '',
   city: '',
@@ -44,7 +33,7 @@ interface FormErrors {
   property_type?: string
 }
 
-function validate(f: FormState): FormErrors {
+function validate(f: PropertyFormState): FormErrors {
   const e: FormErrors = {}
   if (!f.name.trim()) e.name = 'Required'
   if (!f.address.trim()) e.address = 'Required'
@@ -62,19 +51,23 @@ export function PropertyForm() {
   const navigate = useNavigate()
   const isEdit = !!id
 
-  const [form, setForm] = useState<FormState>(EMPTY)
+  const [form, setForm] = useState<PropertyFormState>(EMPTY)
   const [errors, setErrors] = useState<FormErrors>({})
-  const [seeded, setSeeded] = useState(false)
+  /** What the form opened with; null until it is loaded. */
+  const [opened, setOpened] = useState<{ values: PropertyFormState; version: number } | null>(null)
 
-  const { data, isLoading } = useQuery({
+  const property = useQuery({
     queryKey: ['property', id],
     queryFn: () => api.get<{ data: Property & { units: unknown[] } }>(`/properties/${id}`).then(r => r.data),
     enabled: isEdit,
+    // Start from what is saved now, not from a copy another page loaded earlier.
+    refetchOnMount: 'always',
   })
+  const { data, isFetching } = property
 
   useEffect(() => {
-    if (data && !seeded) {
-      setForm({
+    if (data && !isFetching && !opened) {
+      const values: PropertyFormState = {
         name: data.name ?? '',
         address: data.address ?? '',
         city: data.city ?? '',
@@ -85,10 +78,11 @@ export function PropertyForm() {
         cam_denominator_rsf: data.cam_denominator_rsf != null ? String(data.cam_denominator_rsf) : '',
         entity_llc: data.entity_llc ?? '',
         notes: data.notes ?? '',
-      })
-      setSeeded(true)
+      }
+      setForm(values)
+      setOpened({ values, version: data.version })
     }
-  }, [data, seeded])
+  }, [data, isFetching, opened])
 
   const mutation = useSaveMutation<Property>({
     method: isEdit ? 'put' : 'post',
@@ -99,7 +93,7 @@ export function PropertyForm() {
     },
   })
 
-  function set(field: keyof FormState, value: string) {
+  function set(field: keyof PropertyFormState, value: string) {
     setForm(prev => ({ ...prev, [field]: value }))
     if (errors[field as keyof FormErrors]) {
       setErrors(prev => ({ ...prev, [field]: undefined }))
@@ -113,21 +107,15 @@ export function PropertyForm() {
       setErrors(errs)
       return
     }
-    mutation.mutate({
-      name: form.name.trim(),
-      address: form.address.trim(),
-      city: form.city.trim(),
-      state: form.state.trim().toUpperCase(),
-      zip: form.zip.trim() || null,
-      property_type: form.property_type,
-      total_sf: form.total_sf === '' ? null : Number(form.total_sf),
-      cam_denominator_rsf: form.cam_denominator_rsf === '' ? null : Number(form.cam_denominator_rsf),
-      entity_llc: form.entity_llc.trim() || null,
-      notes: form.notes.trim() || null,
-    })
+    if (!isEdit) return mutation.mutate(propertyPayload(form))
+    if (!opened) return
+    const changed = changedPropertyFields(opened.values, form)
+    if (Object.keys(changed).length === 0) return navigate(`/properties/${id}`)
+    mutation.mutate({ ...changed, version: opened.version })
   }
 
-  if (isEdit && isLoading) return <p className="text-muted-foreground p-4">Loading…</p>
+  // No form until the record is loaded: an empty one, saved, would blank the property.
+  if (isEdit && !opened) return <div><PageHeader title="Edit Property" /><QueryState query={property}>{null}</QueryState></div>
 
   return (
     <div>

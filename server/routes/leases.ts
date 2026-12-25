@@ -1,5 +1,6 @@
 import { isOpenEnd } from '../lib/open-end'
 import { Hono, type Context } from 'hono'
+import { BAD_VERSION, saveRecord, takeVersion } from '../lib/record-save'
 import { getDb } from '../db/client'
 import {
   LeaseInsertSchema, LeaseUpdateSchema, LeaseAmendmentInsertSchema, LeaseExtensionSchema, LeaseNoticeInsertSchema,
@@ -74,7 +75,9 @@ leasesRouter.post('/', async (c) => {
 leasesRouter.put('/:id', async (c) => {
   const db = getDb(c.env)
   const raw = await c.req.json()
-  const parsed = LeaseUpdateSchema.safeParse(raw)
+  const { version, fields } = takeVersion(raw)
+  if (version === null) return c.json(BAD_VERSION, 422)
+  const parsed = LeaseUpdateSchema.safeParse(fields)
   if (!parsed.success) return c.json({ error: parsed.error.flatten().fieldErrors }, 422)
   const id = c.req.param('id')
   // Plan §5a item 2: a lease billed from its schedule ignores these fields; refuse edits that would look
@@ -98,12 +101,8 @@ leasesRouter.put('/:id', async (c) => {
       if (problem) return c.json({ error: problem }, 409)
     }
   }
-  const { data, error } = await db
-    .from('leases')
-    .update(parsed.data)
-    .eq('id', id)
-    .select()
-    .single()
+  const { data, error, conflict } = await saveRecord(c, db, 'leases', id, parsed.data, version)
+  if (conflict !== null) return c.json({ error: conflict }, 409)
   if (error) return dbError(c, error, 'Failed to update lease')
   // A month-to-month lease given an end becomes an ordinary one, whose renewal is tracked (as POST does).
   if (wasOpenEnd && data.end_date && !isOpenEnd(data.end_date as string)) {

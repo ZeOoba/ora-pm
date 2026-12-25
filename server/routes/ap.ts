@@ -5,10 +5,12 @@ import { Hono, type Context } from 'hono'
 import { getDb } from '../db/client'
 import { dbError } from '../lib/api-error'
 import { apConstraintMessage, BillApproveSchema, BillSaveSchema, buildAging, PayableAccountSchema, PaymentSchema, VoidSchema, type AgingRaw } from '../lib/ap'
+import { approvalProblem, type BillToApprove } from '../lib/bill-approval'
+import { switchedOn } from '../lib/admin-env'
 import { glRuleMessage, isRealIsoDate, isUuid, ledgerToday } from '../lib/gl'
 import { voidDates } from '../lib/void-dates'
 
-type Env = { SUPABASE_URL: string; SUPABASE_SERVICE_ROLE_KEY: string }
+type Env = { SUPABASE_URL: string; SUPABASE_SERVICE_ROLE_KEY: string; ADMIN_ROLES_ENFORCED?: string }
 type Ctx = Context<{ Bindings: Env }>
 
 export const apRouter = new Hono<{ Bindings: Env }>()
@@ -21,6 +23,10 @@ function writeError(c: Ctx, err: { message: string; code?: string }, publicMsg: 
   if (!rule) return dbError(c, err, publicMsg)
   return c.json({ error: rule }, err.code === 'P0002' ? 404 : err.code === '23505' ? 409 : 422)
 }
+
+/** Why this admin cannot approve this bill, or null. Always null while roles are off. */
+const blockFor = (c: Ctx, bill: BillToApprove) =>
+  switchedOn(c.env.ADMIN_ROLES_ENFORCED) ? approvalProblem({ role: c.get('adminRole'), email: c.get('adminEmail') ?? '' }, bill) : null
 
 /** Optional uuid query value: null = not given, undefined = malformed. */
 function uuidQuery(c: Ctx, name: string): string | null | undefined {
@@ -54,7 +60,7 @@ apRouter.get('/bills/:id', async (c) => {
   const { data, error } = await getDb(c.env).rpc('ap_bill_detail', { p_bill_id: id })
   if (error) return dbError(c, error, 'Failed to load the bill')
   if (!data) return c.json({ error: 'Bill not found' }, 404)
-  return c.json({ data })
+  return c.json({ data: { ...(data as BillToApprove), approval_block: blockFor(c, data as BillToApprove) } })
 })
 
 /** Creates a draft, or replaces one (id + version). Returns the draft with its warnings. */
@@ -69,7 +75,7 @@ apRouter.post('/bills', async (c) => {
   if (saved.error) return writeError(c, saved.error, 'Failed to save the bill')
   const detail = await db.rpc('ap_bill_detail', { p_bill_id: saved.data })
   if (detail.error) return dbError(c, detail.error, 'The bill was saved, but could not be loaded')
-  return c.json({ data: detail.data }, parsed.data.id ? 200 : 201)
+  return c.json({ data: { ...(detail.data as BillToApprove), approval_block: blockFor(c, detail.data as BillToApprove) } }, parsed.data.id ? 200 : 201)
 })
 
 apRouter.delete('/bills/:id', async (c) => {
@@ -88,7 +94,17 @@ apRouter.post('/bills/:id/approve', async (c) => {
   if (!parsed.success) return c.json({ error: parsed.error.flatten().fieldErrors }, 422)
   const by = c.get('adminEmail')
   if (!by) return c.json(NO_ADMIN, 403)
-  const { error } = await getDb(c.env).rpc('ap_approve_bill', { p_bill_id: id, p_version: parsed.data.version, p_acknowledged: parsed.data.acknowledge_warnings, p_by: by })
+  const db = getDb(c.env)
+  if (switchedOn(c.env.ADMIN_ROLES_ENFORCED) && c.get('adminRole') !== 'owner') {
+    const bill = await db.from('bills').select('version, total_cents, created_by, edited_by').eq('id', id).maybeSingle()
+    if (bill.error) return dbError(c, bill.error, 'Failed to load the bill')
+    if (!bill.data) return c.json({ error: 'Bill not found' }, 404)
+    // Judged at the version being approved: ap_approve_bill refuses any other, so an edit in between changes nothing.
+    if (bill.data.version !== parsed.data.version) return c.json({ error: 'Someone changed this bill since you opened it; open it again' }, 409)
+    const block = blockFor(c, bill.data as BillToApprove)
+    if (block) return c.json({ error: block }, 403)
+  }
+  const { error } = await db.rpc('ap_approve_bill', { p_bill_id: id, p_version: parsed.data.version, p_acknowledged: parsed.data.acknowledge_warnings, p_by: by })
   if (error) return writeError(c, error, 'Failed to approve the bill')
   return c.json({ data: { id } })
 })

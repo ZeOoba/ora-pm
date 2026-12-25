@@ -263,7 +263,7 @@ export function LeaseDetail() {
           status={<StatusBadge status={data.status} />}
           actions={
             <div className="flex gap-2">
-              {data.status === 'active' && (isOpenEnd(data.end_date) ? <EndMonthToMonth leaseId={data.id} /> : <ExtendLease lease={data} />)}
+              {data.status === 'active' && (isOpenEnd(data.end_date) ? <EndMonthToMonth leaseId={data.id} version={data.version} /> : <ExtendLease lease={data} />)}
               <Button asChild variant="ghost" className="border border-border">
                 <Link to="/leases">← Back to leases</Link>
               </Button>

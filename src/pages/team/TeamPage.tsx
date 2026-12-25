@@ -19,7 +19,7 @@ type Change = { email: string; role: AdminRole | '' }
 const ROLE_LABEL: Record<AdminRole, string> = { owner: 'Owner', manager: 'Manager', bookkeeper: 'Bookkeeper', viewer: 'Viewer' }
 const ROLE_TEXT: Record<AdminRole, string> = {
   owner: 'Everything, including the team, loading company data, deleting a building, setting up the books and signing a month.',
-  manager: 'Buildings, tenants, leases, repairs and shared-cost recovery. Approves bills and voids charges. Cannot record payments or use the bank pages.',
+  manager: 'Buildings, tenants, leases, repairs and shared-cost recovery. Approves bills up to $5,000 that someone else entered, and voids charges. Cannot record payments or use the bank pages.',
   bookkeeper: 'Enters bills, records payments, and keeps the bank and the books. Cannot approve a bill, void a charge or change a lease.',
   viewer: 'Sees everything except this page. Changes nothing.',
 }

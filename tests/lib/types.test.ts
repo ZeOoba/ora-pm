@@ -4,6 +4,7 @@ import type { Property, Lease, Charge, ARLedgerRow, RentRollRow, CriticalDateRow
 describe('domain types', () => {
   it('Property type has required fields', () => {
     const p: Property = {
+      version: 1,
       id: 'uuid', name: '100 Example', address: '100 Example Rd',
       city: 'Columbia', state: 'MD', zip: '00000',
       total_sf: 20000, cam_denominator_rsf: null, property_type: 'industrial', entity_llc: 'ORA LLC',
@@ -31,6 +32,7 @@ describe('domain types', () => {
 
   it('Lease type has required financial fields', () => {
     const l: Lease = {
+      version: 1,
       id: 'l1', tenant_id: 't1', unit_id: 'u1',
       start_date: '2026-01-01', end_date: '2027-01-01',
       status: 'active', rent_type: 'nnn',

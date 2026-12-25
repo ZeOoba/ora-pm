@@ -21,6 +21,8 @@ export type CriticalDateUrgency = 'overdue' | 'urgent' | 'warning' | 'notice'
 
 // ── Table types ────────────────────────────────────────────────────────────
 export interface Property {
+  /** Counts the changes to this row (0060). An edit form sends back the one it opened with. */
+  version: number
   id: string; name: string; address: string; city: string; state: string; zip: string
   total_sf: number | null; property_type: PropertyType; entity_llc: string | null
   /** 0021: CAM Proportionate Share denominator (building/project rentable SF the lease names). */
@@ -29,11 +31,15 @@ export interface Property {
 }
 
 export interface Unit {
+  /** Counts the changes to this row (0060). An edit form sends back the one it opened with. */
+  version: number
   id: string; property_id: string; suite: string; floor: string | null
   sf: number; status: UnitStatus; created_at: string
 }
 
 export interface Tenant {
+  /** Counts the changes to this row (0060). An edit form sends back the one it opened with. */
+  version: number
   id: string; name: string; contact_name: string | null; contact_email: string | null
   contact_phone: string | null; auth_user_id: string | null; stripe_customer_id: string | null
   legal_name?: string | null; dba?: string | null; notice_address?: string | null; billing_address?: string | null; guarantor_name?: string | null
@@ -53,6 +59,8 @@ export interface LeaseOption {
 }
 
 export interface Lease {
+  /** Counts the changes to this row (0060). An edit form sends back the one it opened with. */
+  version: number
   id: string; tenant_id: string; unit_id: string
   start_date: string; end_date: string; status: LeaseStatus; rent_type: RentType
   base_rent_monthly: number; cam_estimate_monthly: number; security_deposit: number

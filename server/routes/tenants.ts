@@ -1,4 +1,5 @@
 import { Hono } from 'hono'
+import { BAD_VERSION, saveRecord, takeVersion } from '../lib/record-save'
 import { getDb } from '../db/client'
 import { TenantInsertSchema, TenantUpdateSchema, TenantCorrespondenceInsertSchema } from '../lib/schemas'
 import { dbError } from '../lib/api-error'
@@ -54,14 +55,12 @@ tenantsRouter.post('/', async (c) => {
 tenantsRouter.put('/:id', async (c) => {
   const db = getDb(c.env)
   const raw = await c.req.json()
-  const parsed = TenantUpdateSchema.safeParse(raw)
+  const { version, fields } = takeVersion(raw)
+  if (version === null) return c.json(BAD_VERSION, 422)
+  const parsed = TenantUpdateSchema.safeParse(fields)
   if (!parsed.success) return c.json({ error: parsed.error.flatten().fieldErrors }, 422)
-  const { data, error } = await db
-    .from('tenants')
-    .update(parsed.data)
-    .eq('id', c.req.param('id'))
-    .select()
-    .single()
+  const { data, error, conflict } = await saveRecord(c, db, 'tenants', c.req.param('id'), parsed.data, version)
+  if (conflict !== null) return c.json({ error: conflict }, 409)
   if (error) return dbError(c, error, 'Failed to update tenant')
   return c.json({ data })
 })

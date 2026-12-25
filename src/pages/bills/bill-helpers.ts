@@ -18,7 +18,7 @@ export type BillLine = {
   property_id: string | null; property_name: string | null; category: string | null; recoverable: boolean; tax_box: TaxBox | null
 }
 export type BillDetailData = BillRow & {
-  memo: string | null; posting_date: string | null; created_by: string; approved_by: string | null; voided_by: string | null; void_date: string | null; void_reason: string | null
+  memo: string | null; posting_date: string | null; created_by: string; edited_by: string[]; approval_block: string | null; approved_by: string | null; voided_by: string | null; void_date: string | null; void_reason: string | null
   lines: BillLine[]; warnings: { code: string; message: string; needs_ack: boolean }[]
   payments: { payment_id: string; payment_date: string; method: string; reference: string | null; status: 'posted' | 'void'; applied_cents: number; void_date: string | null; payer_name: string | null }[]
 }
