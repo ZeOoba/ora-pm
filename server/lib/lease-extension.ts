@@ -68,14 +68,15 @@ export type ExtensionResult =
 const DAY_MS = 86_400_000
 const isoOf = (n: number) => new Date(n * DAY_MS).toISOString().slice(0, 10)
 const day = (iso: string) => isoDayNumber(iso) as number
-const addDays = (iso: string, n: number) => isoOf(day(iso) + n)
-const isActive = (r: { superseded_at?: string | null }) => r.superseded_at === null || r.superseded_at === undefined
-const cents = (n: number) => Math.round(n * 100)
-const monthIndex = (iso: string) => Number(iso.slice(0, 4)) * 12 + Number(iso.slice(5, 7)) - 1
-const periodOf = (m: number) => `${Math.floor(m / 12)}-${String((m % 12) + 1).padStart(2, '0')}`
+export const addDays = (iso: string, n: number) => isoOf(day(iso) + n)
+export const isActive = (r: { superseded_at?: string | null }) => r.superseded_at === null || r.superseded_at === undefined
+export const cents = (n: number) => Math.round(n * 100)
+export const monthIndex = (iso: string) => Number(iso.slice(0, 4)) * 12 + Number(iso.slice(5, 7)) - 1
+export const periodOf = (m: number) => `${Math.floor(m / 12)}-${String((m % 12) + 1).padStart(2, '0')}`
+export const covering = <T extends { effective_start: string; effective_end: string }>(rows: T[], d: string) => rows.find((r) => r.effective_start <= d && d <= r.effective_end)
 const MAX_YEARS = 30
 /** 2027-03-01 -> Mar 1, 2027: these messages are read by a person. */
-const say = (iso: string) => new Date(`${iso}T00:00:00Z`).toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric', timeZone: 'UTC' })
+export const say = (iso: string) => new Date(`${iso}T00:00:00Z`).toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric', timeZone: 'UTC' })
 
 /** One charge across its rows: 0020 and 0035 allow one active 'other' row per day for a code and for a description. */
 const sameCharge = (a: RecurringChargeRow, b: RecurringChargeRow) => a.type === b.type
@@ -86,7 +87,7 @@ const sameCharge = (a: RecurringChargeRow, b: RecurringChargeRow) => a.type === 
  * starts from 31 days before it until the next one is due, and cannot tell an extension's row from the adjustment.
  * Counted from the rule, not read from the view, which lists only the next 90 days.
  */
-function clearedCpiDates(rules: CpiRule[], before: { effective_start: string }[], after: { effective_start: string }[], newEnd: string, today: string): string[] {
+export function clearedCpiDates(rules: CpiRule[], before: { effective_start: string }[], after: { effective_start: string }[], newEnd: string, today: string): string[] {
   const out = new Set<string>()
   for (const r of rules) {
     const until = r.applies_until !== null && r.applies_until < newEnd ? r.applies_until : newEnd
@@ -196,7 +197,6 @@ export function planLeaseExtension(s: ExtensionState, inp: ExtensionInput, today
     concessions: s.concessions.filter(isActive),
   }
 
-  const covering = <T extends { effective_start: string; effective_end: string }>(rows: T[], d: string) => rows.find((r) => r.effective_start <= d && d <= r.effective_end)
   plan.base_rent_today = covering(after.rent, today)?.base_rent_monthly ?? lease.base_rent_monthly
   const camAfter = after.recurring.filter((r) => r.type === 'cam_estimate')
   if (camAfter.length > 0) plan.cam_today = covering(camAfter, today)?.amount_monthly ?? 0

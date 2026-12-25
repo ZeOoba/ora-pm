@@ -3,10 +3,12 @@ import { Hono, type Context } from 'hono'
 import { BAD_VERSION, saveRecord, takeVersion } from '../lib/record-save'
 import { getDb } from '../db/client'
 import {
-  LeaseInsertSchema, LeaseUpdateSchema, LeaseAmendmentInsertSchema, LeaseExtensionSchema, LeaseNoticeInsertSchema,
+  LeaseInsertSchema, LeaseUpdateSchema, LeaseAmendmentInsertSchema, LeaseChangeSchema, LeaseExtensionSchema, LeaseNoticeInsertSchema,
 } from '../lib/schemas'
+import { fetchAllPages, POSTGREST_MAX_ROWS } from '../lib/postgrest-paging'
 import { dbError } from '../lib/api-error'
 import { scheduledLeaseEditProblem, type LeaseMoneyFields, type LeaseScheduleShape } from '../lib/lease-edit-guard'
+import { planLeaseChange, type ChangeState } from '../lib/lease-change'
 import { planLeaseExtension, type ExtensionInput, type ExtensionPlan, type ExtensionPreview, type ExtensionState } from '../lib/lease-extension'
 import { parseListQuery, listErrorResponse } from '../lib/list-query'
 
@@ -165,12 +167,16 @@ async function loadExtensionState(db: ReturnType<typeof getDb>, id: string, toda
   return { state }
 }
 
+async function sha256(text: string): Promise<string> {
+  const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(text))
+  return [...new Uint8Array(digest)].map((b) => b.toString(16).padStart(2, '0')).join('')
+}
+
 /** Identifies exactly what was reviewed: the stored rows, the terms entered and the resulting plan. */
 async function reviewId(state: ExtensionState, input: ExtensionInput, result: { plan: ExtensionPlan; preview: ExtensionPreview }): Promise<string> {
   const sorted = (rows: unknown[]) => rows.map((r) => JSON.stringify(r)).sort()
   const text = JSON.stringify([state.lease, sorted(state.rent), sorted(state.recurring), sorted(state.concessions), input, sorted(result.plan.insert_rent), sorted(result.plan.insert_recurring), result.plan.base_rent_today, result.plan.cam_today, result.preview.next_month, result.preview.past_months, result.preview.open_month, result.preview.cam_change, sorted(result.preview.warnings)])
-  const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(text))
-  return [...new Uint8Array(digest)].map((b) => b.toString(16).padStart(2, '0')).join('')
+  return sha256(text)
 }
 
 const EXTEND_REFUSALS: Record<string, { status: 404 | 409; error: string }> = {
@@ -224,6 +230,80 @@ async function handleExtension(c: Context<{ Bindings: Env }>, save: boolean) {
 }
 leasesRouter.post('/:id/extension/preview', (c) => handleExtension(c, false))
 leasesRouter.post('/:id/extension', (c) => handleExtension(c, true))
+
+// ── Change of terms: rent, CAM or an earlier end (server/lib/lease-change.ts) ──
+async function loadChangeState(db: ReturnType<typeof getDb>, id: string): Promise<{ state: ChangeState } | { error: { message: string; code?: string } } | { missing: true }> {
+  const { data: lease, error } = await db.from('leases')
+    .select('id, status, start_date, end_date, base_rent_monthly, cam_estimate_monthly, autopay_enabled, version').eq('id', id).maybeSingle()
+  if (error) return { error }
+  if (!lease) return { missing: true }
+  const [rent, recurring, concessions, cpi, posted, forward] = await Promise.all([
+    db.from('lease_rent_schedule').select('id, effective_start, effective_end, base_rent_monthly, superseded_at').eq('lease_id', id).order('id'),
+    db.from('lease_recurring_charges').select('id, type, charge_code, description, amount_monthly, effective_start, effective_end, superseded_at').eq('lease_id', id).order('id'),
+    db.from('lease_concessions').select('charge_type, period_start, period_end, kind, value, reason, clause_ref, superseded_at').eq('lease_id', id).order('id'),
+    db.from('lease_escalation_rules').select('first_adjustment_date, cadence_months, applies_until, created_at').eq('lease_id', id).eq('kind', 'cpi').is('superseded_at', null).order('id'),
+    fetchAllPages<ChangeState['posted'][number] & { id: string }>((after) => {
+      let q = db.from('charges').select('id, type, amount, idempotency_key, period_start, voided_at').eq('lease_id', id)
+      if (after !== null) q = q.gt('id', after)
+      return q.order('id').limit(POSTGREST_MAX_ROWS)
+    }, (r) => r.id),
+    db.from('balance_forwards').select('as_of').eq('lease_id', id).is('voided_at', null).order('as_of', { ascending: false }).limit(1).maybeSingle(),
+  ])
+  const readErr = rent.error ?? recurring.error ?? concessions.error ?? cpi.error ?? posted.error ?? forward.error
+  if (readErr) return { error: readErr }
+  return { state: {
+    lease: { ...lease, base_rent_monthly: Number(lease.base_rent_monthly), cam_estimate_monthly: Number(lease.cam_estimate_monthly), autopay_enabled: lease.autopay_enabled === true },
+    rent: (rent.data ?? []).map((r) => ({ ...r, base_rent_monthly: Number(r.base_rent_monthly) })),
+    recurring: (recurring.data ?? []).map((r) => ({ ...r, amount_monthly: Number(r.amount_monthly) })),
+    concessions: (concessions.data ?? []).map((r) => ({ ...r, value: r.value === null ? null : Number(r.value) })),
+    cpiRules: (cpi.data ?? []).map((r) => ({
+      first_adjustment_date: r.first_adjustment_date, cadence_months: r.cadence_months, applies_until: r.applies_until as string | null,
+      entered: easternDate(new Date(r.created_at)),
+    })),
+    posted: posted.data.map((r) => ({ ...r, amount: Number(r.amount) })),
+    cutoff: forward.data?.as_of ?? null,
+  } }
+}
+
+const CHANGE_REFUSALS: Record<string, { status: 404 | 409; error: string }> = {
+  lease_not_found: { status: 404, error: 'Lease not found' },
+  not_open: { status: 409, error: 'Only an active or pending lease can be changed.' },
+  stale: { status: 409, error: 'This lease was changed since you opened it. Reload and check it before changing it.' },
+}
+
+async function handleChange(c: Context<{ Bindings: Env }>, save: boolean) {
+  const parsed = LeaseChangeSchema.safeParse(await c.req.json().catch(() => null))
+  if (!parsed.success) return c.json({ error: parsed.error.flatten().fieldErrors }, 422)
+  const id = c.req.param('id') as string
+  if (!/^[0-9a-f-]{36}$/i.test(id)) return c.json({ error: 'Lease not found' }, 404)
+  const { review_id: reviewed, ...input } = parsed.data
+  if (save && !reviewed) return c.json({ error: 'Review the change before saving it.' }, 422)
+  const db = getDb(c.env)
+  const loaded = await loadChangeState(db, id)
+  if ('error' in loaded) return dbError(c, loaded.error, 'Failed to read the lease')
+  if ('missing' in loaded) return c.json({ error: 'Lease not found' }, 404)
+  const { state } = loaded
+  const result = planLeaseChange(state, input, easternDate(new Date()))
+  if ('problem' in result) return c.json({ error: result.problem }, 409)
+  // The rows read (in id order), the terms entered and everything the person was shown.
+  const current = await sha256(JSON.stringify([state.lease, state.rent, state.recurring, state.concessions, input, result.plan, result.preview]))
+  if (!save) return c.json({ data: { ...result.preview, review_id: current } })
+  if (reviewed !== current) return c.json({ error: 'Something on this lease changed after you reviewed it. Go back and review it again.' }, 409)
+
+  const active = (rows: { id: string; superseded_at?: string | null }[]) => rows.filter((r) => !r.superseded_at).map((r) => r.id)
+  const { data, error } = await db.rpc('change_lease_terms', { p: {
+    ...result.plan, lease_id: id, kind: input.kind, expected_version: state.lease.version, expected_rent_ids: active(state.rent),
+    expected_recurring_ids: active(state.recurring), end_date: result.preview.end_date,
+  } })
+  if (error) return dbError(c, error, 'Failed to change the lease; nothing was saved')
+  const outcome = String((data as { outcome?: string } | null)?.outcome ?? '')
+  if (outcome === 'changed_terms') return c.json({ data })
+  const refusal = CHANGE_REFUSALS[outcome]
+  if (refusal) return c.json({ error: refusal.error }, refusal.status)
+  return c.json({ error: 'Failed to change the lease; nothing was saved' }, 500)
+}
+leasesRouter.post('/:id/terms/preview', (c) => handleChange(c, false))
+leasesRouter.post('/:id/terms', (c) => handleChange(c, true))
 
 // GET /api/leases/:id/notices
 leasesRouter.get('/:id/notices', async (c) => {

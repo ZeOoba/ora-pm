@@ -384,6 +384,21 @@ export const LeaseExtensionSchema = z.object({
   review_id: z.string().regex(/^[0-9a-f]{64}$/).nullish(),
 }).strict()
 
+// Change of rent, CAM or an earlier end (POST /leases/:id/terms and /terms/preview). Dates are checked against the
+// stored lease by server/lib/lease-change.ts.
+export const LeaseChangeSchema = z.object({
+  version: z.number().int().positive(),
+  kind: z.enum(['amendment', 'correction']),
+  rent_steps: z.array(z.object({
+    effective_start: isoDate,
+    base_rent_monthly: monthlyLeaseAmount(positiveAmount),
+  }).strict()).max(60).nullish(),
+  cam: z.object({ effective_start: isoDate, amount_monthly: monthlyLeaseAmount(nonNegativeAmount) }).strict().nullish(),
+  new_end_date: isoDate.nullish(),
+  /** The review_id the preview returned; required to save. */
+  review_id: z.string().regex(/^[0-9a-f]{64}$/).nullish(),
+}).strict()
+
 // Lease notice insert (POST /leases/:id/notices) — lease_id comes from the
 // URL param. LeaseDetail.tsx's NoticesSection form.
 export const LeaseNoticeInsertSchema = z.object({

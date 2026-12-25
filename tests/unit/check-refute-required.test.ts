@@ -90,7 +90,7 @@ describe('check-refute-required — financial-source classification', () => {
     // 25 on main (#67 ar-aging-report, #71 gl.ts lib + route, #76 qb-iif-accounts, #81 gl-opening-balance) + server/lib/lease-abstract.ts from this PR.
     // + server/lib/balance-forward-import.ts and server/routes/balance-forwards.ts (0030).
     // + server/routes/portal.ts, server/lib/portal-data.ts, server/lib/financial-report.ts (audit 2026-11-23).
-    expect(FINANCIAL_SOURCE_PATHS.size).toBe(90)
+    expect(FINANCIAL_SOURCE_PATHS.size).toBe(91)
     for (const p of [
       'server/routes/cron.ts',
       'server/routes/stripe.ts',
@@ -108,6 +108,7 @@ describe('check-refute-required — financial-source classification', () => {
       'server/lib/lease-approve.ts',
       'server/lib/lease-edit-guard.ts',
       'server/lib/lease-extension.ts',
+      'server/lib/lease-change.ts',
       'server/lib/billing-gaps.ts',
       'server/lib/lease-abstract.ts',
       'scripts/backfill-rent-schedule.ts',
