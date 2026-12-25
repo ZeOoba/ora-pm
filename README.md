@@ -161,6 +161,7 @@ A request that fails a credential check is refused. `/api/health`, not drawn, is
 | `/api/exports` | `exports.ts` | `GET /qb-iif`: QuickBooks Desktop IIF export |
 | `/api/intake` | `intake.ts` | `POST /lease`, `/lease/recheck`, `/lease/approve` (see [Lease intake](#lease-intake)) |
 | `/api/search` | `search.ts` | Global search |
+| `/api/data-health` | `data-health.ts` | Incomplete or contradictory records and where to fix each; read-only |
 | `/api/cron` | `cron.ts` | `monthly-billing`, `critical-dates-alerts` (+ `/ack`), `delinquency-check`, `maintenance-schedules` |
 | `/api/stripe`, `/api/webhooks` | `stripe.ts`, `webhook.ts` | Tenant customer, setup intent, payment intent; `POST /webhooks/stripe` |
 | `/api/portal`, `/api/portal/insurance` | `portal.ts`, `portal-insurance.ts` | `/me`, `/charges`, `/payments`, `/lease`, `/aging`, `/documents`, `PATCH /autopay`; certificate file (`/insurance/file`, 10 MB, PDF/JPG/PNG) and details |
@@ -255,6 +256,10 @@ The default **Full abstract** mode extracts the whole lease with a page and quot
 - `apply_company_load()` (`0056`) writes everything or nothing, to a fixed list of tables and columns. It cannot write a charge, a payment, a ledger entry or a lease's status, and it deletes nothing. The same files a second time change nothing.
 - Loans, the owner's insurance and property tax sit on each property's page. They are records with reminders and post nothing.
 - To try real files privately first: `npx tsx scripts/company-data/load.ts --files <folder> --db <new folder>` runs the same code on a database in a folder. It refuses any address, and any folder inside this repository.
+
+### Data health
+
+**Data health** (Portfolio menu) checks properties, units, tenants, leases, loans and vendors for missing details and records that contradict each other, says why each matters and where to fix it. The expense-recovery checks run the true-up's own rules (`server/lib/cam.ts`) without expenses, so they do not cover the guards that need the year's figures. The rules are in [`server/lib/data-health.ts`](server/lib/data-health.ts). The page changes nothing, and nothing reads its answer. Properties marked sold are left out. Unbilled months are on Today, not here.
 
 ### CAM and the ledger
 

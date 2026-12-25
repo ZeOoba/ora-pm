@@ -5,24 +5,23 @@ import { api } from '../../lib/api'
 import { useSaveMutation } from '../../lib/mutations'
 import { isValidEmail } from '../../lib/validation'
 import { PageHeader } from '../../components/PageHeader'
+import { QueryState } from '../../components/QueryState'
 import { Field } from '../../components/form/Field'
 import { TextInput, Textarea } from '../../components/form/inputs'
 import { FormActions } from '../../components/form/FormActions'
 import type { Tenant } from '../../types'
+import { changedTenantFields, tenantPayload, type TenantFormState } from './tenant-form-helpers'
 
-interface FormState {
-  name: string
-  contact_name: string
-  contact_email: string
-  contact_phone: string
-  notes: string
-}
-
-const EMPTY: FormState = {
+const EMPTY: TenantFormState = {
   name: '',
   contact_name: '',
   contact_email: '',
   contact_phone: '',
+  legal_name: '',
+  dba: '',
+  notice_address: '',
+  billing_address: '',
+  guarantor_name: '',
   notes: '',
 }
 
@@ -31,7 +30,7 @@ interface FormErrors {
   contact_email?: string
 }
 
-function validate(f: FormState): FormErrors {
+function validate(f: TenantFormState): FormErrors {
   const e: FormErrors = {}
   if (!f.name.trim()) e.name = 'Required'
   if (f.contact_email.trim() && !isValidEmail(f.contact_email.trim())) {
@@ -45,28 +44,36 @@ export function TenantForm() {
   const navigate = useNavigate()
   const isEdit = !!id
 
-  const [form, setForm] = useState<FormState>(EMPTY)
+  const [form, setForm] = useState<TenantFormState>(EMPTY)
   const [errors, setErrors] = useState<FormErrors>({})
-  const [seeded, setSeeded] = useState(false)
+  /** The values the form opened with; null until they are loaded. */
+  const [opened, setOpened] = useState<TenantFormState | null>(null)
 
-  const { data, isLoading } = useQuery({
+  const tenant = useQuery({
     queryKey: ['tenant', id],
     queryFn: () => api.get<{ data: Tenant }>(`/tenants/${id}`).then(r => r.data),
     enabled: isEdit,
   })
+  const { data } = tenant
 
   useEffect(() => {
-    if (data && !seeded) {
-      setForm({
+    if (data && !opened) {
+      const values = {
         name: data.name ?? '',
         contact_name: data.contact_name ?? '',
         contact_email: data.contact_email ?? '',
         contact_phone: data.contact_phone ?? '',
+        legal_name: data.legal_name ?? '',
+        dba: data.dba ?? '',
+        notice_address: data.notice_address ?? '',
+        billing_address: data.billing_address ?? '',
+        guarantor_name: data.guarantor_name ?? '',
         notes: data.notes ?? '',
-      })
-      setSeeded(true)
+      }
+      setForm(values)
+      setOpened(values)
     }
-  }, [data, seeded])
+  }, [data, opened])
 
   const mutation = useSaveMutation<Tenant>({
     method: isEdit ? 'put' : 'post',
@@ -77,7 +84,7 @@ export function TenantForm() {
     },
   })
 
-  function set(field: keyof FormState, value: string) {
+  function set(field: keyof TenantFormState, value: string) {
     setForm(prev => ({ ...prev, [field]: value }))
     if (errors[field as keyof FormErrors]) {
       setErrors(prev => ({ ...prev, [field]: undefined }))
@@ -91,16 +98,15 @@ export function TenantForm() {
       setErrors(errs)
       return
     }
-    mutation.mutate({
-      name: form.name.trim(),
-      contact_name: form.contact_name.trim() || null,
-      contact_email: form.contact_email.trim() || null,
-      contact_phone: form.contact_phone.trim() || null,
-      notes: form.notes.trim() || null,
-    })
+    if (!isEdit) return mutation.mutate(tenantPayload(form))
+    if (!opened) return
+    const changed = changedTenantFields(opened, form)
+    if (Object.keys(changed).length === 0) return navigate(`/tenants/${id}`)
+    mutation.mutate(changed)
   }
 
-  if (isEdit && isLoading) return <p className="text-muted-foreground p-4">Loading…</p>
+  // No form until the record is loaded: an empty one, saved, would blank the tenant.
+  if (isEdit && !opened) return <div><PageHeader title="Edit Tenant" /><QueryState query={tenant}>{null}</QueryState></div>
 
   return (
     <div>
@@ -142,6 +148,26 @@ export function TenantForm() {
               onChange={e => set('contact_phone', e.target.value)}
               placeholder="e.g. (614) 555-1234"
             />
+          </Field>
+
+          <Field label="Legal Name" htmlFor="legal_name" hint="Exactly as the lease names the tenant">
+            <TextInput id="legal_name" value={form.legal_name} maxLength={2000} onChange={e => set('legal_name', e.target.value)} />
+          </Field>
+
+          <Field label="Doing Business As" htmlFor="dba">
+            <TextInput id="dba" value={form.dba} maxLength={2000} onChange={e => set('dba', e.target.value)} />
+          </Field>
+
+          <Field label="Notice Address" htmlFor="notice_address" hint="Where the lease says formal notices go">
+            <Textarea id="notice_address" value={form.notice_address} maxLength={2000} onChange={e => set('notice_address', e.target.value)} />
+          </Field>
+
+          <Field label="Billing Address" htmlFor="billing_address">
+            <Textarea id="billing_address" value={form.billing_address} maxLength={2000} onChange={e => set('billing_address', e.target.value)} />
+          </Field>
+
+          <Field label="Guarantor" htmlFor="guarantor_name">
+            <TextInput id="guarantor_name" value={form.guarantor_name} maxLength={2000} onChange={e => set('guarantor_name', e.target.value)} />
           </Field>
 
           <Field label="Notes" htmlFor="notes">

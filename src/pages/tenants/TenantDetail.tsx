@@ -235,6 +235,11 @@ function TenantView({ data, id }: { data: TenantWithJoins; id: string | undefine
                   ) : '—'}
                 </DetailRow>
                 <DetailRow label="Phone">{data.contact_phone ?? '—'}</DetailRow>
+                <DetailRow label="Legal name">{data.legal_name ?? '—'}</DetailRow>
+                {data.dba && <DetailRow label="Doing business as">{data.dba}</DetailRow>}
+                <DetailRow label="Notice address">{data.notice_address ?? '—'}</DetailRow>
+                {data.billing_address && <DetailRow label="Billing address">{data.billing_address}</DetailRow>}
+                {data.guarantor_name && <DetailRow label="Guarantor">{data.guarantor_name}</DetailRow>}
               </DetailList>
               {data.notes && (
                 <p className="mt-3 border-t border-border pt-3 text-sm text-status-neutral">{data.notes}</p>

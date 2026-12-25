@@ -115,6 +115,10 @@ describe('Portal shell', () => {
     expect(html).toMatch(/aria-current="page"[^>]*>Home</)
     expect(html).toContain('Sign out')
     expect(html).toContain('overflow-x-auto')
+    // On a phone every page is still reachable: four in the bar, the rest behind More.
+    const phone = html.slice(html.indexOf('aria-label="Portal, phone"'))
+    for (const to of ['/portal', '/portal/pay', '/portal/requests', '/portal/lease']) expect(phone).toContain(`href="${to}"`)
+    expect(phone).toMatch(/aria-expanded="false"[^>]*>.*More/)
     expect(html).toContain('BODY')
   })
 })

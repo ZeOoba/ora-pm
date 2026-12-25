@@ -1,4 +1,6 @@
+import { useState } from 'react'
 import { Link, useLocation } from 'react-router'
+import { CreditCard, FileText, House, Menu, Wrench } from 'lucide-react'
 import type { Session } from '@supabase/supabase-js'
 import { portalSupabase } from '../lib/supabase-portal'
 
@@ -13,17 +15,29 @@ const NAV = [
   { to: '/portal/account', label: 'Account' },
 ]
 
+/** What a tenant opens the portal for, one thumb away on a phone. Everything else is under More. */
+const PHONE_NAV = [
+  { to: '/portal', label: 'Home', Icon: House },
+  { to: '/portal/pay', label: 'Pay', Icon: CreditCard },
+  { to: '/portal/requests', label: 'Repairs', Icon: Wrench },
+  { to: '/portal/lease', label: 'Lease', Icon: FileText },
+]
+const MORE = NAV.filter((n) => !PHONE_NAV.some((p) => p.to === n.to))
+
 /**
  * Tenant portal frame (prototype screen 4a): white header with the landlord name and a tab row.
- * The tab row scrolls sideways on phones instead of wrapping.
+ * On phones the eight tabs did not fit and most were hidden off the side, so a bar at the bottom replaces them.
  */
 export function PortalShell({ session, children }: { session: Session; children: React.ReactNode }) {
   const { pathname } = useLocation()
+  const [moreOpen, setMoreOpen] = useState(false)
+  const onMorePage = MORE.some((n) => n.to === pathname)
+  const phoneItem = (on: boolean) => `flex min-h-14 flex-1 flex-col items-center justify-center gap-0.5 text-xs ${on ? 'font-semibold text-navy' : 'text-muted-foreground'}`
 
   return (
     <div className="min-h-screen bg-ivory">
       <header className="border-b border-border bg-card">
-        <div className="mx-auto flex max-w-6xl flex-wrap items-center justify-between gap-x-6 gap-y-2 px-4 pt-4 sm:px-8">
+        <div className="mx-auto flex max-w-6xl flex-wrap items-center justify-between gap-x-6 gap-y-2 px-4 py-4 sm:px-8 sm:pb-0">
           <div className="flex flex-col">
             <span className="font-display text-xl leading-tight text-navy">Oxford Realty Advisors</span>
             <span className="text-[11px] text-muted-foreground">Tenant portal</span>
@@ -39,7 +53,7 @@ export function PortalShell({ session, children }: { session: Session; children:
             </button>
           </div>
         </div>
-        <nav aria-label="Portal" className="mx-auto flex max-w-6xl gap-6 overflow-x-auto px-4 text-sm sm:px-8">
+        <nav aria-label="Portal" className="mx-auto hidden max-w-6xl gap-6 overflow-x-auto px-8 text-sm sm:flex">
           {NAV.map(({ to, label }) => {
             const active = pathname === to
             return (
@@ -57,7 +71,28 @@ export function PortalShell({ session, children }: { session: Session; children:
           })}
         </nav>
       </header>
-      <main className="mx-auto w-full max-w-6xl px-4 py-6 sm:px-8 sm:py-9">{children}</main>
+      {moreOpen && <div aria-hidden="true" className="fixed inset-0 z-30 bg-navy/20 sm:hidden" onClick={() => setMoreOpen(false)} />}
+      <main className="mx-auto w-full max-w-6xl px-4 pb-24 pt-6 sm:px-8 sm:py-9">{children}</main>
+      <nav aria-label="Portal, phone" onKeyDown={(e) => { if (e.key === 'Escape') setMoreOpen(false) }} className="fixed inset-x-0 bottom-0 z-40 border-t border-border bg-card pb-[env(safe-area-inset-bottom)] sm:hidden">
+        {moreOpen && (
+          <div id="portal-more" className="border-b border-border px-4 py-2">
+            {MORE.map(({ to, label }) => (
+              <Link key={to} to={to} onClick={() => setMoreOpen(false)} aria-current={pathname === to ? 'page' : undefined}
+                className={`flex min-h-12 items-center text-sm ${pathname === to ? 'font-semibold text-navy' : 'text-foreground'}`}>{label}</Link>
+            ))}
+          </div>
+        )}
+        <div className="flex">
+          {PHONE_NAV.map(({ to, label, Icon }) => (
+            <Link key={to} to={to} onClick={() => setMoreOpen(false)} aria-current={pathname === to ? 'page' : undefined} className={phoneItem(pathname === to)}>
+              <Icon aria-hidden="true" className="h-5 w-5" />{label}
+            </Link>
+          ))}
+          <button type="button" aria-expanded={moreOpen} aria-controls={moreOpen ? 'portal-more' : undefined} onClick={() => setMoreOpen((o) => !o)} className={phoneItem(moreOpen || onMorePage)}>
+            <Menu aria-hidden="true" className="h-5 w-5" />More
+          </button>
+        </div>
+      </nav>
     </div>
   )
 }

@@ -1,5 +1,5 @@
 import { useState } from 'react'
-import { useParams, Link } from 'react-router'
+import { useParams, useSearchParams, Link } from 'react-router'
 import { useQuery } from '@tanstack/react-query'
 import { api } from '../../lib/api'
 import { useSaveMutation } from '../../lib/mutations'
@@ -54,6 +54,8 @@ function validateUnit(f: UnitForm): UnitErrors {
 
 export function PropertyDetail() {
   const { id } = useParams<{ id: string }>()
+  const [searchParams] = useSearchParams()
+  const tab = searchParams.get('tab')
   const [showUnitForm, setShowUnitForm] = useState(false)
   const [unitForm, setUnitForm] = useState<UnitForm>(EMPTY_UNIT)
   const [unitErrors, setUnitErrors] = useState<UnitErrors>({})
@@ -159,6 +161,7 @@ export function PropertyDetail() {
             { label: 'Past due', value: compactMoney(pastDueTotal), warn: pastDueTotal > 0 },
             { label: 'Entity LLC', value: data.entity_llc ?? '—' },
           ]}
+          defaultTab={tab === 'units' || tab === 'records' ? tab : undefined}
           tabs={[
             {
               value: 'overview',

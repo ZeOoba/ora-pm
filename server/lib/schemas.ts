@@ -62,11 +62,18 @@ export const PropertyUpdateSchema = PropertyInsertSchema.partial()
 // Tenant — TenantForm.tsx handleSubmit is the sole API write path (POST/PUT).
 // auth_user_id and stripe_customer_id are server-owned (portal-auth.ts,
 // stripe.ts) and deliberately excluded; `.strict()` turns them into a 422.
+const partyText = z.string().trim().min(1, 'Leave it out rather than blank').max(2000).nullish()
 export const TenantInsertSchema = z.object({
   name: z.string().min(1),
   contact_name: z.string().nullish(),
   contact_email: z.string().email().nullish(),
   contact_phone: z.string().nullish(),
+  // 0020: the parties and addresses a notice, estoppel or amendment needs. Lease intake fills them only when blank.
+  legal_name: partyText,
+  dba: partyText,
+  notice_address: partyText,
+  billing_address: partyText,
+  guarantor_name: partyText,
   notes: z.string().nullish(),
 }).strict()
 export const TenantUpdateSchema = TenantInsertSchema.partial()
