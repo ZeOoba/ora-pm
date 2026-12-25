@@ -95,6 +95,10 @@ jobs:
           bash scripts/delinquency-backup.test.sh
           bash scripts/maintenance-schedules.test.sh
 
+      # Only checks that the timer Worker builds. It deploys from billing-timer.yml, by hand.
+      - name: Billing timer builds
+        run: npx wrangler deploy --dry-run --config workers/billing-timer/wrangler.toml
+
       # Deploy-env gate (scripts/check-deploy-env.mjs): a required var missing from the
       # build env or from Pages production blocks the deploy; deferred vars only warn.
       # Strict on main pushes, warn-only elsewhere so PRs surface it without blocking.

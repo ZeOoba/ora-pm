@@ -1,0 +1,66 @@
+name: Deploy billing timer (manual)
+run-name: 'Billing timer: ${{ inputs.mode }}' # the latest successful run shows the mode it is in
+
+# Deploys workers/billing-timer, the Cloudflare timer for monthly billing.
+# Manual only: nothing here runs on a merge.
+#   practice  the timer asks for a dry run every day, and nothing is written (the default)
+#   live      the timer bills on days 1-3. Needs the owner's go-ahead
+# To stop live billing, run it again with practice.
+#
+# Needs, once: a workers.dev address on the Cloudflare account (Cloudflare attaches no timer without one; the
+# Worker itself stays off it), and "Workers Scripts: Edit" on CLOUDFLARE_API_TOKEN.
+# The secret is copied from ORA_PM_CRON_SECRET, so no one handles it. After rotating it, run this again
+# with the mode the latest successful run shows: the form always starts on practice. A failed run can still have
+# changed the mode, so run it again until it succeeds.
+
+on:
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: 'practice = calculate only, write nothing. live = post real charges on days 1-3.'
+        required: true
+        default: practice
+        type: choice
+        options: [practice, live]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: billing-timer
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'npm'
+      - run: npm ci
+      - name: Test the timer
+        run: npx vitest run tests/workers/billing-timer.test.ts
+      - name: Deploy
+        env:
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CRON_SECRET: ${{ secrets.ORA_PM_CRON_SECRET }}
+          MODE: ${{ inputs.mode }}
+        run: |
+          set -euo pipefail
+          if [ -z "$CRON_SECRET" ]; then
+            echo "::error::ORA_PM_CRON_SECRET repo secret is not set -- refusing to deploy"
+            exit 1
+          fi
+          case "$MODE" in practice|live) ;; *) echo "::error::mode must be practice or live"; exit 1 ;; esac
+          umask 077
+          file="$RUNNER_TEMP/timer-secret.json"
+          trap 'rm -f "$file"' EXIT
+          jq -n '{CRON_SECRET: env.CRON_SECRET}' > "$file"
+          npx wrangler deploy --config workers/billing-timer/wrangler.toml --secrets-file "$file" --var "BILLING_MODE:$MODE"

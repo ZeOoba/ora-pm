@@ -47,7 +47,9 @@ cronRouter.use('/*', cronAuthMiddleware)
 //     delinquency-check);
 //   - GitHub Actions maintenance-schedules.yml (25 12 * * * UTC), the only
 //     scheduled caller of maintenance-schedules;
-//   - GitHub Actions backups monthly-billing-backup.yml (40 17 1 * * UTC) and
+//   - Cloudflare Worker workers/billing-timer (10 13 * * * UTC), once it is
+//     deployed: a daily dry run, or billing on days 1-3 when live;
+//   - GitHub Actions backups monthly-billing-backup.yml (40 17 1,2 * * UTC) and
 //     delinquency-backup.yml (10 16 * * * UTC), scheduled in a later hour
 //     bucket than the laptop runs.
 // The fleet tasks fire only while the Claude Desktop app is open, and missed

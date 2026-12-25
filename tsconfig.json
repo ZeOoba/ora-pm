@@ -16,6 +16,6 @@
     "types": ["@cloudflare/workers-types"],
     "paths": { "@/*": ["./src/*"] }
   },
-  "include": ["src", "server", "functions", "tests", "demo"],
+  "include": ["src", "server", "functions", "workers", "tests", "demo"],
   "exclude": ["node_modules", "dist", "demo/dist"]
 }
