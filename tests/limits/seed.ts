@@ -22,6 +22,13 @@ export const VENDORS = 60
 /** Bills per company per month. */
 const BILLS = 8
 
+/**
+ * A $1 check received yesterday from the tenant who owes most, who still owes the rest. The late-fee check posts
+ * nothing when no payment is under 45 days old, and the seeded ones stop on the 11th of last month: too old from about the 27th.
+ */
+export const RECENT_PAYMENT = `INSERT INTO payments (lease_id, payment_date, amount, method, check_number)
+  SELECT lease_id, CURRENT_DATE - 1, 1, 'check', 'recent' FROM ar_ledger ORDER BY balance DESC, lease_id LIMIT 1`
+
 export async function seedOwner(pg: PGlite, size: Size, today = new Date()): Promise<Seeded> {
   const { companies: E, properties: P, tenants: T, years } = size
   const n = years * 12

@@ -2,7 +2,7 @@
 // autopay or the late-fee check stops, running it again must charge and debit each tenant once, and say what is left.
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
 import { startPgliteSupabase, type PgliteSupabase } from '../fixtures/pglite-supabase'
-import { seedOwner } from '../limits/seed'
+import { RECENT_PAYMENT, seedOwner } from '../limits/seed'
 
 vi.mock('../../server/lib/rate-limit', async (original) => ({ ...await original<object>(), checkRateLimit: async () => ({ allowed: true, retryAfterMs: 0 }) }))
 
@@ -18,7 +18,7 @@ const UNFINISHED = `autopay_period IS NOT NULL AND stripe_payment_intent_id IS N
 beforeAll(async () => {
   sb = await startPgliteSupabase({ STRIPE_SECRET_KEY: 'sk_test_invented', LATE_FEES_ENABLED: 'true' })
   await seedOwner(sb.pg, { companies: 2, properties: 2, tenants: 8, years: 1 })
-  await sb.pg.exec(`UPDATE leases SET autopay_enabled = TRUE, autopay_payment_method_id = 'pm_sample' WHERE id IN (SELECT id FROM leases ORDER BY id LIMIT 3); CREATE TABLE seeded AS SELECT id FROM charges UNION ALL SELECT id FROM payments`)
+  await sb.pg.exec(`UPDATE leases SET autopay_enabled = TRUE, autopay_payment_method_id = 'pm_sample' WHERE id IN (SELECT id FROM leases ORDER BY id LIMIT 3); ${RECENT_PAYMENT}; CREATE TABLE seeded AS SELECT id FROM charges UNION ALL SELECT id FROM payments`)
   local = globalThis.fetch
   globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
     if (++calls > allowed) { stop(); return new Promise(() => {}) } // the request ends here: nothing after this call runs
