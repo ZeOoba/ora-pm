@@ -3,7 +3,7 @@ import { PDFDocument, StandardFonts } from 'pdf-lib'
 import { expect } from 'vitest'
 import { monthlyInterest } from '../../server/lib/bank-match'
 import type { PgliteSupabase } from '../fixtures/pglite-supabase'
-import { type Seeded, type Size } from './seed'
+import { RECENT_PAYMENT, type Seeded, type Size } from './seed'
 
 export type Call = { path: string; body?: unknown; cron?: boolean; env?: Record<string, string> }
 export type Scenario = { name: string; group: string; call: Call | ((previous: { data: Record<string, unknown> }) => Call); before?: string; status?: number; check?: (reply: unknown) => Promise<void> }
@@ -142,7 +142,7 @@ export async function scenarios(sb: PgliteSupabase, s: Seeded, size: Size, today
     { group: 'Scheduled', name: 'Critical dates', call: { path: '/api/cron/critical-dates-alerts', body: {}, cron: true, env: { CRIT_ALERT_RECIPIENTS: 'a@example.com' } } },
     { group: 'Scheduled', name: 'Maintenance schedules', call: { path: '/api/cron/maintenance-schedules', body: {}, cron: true } },
     { group: 'Scheduled', name: 'Delinquency check, late fees off', call: { path: '/api/cron/delinquency-check', body: {}, cron: true } },
-    { group: 'Scheduled', name: 'Delinquency check, late fees on, first run of the month', call: { path: '/api/cron/delinquency-check', body: {}, cron: true, env: { LATE_FEES_ENABLED: 'true' } }, check: async (reply) => {
+    { group: 'Scheduled', name: 'Delinquency check, late fees on, first run of the month', before: RECENT_PAYMENT, call: { path: '/api/cron/delinquency-check', body: {}, cron: true, env: { LATE_FEES_ENABLED: 'true' } }, check: async (reply) => {
       const late = Math.floor(size.tenants / 4)
       expect(reply).toMatchObject({ late_fees_posted: late, delinquent_count: late })
       expect((await sb.pg.query<{ n: number }>(`SELECT count(*)::int AS n FROM charges WHERE type = 'late_fee'`)).rows[0].n).toBe(late)

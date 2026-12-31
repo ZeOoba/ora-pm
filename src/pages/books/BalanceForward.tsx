@@ -1,7 +1,7 @@
 // Books › Balance forward (migration 0030). Per LLC: bring each lease's balance over from
 // QuickBooks as one opening-balance adjustment, from the A/R Aging Summary CSV (and figures typed
 // by hand), with a preview first. Applied adjustments are listed below and can be voided to redo.
-import { useState } from 'react'
+import { useRef, useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { toast } from 'sonner'
 import { api } from '../../lib/api'
@@ -17,6 +17,16 @@ import {
   type BalanceForwardRecord, type BfPlan,
 } from './balance-forward-helpers'
 
+/** One request, fixed when the button is pressed: the body sent and the inputs revision it was built from. */
+type PlanRequest = {
+  revision: number
+  body: {
+    llc: string; as_of: string; csv: string | null; file_name: string | null
+    assign: Record<string, string>; manual: Record<string, number>
+    apply?: true; expected_plan_hash?: string
+  }
+}
+
 type ApiError = Error & { body?: { error?: unknown; data?: BfPlan } }
 
 export function BalanceForward() {
@@ -28,6 +38,9 @@ export function BalanceForward() {
   const [assign, setAssign] = useState<Record<string, string>>({})
   const [manualText, setManualText] = useState<Record<string, string>>({})
   const [plan, setPlan] = useState<BfPlan | null>(null)
+  // Every input edit bumps the revision; a response is shown only if no input changed since it was sent.
+  const revision = useRef(0)
+  const [stale, setStale] = useState(false)
   const [armed, setArmed] = useState(false)
   const [voiding, setVoiding] = useState<{ id: string; reason: string } | null>(null)
 
@@ -37,7 +50,15 @@ export function BalanceForward() {
     enabled: !!llc,
   })
 
-  const reset = () => { setPlan(null); setArmed(false) }
+  /** An input changed: the plan no longer matches, so Apply stays off until a new preview succeeds. */
+  const markStale = () => { revision.current += 1; setStale(true); setArmed(false) }
+  /** As markStale, and drop the plan too: for changes made outside the plan's own table. */
+  const reset = () => { markStale(); setPlan(null) }
+  const showPlan = (next: BfPlan, sentAt: number) => {
+    if (sentAt !== revision.current) return
+    setPlan(next)
+    setStale(false)
+  }
   const manual: Record<string, number> = {}
   const badManual: string[] = []
   for (const [leaseId, text] of Object.entries(manualText)) {
@@ -48,22 +69,29 @@ export function BalanceForward() {
   }
 
   const run = useMutation({
-    mutationFn: (apply: boolean) => api.post<{ data: BfPlan }>('/balance-forwards/plan', {
-      llc, as_of: asOf, csv: file?.text ?? null, file_name: file?.name ?? null, assign, manual,
-      ...(apply ? { apply: true, expected_plan_hash: plan?.plan_hash } : {}),
-    }),
-    onSuccess: (res, apply) => {
-      setPlan(res.data)
+    // Fail at once when offline: a queued apply could otherwise post after the inputs changed.
+    networkMode: 'always',
+    mutationFn: ({ body }: PlanRequest) => api.post<{ data: BfPlan }>('/balance-forwards/plan', body),
+    onSuccess: (res, { body, revision: sentAt }) => {
+      showPlan(res.data, sentAt)
       setArmed(false)
-      if (apply) {
+      if (body.apply) {
         toast.success(`${res.data.written.length} balance forward${res.data.written.length === 1 ? '' : 's'} applied as of ${res.data.as_of}`)
-        void qc.invalidateQueries({ queryKey: ['balance-forwards', 'list', llc] })
+        void qc.invalidateQueries({ queryKey: ['balance-forwards', 'list', body.llc] })
       }
     },
-    onError: (e: ApiError) => {
-      if (e.body?.data && 'rows' in e.body.data) setPlan(e.body.data)
+    onError: (e: ApiError, { revision: sentAt }) => {
+      if (e.body?.data && 'rows' in e.body.data) showPlan(e.body.data, sentAt)
       setArmed(false)
       toast.error(typeof e.body?.error === 'string' ? e.body.error : e.message)
+    },
+  })
+
+  const send = (apply: boolean) => run.mutate({
+    revision: revision.current,
+    body: {
+      llc, as_of: asOf, csv: file?.text ?? null, file_name: file?.name ?? null, assign, manual,
+      ...(apply ? { apply: true as const, expected_plan_hash: plan?.plan_hash } : {}),
     },
   })
 
@@ -87,7 +115,7 @@ export function BalanceForward() {
   }
 
   const leaseOptions = plan?.rows ?? []
-  const canApply = !!plan && !plan.applied && plan.errors.length === 0 && plan.adjust_count > 0 && badManual.length === 0 && !run.isPending
+  const canApply = !!plan && !stale && !plan.applied && plan.errors.length === 0 && plan.adjust_count > 0 && badManual.length === 0 && !run.isPending
   const live = (existing.data?.data ?? []).filter((r) => !r.voided_at)
   const voided = (existing.data?.data ?? []).filter((r) => r.voided_at)
 
@@ -170,16 +198,17 @@ export function BalanceForward() {
           <FileDropZone onFile={(f) => void onFile(f)} accept={[]} maxBytes={BF_FILE_MAX_BYTES} hint="Drop the A/R Aging Summary .csv here, or click to browse" />
           <div className="flex flex-wrap items-center gap-3">
             {file && <span className="text-sm text-foreground">{file.name}</span>}
-            <Button variant="ghost" disabled={run.isPending || badManual.length > 0} onClick={() => run.mutate(false)}>Preview</Button>
+            <Button variant="ghost" disabled={run.isPending || badManual.length > 0} onClick={() => send(false)}>Preview</Button>
             {armed ? (
               <>
                 <span className="text-sm text-foreground">Apply {plan?.adjust_count} balance forward{plan?.adjust_count === 1 ? '' : 's'} as of {plan?.as_of}?</span>
-                <Button disabled={!canApply} onClick={() => run.mutate(true)}>Apply</Button>
+                <Button disabled={!canApply} onClick={() => send(true)}>Apply</Button>
                 <Button variant="ghost" onClick={() => setArmed(false)}>Cancel</Button>
               </>
             ) : (
               <Button disabled={!canApply} onClick={() => setArmed(true)}>Apply…</Button>
             )}
+            {plan && stale && <span role="status" className="text-sm text-status-warning">This preview is out of date. Preview again before applying.</span>}
           </div>
 
           {plan && (
@@ -208,12 +237,12 @@ export function BalanceForward() {
                     <div key={cu.customer} className="flex flex-wrap items-center gap-3 text-sm">
                       <span className="min-w-48">{cu.customer}</span>
                       <span className="font-mono">{signedDollars(cu.cents)}</span>
-                      <select aria-label={`Lease for ${cu.customer}`} value={assign[cu.customer] ?? cu.lease_id ?? '__choose'}
+                      <select aria-label={`Lease for ${cu.customer}`} value={assign[cu.customer] ?? '__choose'}
                         onChange={(e) => {
                           const next = { ...assign }
                           if (e.target.value === '__choose') delete next[cu.customer]
                           else next[cu.customer] = e.target.value
-                          setAssign(next); reset()
+                          setAssign(next); markStale()
                         }}
                         className="rounded-md border border-border px-2 py-1 text-sm">
                         <option value="__choose">Choose a lease…</option>
@@ -241,7 +270,7 @@ export function BalanceForward() {
                         <TableCell className="text-sm">{r.qb_customers.join('; ') || '—'}<div className="text-xs text-muted-foreground">{SOURCE_LABELS[r.qb_source]}</div></TableCell>
                         <TableCell className="text-right">
                           <input aria-label={`QuickBooks balance for ${r.tenant_name}`} inputMode="decimal" placeholder={r.status === 'no_figure' ? '—' : (r.qb_cents / 100).toFixed(2)}
-                            value={manualText[r.lease_id] ?? ''} onChange={(e) => { setManualText({ ...manualText, [r.lease_id]: e.target.value }); reset() }}
+                            value={manualText[r.lease_id] ?? ''} onChange={(e) => { setManualText({ ...manualText, [r.lease_id]: e.target.value }); markStale() }}
                             className={`w-28 rounded-md border px-2 py-1 text-right font-mono text-sm ${badManual.includes(r.lease_id) ? 'border-status-danger' : 'border-border'}`} />
                         </TableCell>
                         <TableCell className="text-right font-mono">{signedDollars(r.app_cents)}</TableCell>
