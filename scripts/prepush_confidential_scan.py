@@ -90,8 +90,37 @@ tight form of the raw / entity-decoded text, so `projectcode<ZWSP>q7` in the ros
 fires, and an accented anchor fires with or without the accent, as the guard does (its
 punctuation and non-ASCII digit folds are not mirrored). An anchor alone never blocks.
 
-Output never echoes a term: hits are reported as roster indices, and a path or ref name
-that itself contains ANY roster string (always, context or anchor) is withheld.
+Exposure denylist (2026-12-06): a second, independent list, ~/.ora-private/
+exposure-denylist.json {"strings": [...]} -- the same private file ~/.claude's
+hooks/lib/exposure_leak_check.py reads (rule 4), never committed. It holds values that must
+not be published although they belong to no active deal (a property address, loan and policy
+numbers). WHY: a real deal address reached this public repo while no deal was active, when
+the roster check allows every push unscanned. It runs whether or not a deal is active, over
+the same new commit objects, file contents, paths, ref names and tags. It differs from the
+roster check in four ways:
+  * an entry with a letter matches like an `always` term (case, separators, URL-encoding,
+    split markup). An entry without one (a number) matches literally in the raw text views,
+    next to commas and %20 / \\u00a0 / \\x20 style escapes too, but never inside a longer run
+    of digits, a decimal (0.<n>, <n>.75) or a run of 32+ hex digits with a letter (a hash).
+    In a name (path, ref, zip / tar member, gzip header) and in a commit or tag object a dot
+    is a separator, not a decimal point, so `Loan <n>.2026` is caught there;
+  * removed lines are not read (patches are skipped; every added or modified file is read
+    whole), so the push that removes an already-public value passes. Editing a file that
+    still holds one blocks;
+  * commits the destination already advertises on ANY ref are skipped for existing refs too
+    (one ls-remote per push), so merging public history into an older branch passes, unless
+    both sides edited a file that still holds a value (the merge makes a new version of it);
+  * a file that cannot be fully decoded (a PDF, a corrupt archive) does not block: its raw
+    bytes and readable members are checked and a note names it. With an active deal the
+    roster check still blocks it.
+An ABSENT file skips this check with a note. One that exists but is unreadable, malformed,
+empty, or has an entry with fewer than 4 letters / digits BLOCKS, as does a ~/.ora-private
+that cannot be searched (access denied, not a folder, a dangling link). No environment variable
+moves or disables it.
+
+Output never echoes a term: hits are reported as indices (into the roster, or into the
+denylist's `strings`), and a path or ref name that itself contains ANY string of either list
+is withheld.
 
 FAIL-CLOSED -- each of these BLOCKS the push:
   * roster missing, unreadable, unparseable, not a JSON object, or any deal entry malformed
@@ -105,12 +134,22 @@ FAIL-CLOSED -- each of these BLOCKS the push:
     archive, one over the size / member / depth caps, 7z / rar / zstd archives, and PDFs
     (PDF text is often compressed AND glyph-encoded, so no byte scan can prove it clean) --
     verify such a push by hand, then `git push --no-verify`;
+  * a pushed ref that no longer resolves to the sha git gave this hook once the scan is done
+    (another session committed to the branch, or switched it): over http(s) git resolves the
+    name again after the hook and would send the newer commits unscanned;
   * ORA_PREPUSH_REQUIRE_REFS=1 and no ref lines arrived on stdin.
-A roster with no active deal (all closed) allows every push without scanning, as does one
-whose active deals carry no `always` and no `context` term at all (anchors alone cannot
-block). An active deal with context terms and no always terms is SCANNED, never fast-pathed.
+A roster with no active deal (all closed) skips the roster check, as does one whose active
+deals carry no `always` and no `context` term at all (anchors alone cannot block); the
+exposure denylist still runs. An active deal with context terms and no always terms is SCANNED, never fast-pathed.
 
 Residual (not covered):
+  * denylist values inside PDF text streams or undecodable archives while no deal is active,
+    and denylist numbers split by markup, digit grouping or escapes of their own digits;
+  * a denylist number next to `.<digit>` inside file CONTENT (`see Loan <n>.2026.pdf`): it
+    reads as a decimal there;
+  * a ref that moves after this scan's last check and before git resolves it again: the check
+    narrows that window, it cannot close it. `git push origin <sha>:refs/heads/<branch>` names
+    the commit itself and avoids it;
   * text inside images, OCR-only scans, raw zlib / lzma-alone streams, PNG zTXt chunks, and
     encodings other than those listed above (URL-encoding nested past 4 rounds included);
   * a context term and its anchor split across two commits, or across two blobs of a tree
@@ -133,6 +172,7 @@ import html
 import json
 import os
 import re
+import stat
 import subprocess
 import sys
 import unicodedata
@@ -140,6 +180,8 @@ import urllib.parse
 
 ZERO = "0"
 ROSTER_RELPATH = (".claude", "hooks", "confidential-terms.json")
+DENYLIST_RELPATH = (".ora-private", "exposure-denylist.json")
+MIN_DENY_CHARS = 4  # letters / digits an exposure-denylist entry needs
 
 MAX_DECOMPRESSED_BYTES = 256 * 1024 * 1024  # decompressed bytes allowed per pushed blob
 MAX_MEMBERS = 20000
@@ -330,14 +372,15 @@ def scan_text(text, terms, tight=()):
 def name_found(name, roster):
     """Raw indices in a path / ref name, read as text and as its raw bytes through every
     text view (a cp1252 or UTF-16 path)."""
-    found = set(roster.scan(name))
+    found = set(roster.scan_name(name))
     for view in text_views(name.encode("utf-8", "surrogateescape")):
-        found.update(roster.scan(view))
+        found.update(roster.scan_name(view))
     return found
 
 
 def shown(name, roster):
-    return WITHHELD if name_found(name, roster) else name
+    """The name, or WITHHELD when it contains any string of `roster` or of the other list."""
+    return WITHHELD if any(name_found(name, r) for r in (roster,) + roster.peers) else name
 
 
 # --------------------------------------------------------------------------- roster
@@ -360,6 +403,12 @@ class Roster:
                of the anchor indices was found in the same window.
     tight   -- every anchor index (also matched against the guard's tight form of a text)."""
 
+    noun = "confidential term(s)"
+    strict = True   # content that cannot be fully decoded blocks
+    patches = True  # `git log -p` output (removed lines included) is scanned too
+    skip_advertised = False  # on an EXISTING ref, also skip commits advertised on other refs
+    peers = ()      # the other list, so a name it would withhold is not printed either
+
     def __init__(self, terms, uncond, groups):
         self.terms, self.uncond, self.groups = terms, frozenset(uncond), groups
         self.tight = tuple(sorted({i for anchors, _ctx in groups for i in anchors}))
@@ -367,6 +416,8 @@ class Roster:
     def scan(self, text):
         """Raw indices present in one text (see scan_text)."""
         return scan_text(text, self.terms, self.tight)
+
+    scan_name = scan
 
     def can_block(self):
         return bool(self.uncond) or any(ctx for _anchors, ctx in self.groups)
@@ -383,6 +434,111 @@ class Roster:
     def hits(self, text):
         """Blocking indices in one text treated as one window."""
         return self.blocking(self.scan(text))
+
+
+class DenylistError(Exception):
+    """The exposure denylist exists but is unusable: the push must be blocked."""
+
+
+# A hash: 32+ hex digits holding a letter (a plain 32-digit number is not one).
+_LONG_HEX_RE = re.compile(r"(?<![0-9a-fA-F])(?=[0-9]*[a-fA-F])[0-9a-fA-F]{32,}")
+# What may precede a number: no digit (the one slot adds: nor a decimal point after one), or the
+# end of an escape whose own digits must not count: URL-encoded one to three times, or a
+# JSON / Python style u00a0 / x20 after a backslash.
+_NUMBER_START = (r"(?:(?<![0-9])%s|(?<=%%[0-9a-fA-F]{2})|(?<=%%25[0-9a-fA-F]{2})"
+                 r"|(?<=%%2525[0-9a-fA-F]{2})|(?<=\\u[0-9a-fA-F]{4})|(?<=\\x[0-9a-fA-F]{2}))")
+
+
+class Denylist:
+    """The exposure denylist, with the interface the scan functions use on a Roster. Found
+    and reported indices point into the file's `strings`."""
+
+    noun = "exposure-denylist string(s)"
+    strict = False
+    patches = False
+    skip_advertised = True
+    peers = ()
+
+    def __init__(self, strings):
+        self.unread = []  # shown names of files that could not be fully decoded
+        words, numbers = {}, {}
+        for i, s in enumerate(strings):
+            if any(c.isalpha() for c in s):
+                words.setdefault(normalize(s).strip(), i)
+            else:
+                numbers.setdefault(s.strip(), i)
+        self.words, self.word_idx = list(words), list(words.values())
+        self.numbers = numbers
+        # Not inside a longer number; a zero-cents tail is the same figure. A comma is NOT a
+        # boundary failure (unlike exposure_leak_check): `1,<n>,250` is a CSV field.
+        any_number = "(%s)" % "|".join(
+            re.escape(n) for n in sorted(numbers, key=len, reverse=True))
+        self.number_re = re.compile(_NUMBER_START % r"(?<![0-9]\.)" + any_number
+                                    + r"(?:\.0+)?(?![0-9])(?!\.[0-9])")
+        self.name_number_re = re.compile(_NUMBER_START % "" + any_number + "(?![0-9])")
+
+    def _scan(self, text, number_re):
+        found = {self.word_idx[i] for i in scan_text(text, self.words)} if self.words else set()
+        if self.numbers:
+            found.update(self.numbers[m.group(1)]
+                         for m in number_re.finditer(_LONG_HEX_RE.sub(" ", text)))
+        return sorted(found)
+
+    def scan(self, text):
+        return self._scan(text, self.number_re)
+
+    def scan_name(self, text):
+        """scan() for a name, or a message that may quote one: a dot separates and is not a
+        decimal point (`Loan <n>.2026.pdf`)."""
+        return self._scan(text, self.name_number_re)
+
+    def can_block(self):
+        return True  # load_denylist never returns an empty list
+
+    def blocking(self, found):
+        return sorted(set(found))
+
+
+def _denylist_absent(path):
+    """True only when the file provably does not exist. os.path.exists / lexists answer False
+    on ANY error, access denied included. RAISES DenylistError when that cannot be told."""
+    folder = os.path.dirname(path)
+    try:
+        try:
+            os.lstat(path)
+            return False
+        except FileNotFoundError:
+            pass
+        try:
+            os.lstat(folder)
+        except FileNotFoundError:
+            return True
+        if stat.S_ISDIR(os.stat(folder).st_mode):
+            return True
+    except OSError as e:
+        raise DenylistError("cannot tell whether it exists (%s)" % type(e).__name__)
+    raise DenylistError("its folder is not a folder")
+
+
+def load_denylist(path=None):
+    """Denylist, or None when the file does not exist. RAISES DenylistError (never naming an
+    entry) when it exists but cannot be trusted to say what to look for."""
+    path = path or os.path.join(os.path.expanduser("~"), *DENYLIST_RELPATH)
+    if _denylist_absent(path):
+        return None
+    try:
+        with open(path, encoding="utf-8") as f:
+            data = json.load(f, object_pairs_hook=_no_duplicate_keys)
+    except Exception as e:
+        raise DenylistError("unreadable or not valid JSON (%s)" % type(e).__name__)
+    strings = data.get("strings") if isinstance(data, dict) else None
+    if not isinstance(strings, list) or not strings:
+        raise DenylistError("no non-empty `strings` list")
+    for i, s in enumerate(strings):
+        if not isinstance(s, str) or sum(c.isalnum() for c in s) < MIN_DENY_CHARS:
+            raise DenylistError("entry %d is not a string with at least %d letters or digits"
+                                % (i, MIN_DENY_CHARS))
+    return Denylist(strings)
 
 
 def _blank(t):
@@ -521,6 +677,7 @@ LS_REMOTE_TIMEOUT = 60  # seconds
 def destination_bound(remote, url, cwd=None):
     """Local commit shas the push destination advertises (`git ls-remote`), or [] when it
     cannot be asked or advertises nothing usable (the caller then scans full history).
+    Writes a note when an advertised BRANCH is not here: what only it reaches is rescanned.
     `url` is the hook's argv[2] (the push URL), `remote` its argv[1]."""
     target = url or remote
     if not target or target.startswith("-") or not _plain_transport(target):
@@ -542,7 +699,7 @@ def destination_bound(remote, url, cwd=None):
         return []
     if p.returncode != 0:
         return []
-    advertised = []
+    advertised, branches = [], set()
     for line in _git_lines(p.stdout.decode("utf-8", "surrogateescape")):
         # "<sha>\t<ref>". A ref NAME is destination-controlled text: any line that does not
         # parse drops the whole bound (full history is scanned) rather than being skipped.
@@ -551,6 +708,8 @@ def destination_bound(remote, url, cwd=None):
             return []
         if sha not in advertised:
             advertised.append(sha)
+        if ref.startswith("refs/heads/"):  # GitHub's refs/pull/* are never fetched by default
+            branches.add(sha)
     if not advertised:
         return []
     q = _git(["cat-file", "--batch-check"], cwd,
@@ -563,6 +722,11 @@ def destination_bound(remote, url, cwd=None):
         if len(parts) >= 2 and parts[1] == "commit" and _is_sha(parts[0]) \
                 and parts[0] not in out:
             out.append(parts[0])
+    if not branches <= set(out):
+        sys.stderr.write("pre-push note: the destination has branch commits this clone has not "
+                         "fetched, so already-public history may be scanned again. If this "
+                         "push is slow or blocked, run `git fetch` (in a single-branch clone: "
+                         "`git fetch <remote> <default branch>`) and retry.\n")
     return out
 
 
@@ -606,6 +770,10 @@ def rev_range(local_sha, remote_sha, bound):
 
 
 # --------------------------------------------------------------------------- objects
+FETCH_HINT = ("remote sha unknown locally? run `git fetch` and look at what is new there; "
+              "forcing past this can overwrite it")
+
+
 def _b(text):
     return None if text is None else text.encode()
 
@@ -613,12 +781,13 @@ def _b(text):
 def range_commits(rng, cwd=None):
     p = _git(["rev-list"] + rng.git_args(), cwd, text=True, input=rng.stdin())
     if p.returncode != 0:
-        raise Unscannable("`git rev-list` failed for the pushed range")
+        raise Unscannable("`git rev-list` failed for the pushed range (%s)" % FETCH_HINT)
     return [s for s in p.stdout.split() if s]
 
 
 def range_blobs(rng, cwd=None):
-    """[(commit_sha, path, blob_sha)] for every blob added or modified anywhere in rng, merges
+    """[(commit_sha, path, blob_sha or None)] for every blob added or modified anywhere in rng
+    (None: a submodule, whose path is pushed but no content), merges
     included (--cc lists what a merge resolution changed relative to every parent); the same
     blob is listed once per commit that introduces it. RAISES Unscannable."""
     marker = "ORA-PREPUSH-" + os.urandom(16).hex()
@@ -626,7 +795,7 @@ def range_blobs(rng, cwd=None):
               "--no-color", "--format=" + marker + "%H"] + rng.git_args(), cwd,
              input=_b(rng.stdin()))
     if p.returncode != 0:
-        raise Unscannable("`git log --raw` failed for the pushed range")
+        raise Unscannable("`git log --raw` failed for the pushed range (%s)" % FETCH_HINT)
     return parse_raw_log(p.stdout, marker)
 
 
@@ -660,8 +829,10 @@ def parse_raw_log(stdout, marker):
         if len(parts) < 2 * nparents + 3:
             raise Unscannable("unparseable `git log --raw` record")
         new_mode, new_sha = parts[nparents], parts[2 * nparents + 1]
-        if set(new_sha) == {ZERO} or new_mode == "160000":
-            continue  # deletion or submodule (a symlink's blob is its target text: scanned)
+        if set(new_sha) == {ZERO}:
+            continue  # deletion (a symlink's blob is its target text: scanned)
+        if new_mode == "160000":
+            new_sha = None  # submodule: no content is sent, but its path is
         if (commit, path, new_sha) not in seen:
             seen.add((commit, path, new_sha))
             out.append((commit, path, new_sha))
@@ -711,8 +882,9 @@ def text_views(data):
     return views
 
 
-def sniff(data):
-    """Container kind by magic bytes (never by extension), or None for plain content."""
+def sniff(data, pdf=True):
+    """Container kind by magic bytes (never by extension), or None for plain content.
+    pdf=False ignores a PDF header, e.g. that of a PDF stored first in a plain tar."""
     if data[:2] == b"\x1f\x8b":
         return "gzip"
     if data[:3] == b"BZh":
@@ -727,7 +899,7 @@ def sniff(data):
         return "rar (unsupported)"
     if data[:4] == b"\x28\xb5\x2f\xfd":
         return "zstd (unsupported)"
-    if b"%PDF-" in data[:1024]:
+    if pdf and b"%PDF-" in data[:1024]:
         # Deliberately broad: a text file that merely mentions `%PDF-` near its top fails
         # closed too. Narrowing it by structure tokens was refuted twice (lenient parsers
         # such as pypdf accept `OBJ`, `Xtrailer`, `startxrefZ`, trailer-only documents).
@@ -762,10 +934,27 @@ def _stream_decompress(make, data, take):
     return b"".join(out)
 
 
-def expand(data, budget, depth=0):
-    """Every text view of `data` and, recursively, of whatever it decompresses to.
+class MemberName(str):
+    """A name stored in an archive, among the texts expand() returns (see scan_name)."""
+
+
+def _gzip_name(data):
+    """The original file name in a gzip header, or ""."""
+    if len(data) < 10 or not data[3] & 8:
+        return ""
+    start = 10
+    if data[3] & 4:
+        start += 2 + int.from_bytes(data[10:12], "little")
+    return data[start:].split(b"\0", 1)[0].decode("latin-1")
+
+
+def expand(data, budget, depth=0, skipped=None):
+    """Every text view of `data` and, recursively, of whatever it decompresses to, plus the
+    name of every archive member (MemberName).
     RAISES Unscannable on anything that cannot be fully and reliably read. `budget` is a
-    one-item list of decompressed bytes still allowed for the top-level blob."""
+    one-item list of decompressed bytes still allowed for the top-level blob.
+    With a `skipped` list nothing is raised: the reason is appended to it and whatever could
+    be read is returned."""
     import bz2
     import gzip
     import io
@@ -773,7 +962,10 @@ def expand(data, budget, depth=0):
     import tarfile
     import zipfile
     if depth > MAX_DEPTH:
-        raise Unscannable("archives nested deeper than %d" % MAX_DEPTH)
+        if skipped is None:
+            raise Unscannable("archives nested deeper than %d" % MAX_DEPTH)
+        skipped.append("archives nested deeper than %d" % MAX_DEPTH)
+        return text_views(data)
 
     def take(n):
         budget[0] -= n
@@ -786,47 +978,75 @@ def expand(data, budget, depth=0):
     if kind is None:
         return out
     if "(" in kind:
-        raise Unscannable(kind)
+        if skipped is None:
+            raise Unscannable(kind)
+        skipped.append(kind)
+        kind = sniff(data, pdf=False)
+        if kind is None or "(" in kind:
+            return out
+
+    def member(read):
+        """Expand one archive member. Tolerant mode: a bad member does not hide the rest."""
+        if budget[0] < 0:  # tolerant mode only: the cap was already hit
+            raise Unscannable("decompressed size over the per-file cap")
+        try:
+            return expand(read(), budget, depth + 1, skipped)
+        except Exception as e:
+            if skipped is None:
+                raise
+            skipped.append(type(e).__name__)
+            return []
+
     try:
         if kind == "gzip":
+            out.append(MemberName(_gzip_name(data)))
             with gzip.GzipFile(fileobj=io.BytesIO(data)) as gz:
                 inner = gz.read(budget[0] + 1)
             take(len(inner))
-            out += expand(inner, budget, depth + 1)
+            out += expand(inner, budget, depth + 1, skipped)
         elif kind == "bz2":
-            out += expand(_stream_decompress(bz2.BZ2Decompressor, data, take), budget, depth + 1)
+            out += expand(_stream_decompress(bz2.BZ2Decompressor, data, take), budget,
+                          depth + 1, skipped)
         elif kind == "xz":
             out += expand(_stream_decompress(lzma.LZMADecompressor, data, take), budget,
-                          depth + 1)
+                          depth + 1, skipped)
         elif kind == "tar":
             with tarfile.open(fileobj=io.BytesIO(data), mode="r:") as tf:
                 members = tf.getmembers()
                 if len(members) > MAX_MEMBERS:
                     raise Unscannable("too many tar members")
                 for m in members:
+                    out += [MemberName(m.name), MemberName(m.linkname)]
                     if not m.isfile():
                         continue
-                    fh = tf.extractfile(m)
-                    if fh is None:
-                        raise Unscannable("unreadable tar member")
-                    out += expand(fh.read(), budget, depth + 1)
+
+                    def read_tar(m=m):
+                        fh = tf.extractfile(m)
+                        if fh is None:
+                            raise Unscannable("unreadable tar member")
+                        return fh.read()
+                    out += member(read_tar)
         else:  # zip
             with zipfile.ZipFile(io.BytesIO(data)) as zf:
                 infos = zf.infolist()
                 if len(infos) > MAX_MEMBERS:
                     raise Unscannable("too many zip members")
                 for info in infos:
-                    out.append(info.filename)
+                    out.append(MemberName(info.filename))
                     if info.is_dir():
                         continue
-                    with zf.open(info) as fh:
-                        mdata = fh.read(budget[0] + 1)
-                    take(len(mdata))
-                    out += expand(mdata, budget, depth + 1)
-    except Unscannable:
-        raise
+
+                    def read_zip(info=info):
+                        with zf.open(info) as fh:
+                            mdata = fh.read(budget[0] + 1)
+                        take(len(mdata))
+                        return mdata
+                    out += member(read_zip)
     except Exception as e:  # corrupt stream, encrypted member, unsupported method, ...
-        raise Unscannable(type(e).__name__)
+        reason = str(e) if isinstance(e, Unscannable) else type(e).__name__
+        if skipped is None:
+            raise Unscannable(reason)
+        skipped.append(reason)
     return out
 
 
@@ -858,7 +1078,9 @@ def tree_blobs(tree_sha, cwd=None):
             raise Unscannable("unparseable `git ls-tree` record")
         if parts[1] == "blob":
             out.append((None, path, parts[2]))
-        elif parts[1] != "commit":  # a gitlink names another repo's commit: nothing sent
+        elif parts[1] == "commit":  # a gitlink names another repo's commit: only its path
+            out.append((None, path, None))
+        else:
             raise Unscannable("unexpected `git ls-tree` entry type")
     return out
 
@@ -869,6 +1091,13 @@ def scan_blob_entries(entries, roster, cwd=None):
     try:
         paths_by_sha, commits_by_sha = {}, {}
         for commit, path, sha in entries:
+            if sha is None:
+                found = name_found(path, roster)
+                if commit is not None:
+                    per_commit.setdefault(commit, set()).update(found)
+                if roster.blocking(found):
+                    hits.append((shown(path, roster), roster.blocking(found)))
+                continue
             if path not in paths_by_sha.setdefault(sha, []):
                 paths_by_sha[sha].append(path)
             if commit is not None:
@@ -876,14 +1105,18 @@ def scan_blob_entries(entries, roster, cwd=None):
                 per_commit.setdefault(commit, set()).update(name_found(path, roster))
         for sha, _typ, blob in iter_objects(sorted(paths_by_sha), cwd):
             path = shown(paths_by_sha[sha][0], roster)
+            skipped = None if roster.strict else []
             try:
-                texts = expand(blob, [MAX_DECOMPRESSED_BYTES])
+                texts = expand(blob, [MAX_DECOMPRESSED_BYTES], skipped=skipped)
             except Unscannable as e:
                 bad.append("%s: %s" % (path, e))
                 continue
+            if skipped and path not in roster.unread:
+                roster.unread.append(path)
             found = set()
             for text in texts:
-                found.update(roster.scan(text))
+                is_name = isinstance(text, MemberName)
+                found.update(roster.scan_name(text) if is_name else roster.scan(text))
             for commit, _p in commits_by_sha.get(sha, ()):
                 per_commit[commit].update(found)
             for p in paths_by_sha[sha]:
@@ -904,7 +1137,7 @@ def commit_object_found(rng, roster, cwd=None):
     for sha, _typ, data in iter_objects(range_commits(rng, cwd), cwd):
         found = out.setdefault(sha, set())
         for text in text_views(data):
-            found.update(roster.scan(text))
+            found.update(roster.scan_name(text))
     return out
 
 
@@ -917,8 +1150,7 @@ def patch_found(rng, roster, cwd=None):
               "--format=" + marker + "%H%n%an <%ae>%n%cn <%ce>%n%B"] + rng.git_args(), cwd,
              input=_b(rng.stdin()))
     if p.returncode != 0:
-        raise Unscannable("`git log -p %s` failed (remote sha unknown locally? run "
-                          "`git fetch` first)" % rng)
+        raise Unscannable("`git log -p %s` failed (%s)" % (rng, FETCH_HINT))
     out = {}
     chunks = p.stdout.decode("utf-8", "ignore").split(marker)
     if chunks[0].strip():
@@ -943,7 +1175,7 @@ def tag_chain_hits(local_sha, roster, cwd=None):
             return sorted(found), sha, typ
         one = set()
         for text in text_views(data):
-            one.update(roster.scan(text))
+            one.update(roster.scan_name(text))
         found.update(roster.blocking(one))
         first = data.split(b"\n", 1)[0].decode("ascii", "replace").split(" ")
         if len(first) != 2 or first[0] != "object" or not _is_sha(first[1]):
@@ -960,15 +1192,15 @@ def scan_ref(local_ref, local_sha, remote_ref, remote_sha, roster, bound, cwd=No
     name_hits = sorted(set(roster.blocking(name_found(local_ref, roster))
                            + roster.blocking(name_found(remote_ref, roster))))
     if name_hits:
-        msgs.append("a pushed ref NAME contains confidential term(s) (indices %s)." % name_hits)
+        msgs.append("a pushed ref NAME contains %s (indices %s)." % (roster.noun, name_hits))
     try:
         t_hits, final_sha, final_type = tag_chain_hits(local_sha, roster, cwd)
     except Unscannable as e:
         msgs.append("(fail-closed) could not read the pushed object for %s: %s" % (label, e))
         return msgs
     if t_hits:
-        msgs.append("confidential term(s) (indices %s) in an annotated tag message of %s."
-                    % (t_hits, label))
+        msgs.append("%s (indices %s) in an annotated tag message of %s."
+                    % (roster.noun, t_hits, label))
     if final_type in ("blob", "tree"):
         # A ref or tag pointing straight at a blob / tree: no commit range to walk. A blob is
         # one window with the pushed ref name; a tree is every blob in it.
@@ -981,8 +1213,8 @@ def scan_ref(local_ref, local_sha, remote_ref, remote_sha, roster, bound, cwd=No
             return msgs
         b_hits, b_bad, _ = scan_blob_entries(entries, roster, cwd)
         if b_hits:
-            msgs.append("confidential term(s) inside the %s pushed on %s: %s."
-                        % (final_type, label, "; ".join("%s -> indices %s" % h for h in b_hits)))
+            msgs.append("%s inside the %s pushed on %s: %s."
+                        % (roster.noun, final_type, label, "; ".join("%s -> indices %s" % h for h in b_hits)))
         if b_bad:
             msgs.append("(fail-closed) the %s pushed on %s cannot be proven clean by this "
                         "scan (verify by hand, then --no-verify): %s"
@@ -993,10 +1225,12 @@ def scan_ref(local_ref, local_sha, remote_ref, remote_sha, roster, bound, cwd=No
                     % (label, final_type))
         return msgs
     rng = rev_range(local_sha, remote_sha, bound)
+    if roster.skip_advertised:
+        rng.exclude = list(bound or ())
     # One commit = one window: its raw object (every view), its own patch, and the content
     # and path of every blob it introduces (scan_blobs) -- see "Context terms" above.
     try:
-        per_commit = patch_found(rng, roster, cwd)
+        per_commit = patch_found(rng, roster, cwd) if roster.patches else {}
     except Unscannable as e:
         msgs.append("(fail-closed) %s for %s." % (e, label))
         return msgs
@@ -1005,26 +1239,39 @@ def scan_ref(local_ref, local_sha, remote_ref, remote_sha, roster, bound, cwd=No
             per_commit.setdefault(sha, set()).update(found)
     except Unscannable as e:
         msgs.append("(fail-closed) commit objects for %s could not be read: %s" % (label, e))
+        return msgs
     b_hits, b_bad, blob_commits = scan_blobs(rng, roster, cwd)
     for sha, found in blob_commits.items():
         per_commit.setdefault(sha, set()).update(found)
     hits = sorted({i for found in per_commit.values() for i in roster.blocking(found)})
     if hits:
-        msgs.append("%d confidential term(s) (indices %s) in the commits being pushed on %s "
+        msgs.append("%d %s (indices %s) in the commits being pushed on %s "
                     "(range %s: messages, diffs and the files they add). A clean HEAD does "
                     "not mean a clean push -- rewrite the history first."
-                    % (len(hits), hits, label, rng))
+                    % (len(hits), roster.noun, hits, label, rng))
     if b_hits:
-        msgs.append("confidential term(s) inside file content pushed on %s: %s."
-                    % (label, "; ".join("%s -> indices %s" % h for h in b_hits)))
+        msgs.append("%s inside file content pushed on %s: %s."
+                    % (roster.noun, label, "; ".join("%s -> indices %s" % h for h in b_hits)))
     if b_bad:
         msgs.append("(fail-closed) file(s) pushed on %s cannot be proven clean by this scan "
                     "(verify by hand, then --no-verify): %s" % (label, "; ".join(b_bad)))
     return msgs
 
 
-def main(stdin_text=None, roster=None, cwd=None, remote=None, url=None):
-    """`remote`, `url`: the hook's argv[1] and argv[2]; with neither, new refs are scanned
+def moved_refs(pushrefs, cwd=None):
+    """True when a pushed ref no longer resolves to the sha git gave the hook, or that cannot
+    be told. Names go through stdin: no option parsing, no re-encoding of the bytes."""
+    live = [r for r in pushrefs if set(r[1]) != {ZERO}]
+    if not live:
+        return False
+    p = _git(["cat-file", "--batch-check=%(objectname)"], cwd,
+             input="".join(r[0] + "\n" for r in live).encode("utf-8", "surrogateescape"))
+    now = list(_git_lines(p.stdout.decode("utf-8", "surrogateescape")))
+    return p.returncode != 0 or now != [r[1] for r in live]
+
+
+def main(stdin_text=None, roster=None, cwd=None, remote=None, url=None, denylist=None):
+    """`roster`, `denylist`: paths, for tests; default the machine-local files. `remote`, `url`: the hook's argv[1] and argv[2]; with neither, new refs are scanned
     in full."""
     try:
         sys.stderr.reconfigure(errors="backslashreplace")
@@ -1035,6 +1282,13 @@ def main(stdin_text=None, roster=None, cwd=None, remote=None, url=None):
         sys.stderr.write("pre-push BLOCKED (fail-closed): the confidential-deal roster "
                          "(~/.claude/hooks/confidential-terms.json) is missing, unreadable or "
                          "malformed -- cannot prove the push is clean (Invariant 3).\n")
+        return 1
+    try:
+        deny = load_denylist(denylist)
+    except DenylistError as e:
+        sys.stderr.write("pre-push BLOCKED (fail-closed): the exposure denylist "
+                         "(~/.ora-private/exposure-denylist.json) exists but is unusable: %s. "
+                         "Fix it.\n" % e)
         return 1
     if stdin_text is None:
         # Bytes, decoded as UTF-8: on Windows text-mode stdin is cp1252, which would mangle a
@@ -1052,20 +1306,37 @@ def main(stdin_text=None, roster=None, cwd=None, remote=None, url=None):
         sys.stderr.write("pre-push BLOCKED (fail-closed): zero ref lines on stdin while "
                          "ORA_PREPUSH_REQUIRE_REFS=1.\n")
         return 1
-    if not roster.can_block():
-        return 0  # no active always / context term: nothing can leak
-    needs_bound = any(set(r[1]) != {ZERO} and set(r[3]) == {ZERO} for r in pushrefs)
+    if deny is None:
+        if pushrefs:
+            sys.stderr.write("pre-push note: exposure-denylist check skipped -- no "
+                             "~/.ora-private/exposure-denylist.json on this machine.\n")
+    else:
+        roster.peers, deny.peers = (deny,), (roster,)
+    lists = [x for x in (roster, deny) if x is not None and x.can_block()]
+    if not lists:
+        return 0  # no active always / context term and no denylist: nothing to look for
+    needs_bound = any(set(r[1]) != {ZERO} and (set(r[3]) == {ZERO} or deny is not None)
+                      for r in pushrefs)
     bound = destination_bound(remote, url, cwd) if needs_bound else []
     blocked = False
     for local_ref, local_sha, remote_ref, remote_sha in pushrefs:
         if set(local_sha) == {ZERO}:
             continue  # ref deletion: nothing new reaches the remote
-        for m in scan_ref(local_ref, local_sha, remote_ref, remote_sha, roster, bound, cwd):
-            sys.stderr.write("pre-push BLOCKED: %s\n" % m)
-            blocked = True
+        for lst in lists:
+            for m in scan_ref(local_ref, local_sha, remote_ref, remote_sha, lst, bound, cwd):
+                sys.stderr.write("pre-push BLOCKED: %s\n" % m)
+                blocked = True
+    if moved_refs(pushrefs, cwd):
+        sys.stderr.write("pre-push BLOCKED: a pushed ref moved during the scan, so git could "
+                         "send commits that were not checked. Push again.\n")
+        blocked = True
+    if deny is not None and deny.unread:
+        sys.stderr.write("pre-push note: not fully readable, so only partly checked against the "
+                         "exposure denylist: %s\n" % "; ".join(deny.unread))
     if blocked:
         sys.stderr.write("Terms are never printed; indices refer to the active roster's "
-                         "sorted, normalized always / context / anchor strings. Bypass only "
+                         "sorted, normalized always / context / anchor strings, or to the "
+                         "exposure denylist's `strings` (from 0). Bypass only "
                          "after verifying the push is clean: git push --no-verify\n")
     return 1 if blocked else 0
 
