@@ -97,6 +97,13 @@ describe('free rent', () => {
     const [a] = await q<{ changes: { what_changed: string; free_rent: unknown } }>('SELECT changes FROM lease_amendments ORDER BY effective_date')
     expect(a.changes).toMatchObject({ what_changed: 'Base rent free from May 1, 2027 to May 31, 2027', free_rent: { added: [{ period_start: '2027-05-01', period_end: '2027-05-31' }], removed: [] } })
   })
+  it('a form opened before someone else saved a later rent is refused, though the lease version is the same', async () => {
+    const opened = { version: await version(), rent_ids: [] }
+    await change({ rent_steps: [{ effective_start: '2028-01-01', base_rent_monthly: 1500 }] })
+    expect(await version()).toBe(opened.version)
+    const late = { ...opened, kind: 'amendment', rent_steps: [{ effective_start: '2027-06-01', base_rent_monthly: 1100 }] }
+    expect(await errorOf(await send('terms/preview', late))).toMatch(/rent schedule changed/)
+  })
   it('of two identical saves at once, one wins', async () => {
     await change({ rent_steps: [{ effective_start: '2027-05-01', base_rent_monthly: 1500 }] })
     const body = { version: await version(), kind: 'amendment', concession_ids: [], ...free('2027-06-01', '2027-06-30') }

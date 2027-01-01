@@ -400,6 +400,8 @@ export const LeaseChangeSchema = z.object({
   }).strict().nullish(),
   /** The active concessions the form showed; required with free_rent. */
   concession_ids: z.array(z.string().uuid()).max(200).nullish(),
+  /** The active rent rows the form showed. */
+  rent_ids: z.array(z.string().uuid()).max(600).nullish(),
   new_end_date: isoDate.nullish(),
   /** The review_id the preview returned; required to save. */
   review_id: z.string().regex(/^[0-9a-f]{64}$/).nullish(),

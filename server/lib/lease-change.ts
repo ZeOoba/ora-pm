@@ -23,6 +23,8 @@ export interface ChangeInput {
   free_rent?: { add: FreePeriod[]; remove: string[] } | null
   /** The active concessions the person was looking at. Needed with free_rent: saving free rent does not raise the lease version. */
   concession_ids?: string[] | null
+  /** The active rent rows the person was looking at, for the same reason. */
+  rent_ids?: string[] | null
   /** Earlier than the current end; extend_lease() moves it later. */
   new_end_date?: string | null
 }
@@ -121,9 +123,10 @@ export function planLeaseChange(s: ChangeState, inp: ChangeInput, today: string)
     if (!Number.isFinite(cam.amount_monthly) || cam.amount_monthly < 0) return no('The new CAM needs an amount.')
   }
 
-  if (inp.free_rent || inp.concession_ids) {
-    const ids = (xs: string[]) => [...new Set(xs)].sort().join()
-    if (ids(inp.concession_ids ?? []) !== ids(s.concessions.filter(isActive).map((c) => c.id))) return no('The free rent on this lease changed since you opened it. Reload and check it.')
+  const differ = (seen: string[], rows: { id: string; superseded_at?: string | null }[]) => [...new Set(seen)].sort().join() !== rows.filter(isActive).map((r) => r.id).sort().join()
+  if (inp.rent_ids && differ(inp.rent_ids, s.rent)) return no('The rent schedule changed since you opened it. Reload and check it.')
+  if ((inp.free_rent || inp.concession_ids) && differ(inp.concession_ids ?? [], s.concessions)) {
+    return no('The free rent on this lease changed since you opened it. Reload and check it.')
   }
   const freeRent = (c: ConcessionRow) => isActive(c) && c.charge_type === 'rent' && c.kind === 'full_waiver'
   const overlaps = (a: FreePeriod, b: FreePeriod) => a.period_start <= b.period_end && b.period_start <= a.period_end
@@ -281,7 +284,7 @@ export function planLeaseChange(s: ChangeState, inp: ChangeInput, today: string)
     }
   }
   const freeAfter = after.concessions.filter(freeRent)
-  const isFree = (d: string) => freeAfter.some((c) => c.period_start <= d && c.period_end >= d)
+  const isFree = (d: string) => after.concessions.some((c) => c.kind === 'full_waiver' && c.charge_type !== 'cam_estimate' && c.period_start <= d && c.period_end >= d)
   const daysOf = (m: number) => { const days: string[] = []; for (let d = `${periodOf(m)}-01`; d.startsWith(periodOf(m)); d = addDays(d, 1)) days.push(d); return days }
   const partMonths = [...freeMonths].filter((m) => daysOf(m).some((d) => !outside(d) && !isFree(d))).map((m) => monthName(`${periodOf(m)}-01`))
   if (partMonths.length > 0) warnings.push(`Rent is free for only part of ${partMonths.join(' and ')}. The other days still bill.`)
@@ -289,7 +292,7 @@ export function planLeaseChange(s: ChangeState, inp: ChangeInput, today: string)
   if (cutoff !== null && freeTouched.some((p) => `${p.period_start.slice(0, 7)}-01` <= cutoff)) warnings.push(`Months up to ${say(cutoff)} are part of the QuickBooks opening balance. Free rent in them changes nothing owed.`)
   // Full free rent is listed in the preview; this is for the other kinds, past ones too when free rent is being added.
   for (const c of rentChanges || camChanges || freeChanges ? conceded.filter((x) => !freeRent(x)) : []) {
-    if ((c.period_end >= from || freeChanges) && c.period_start <= end) warnings.push(`A concession ${c.period_end < from ? 'on file ran' : 'still applies'} from ${say(c.period_start)} to ${say(c.period_end)}: ${c.reason}.`)
+    if ((c.period_end >= from || freeChanges) && c.period_start <= end) warnings.push(`${c.period_end < from ? 'Also on file: a concession' : 'A concession still applies'} from ${say(c.period_start)} to ${say(c.period_end)}: ${c.reason}.`)
   }
   if (moved) {
     warnings.push(end < today && openMonth

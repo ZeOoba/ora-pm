@@ -6,7 +6,7 @@ export interface LeaseConcession {
 }
 export interface ChangeLease {
   id: string; version: number; start_date: string; end_date: string; base_rent_monthly: number; cam_estimate_monthly: number
-  lease_rent_schedule?: { effective_start: string; base_rent_monthly: number; superseded_at: string | null }[]
+  lease_rent_schedule?: { id: string; effective_start: string; base_rent_monthly: number; superseded_at: string | null }[]
   lease_concessions?: LeaseConcession[]
 }
 export interface ChangeForm {
@@ -23,6 +23,7 @@ export interface ChangeBody {
   cam: { effective_start: string; amount_monthly: number } | null
   free_rent: { add: { period_start: string; period_end: string }[]; remove: string[] } | null
   concession_ids: string[]
+  rent_ids: string[]
   new_end_date: string | null
 }
 
@@ -55,8 +56,8 @@ export function emptyChangeForm(lease: ChangeLease, today: string): ChangeForm {
   }
 }
 
-/** First argument: the version and active concessions the form opened with. The server refuses the change if either has moved on. */
-export function buildChangeBody({ version, concession_ids }: { version: number; concession_ids: string[] }, f: ChangeForm): { body: ChangeBody } | { error: string } {
+/** First argument: what the form opened with. The server refuses the change if any of it has moved on. */
+export function buildChangeBody({ version, concession_ids, rent_ids }: { version: number; concession_ids: string[]; rent_ids: string[] }, f: ChangeForm): { body: ChangeBody } | { error: string } {
   if (!f.rent && !f.cam && !f.free && !f.end) return { error: 'Choose what is changing.' }
   if (f.kind === '') return { error: 'Choose why it is changing.' }
   const amount = (s: string) => (s.trim() === '' ? NaN : Number(s))
@@ -70,7 +71,7 @@ export function buildChangeBody({ version, concession_ids }: { version: number; 
     version, kind: f.kind, rent_steps: f.rent ? steps : null,
     cam: f.cam ? { effective_start: f.camStart, amount_monthly: amount(f.camAmount) } : null,
     free_rent: f.free ? { add: periods.map((p) => ({ period_start: p.from, period_end: p.to })), remove: f.freeRemove } : null,
-    concession_ids, new_end_date: f.end ? f.newEnd : null,
+    concession_ids, rent_ids, new_end_date: f.end ? f.newEnd : null,
   } }
 }
 

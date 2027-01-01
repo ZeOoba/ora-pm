@@ -236,7 +236,9 @@ describe('free rent', () => {
   })
   it('mentions an earlier rent and CAM waiver', () => {
     const s = flat({}, { rent: [row('r', '2026-01-01', '2028-12-31', 1000)], concessions: [con('f', '2027-06-01', '2027-06-30', { charge_type: 'all' })] })
-    expect(ok(s, change(free([['2027-07-01', '2027-07-31']]))).preview.warnings).toEqual([expect.stringMatching(/Jun 1, 2027 to Jun 30, 2027/)])
+    expect(ok(s, change(free([['2027-07-01', '2027-07-31']]))).preview.warnings).toEqual([expect.stringMatching(/^Also on file: a concession from Jun 1, 2027 to Jun 30, 2027/)])
+    const half = { ...s, concessions: [con('f', '2027-06-01', '2027-06-15', { charge_type: 'all' })] }
+    expect(ok(half, change(free([['2027-06-16', '2027-06-30']]))).preview.warnings.join()).not.toMatch(/only part of/)
   })
   it('totals the rent waived at the new rents, so a wrong year stands out', () => {
     const i = change({ ...free([['2027-10-01', '2028-10-31']]), rent_steps: [{ effective_start: '2028-01-01', base_rent_monthly: 1200 }] })
@@ -247,6 +249,12 @@ describe('free rent', () => {
     for (const concession_ids of [[], undefined, null, ['other']]) expect(problem(s, change({ ...free([['2027-07-01', '2027-07-31']]), concession_ids }))).toMatch(/free rent on this lease changed/)
     expect(problem(s, change({ cam: { effective_start: '2027-09-01', amount_monthly: 5 }, concession_ids: [] }))).toMatch(/free rent on this lease changed/)
     expect(ok(s, change(free([['2027-07-01', '2027-07-31']]))).preview.free_rent.map((p) => p.period_start)).toEqual(['2027-06-01', '2027-07-01'])
+  })
+  it('refuses a form opened before another rent step was saved', () => {
+    const i = change({ rent_steps: [{ effective_start: '2027-06-01', base_rent_monthly: 1500 }] })
+    for (const rent_ids of [[], ['r1', 'r2'], ['r1', 'r2', 'r3', 'x']]) expect(problem(stepped(), { ...i, rent_ids })).toMatch(/rent schedule changed since you opened it/)
+    expect(problem(stepped(), { ...i, rent_ids: ['r3', 'r1', 'r2'] })).toBeNull()
+    expect(problem(stepped(), i)).toBeNull() // a page loaded before this shipped sends none
   })
   it('says when autopay may hold, and when a month is inside the opening balance', () => {
     const s = flat({ autopay_enabled: true, cam_estimate_monthly: 0 }, { rent: [row('r', '2026-01-01', '2028-12-31', 1000)], concessions: [con('f', '2026-12-01', '2026-12-31')] })

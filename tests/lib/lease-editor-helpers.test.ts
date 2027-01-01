@@ -9,8 +9,8 @@ import { sizeEffect } from '../../src/pages/units/unit-size'
 vi.mock('../../src/lib/supabase', () => ({ supabase: {} }))
 
 const lease = { id: 'L', version: 4, start_date: '2026-01-01', end_date: '2028-12-31', base_rent_monthly: 1000, cam_estimate_monthly: 100, lease_rent_schedule: [
-  { effective_start: '2028-01-01', base_rent_monthly: 1200, superseded_at: null }, { effective_start: '2027-01-01', base_rent_monthly: 1100, superseded_at: null }, { effective_start: '2027-06-01', base_rent_monthly: 9, superseded_at: '2026-02-01' }] }
-const OPENED = { version: 4, concession_ids: ['a'] }
+  { id: 'r3', effective_start: '2028-01-01', base_rent_monthly: 1200, superseded_at: null }, { id: 'r2', effective_start: '2027-01-01', base_rent_monthly: 1100, superseded_at: null }, { id: 'r0', effective_start: '2027-06-01', base_rent_monthly: 9, superseded_at: '2026-02-01' }] }
+const OPENED = { version: 4, concession_ids: ['a'], rent_ids: ['b'] }
 
 describe('change terms form', () => {
   it('starts next month with a blank rent, and lists the changes already scheduled after it', () => {
@@ -19,7 +19,7 @@ describe('change terms form', () => {
   })
   it('sends only what was ticked, and asks for what is missing', () => {
     const f = { ...emptyChangeForm(lease, '2026-10-05'), kind: 'amendment' as const }
-    expect(buildChangeBody(OPENED, { ...f, cam: true, camAmount: '0' })).toEqual({ body: { version: 4, kind: 'amendment', rent_steps: null, cam: { effective_start: '2026-11-01', amount_monthly: 0 }, free_rent: null, concession_ids: ['a'], new_end_date: null } })
+    expect(buildChangeBody(OPENED, { ...f, cam: true, camAmount: '0' })).toEqual({ body: { version: 4, kind: 'amendment', rent_steps: null, cam: { effective_start: '2026-11-01', amount_monthly: 0 }, free_rent: null, concession_ids: ['a'], rent_ids: ['b'], new_end_date: null } })
     for (const [bad, why] of [[f, /what is changing/], [{ ...f, kind: '' as const, end: true }, /why/], [{ ...f, rent: true }, /amount for every rent/], [{ ...f, cam: true }, /amount for CAM/], [{ ...f, end: true }, /end date/], [{ ...f, free: true }, /first and last free day/]] as const) {
       expect(buildChangeBody(OPENED, bad)).toEqual({ error: expect.stringMatching(why) })
     }

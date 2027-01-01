@@ -99,7 +99,7 @@ export function ChangeTerms({ lease }: { lease: ChangeLease }) {
   const [open, setOpen] = useState(false)
   const [form, setForm] = useState<ChangeForm>(() => emptyChangeForm(lease, today()))
   // What the form opened with. A background refresh of the page must not make a stale form look current.
-  const opened = () => ({ version: lease.version, concession_ids: activeConcessions(lease).map((c) => c.id), onFile: freeRentOnFile(lease) })
+  const opened = () => ({ version: lease.version, concession_ids: activeConcessions(lease).map((c) => c.id), rent_ids: (lease.lease_rent_schedule ?? []).filter((r) => r.superseded_at === null).map((r) => r.id), onFile: freeRentOnFile(lease) })
   const [seen, setSeen] = useState(opened)
   const [error, setError] = useState<string | null>(null)
   // The body that was reviewed is the body that is saved.
