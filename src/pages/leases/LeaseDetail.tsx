@@ -17,6 +17,7 @@ import { TextInput, DateInput, Select } from '../../components/form/inputs'
 import { formatCurrency, formatDate, formatSF, formatPSF } from '../../lib/format'
 import { CamTermsEditor } from './CamTermsEditor'
 import { ChangeTerms } from './ChangeTerms'
+import { activeConcessions, concessionText, type LeaseConcession } from './change-terms-helpers'
 import { EditLeaseDetails } from './EditLeaseDetails'
 import { ExtendLease } from './ExtendLease'
 import { EndMonthToMonth } from './EndMonthToMonth'
@@ -36,6 +37,7 @@ type LeaseDetail = Lease & {
   // 0020 abstract rows; optional so a response from before this change still renders.
   lease_provisions?: LeaseProvision[]
   lease_rent_schedule?: RentScheduleRow[]
+  lease_concessions?: LeaseConcession[]
   lease_critical_dates?: CriticalDateRow[]
 }
 
@@ -49,6 +51,7 @@ interface CriticalDateRow { id: string; critical_date: string; kind: string; des
 function RightsAndRules({ data, priorCharges }: { data: LeaseDetail; priorCharges: number }) {
   const provisions = data.lease_provisions ?? []
   const schedule = (data.lease_rent_schedule ?? []).filter(r => !r.superseded_at).sort((a, b) => a.effective_start.localeCompare(b.effective_start))
+  const concessions = activeConcessions(data)
   const dates = [...(data.lease_critical_dates ?? [])].sort((a, b) => a.critical_date.localeCompare(b.critical_date))
   return (
     <div className="flex flex-col gap-6">
@@ -81,10 +84,13 @@ function RightsAndRules({ data, priorCharges }: { data: LeaseDetail; priorCharge
       </SectionCard>
       <div className="grid grid-cols-1 gap-6 lg:grid-cols-2">
         <SectionCard title={`Rent schedule (${schedule.length})`}>
-          {schedule.length === 0 ? <p className="text-sm text-status-neutral">No rent schedule on file.</p> : (
+          {schedule.length + concessions.length === 0 ? <p className="text-sm text-status-neutral">No rent schedule on file.</p> : (
             <dl className="space-y-2">
               {schedule.map(r => (
                 <TermRow key={r.id} label={`${formatDate(r.effective_start)} – ${formatDate(r.effective_end)}`}>{formatCurrency(r.base_rent_monthly)}/mo</TermRow>
+              ))}
+              {concessions.map(c => (
+                <TermRow key={c.id} label={`${formatDate(c.period_start)} – ${formatDate(c.period_end)}`}>{concessionText(c)}</TermRow>
               ))}
             </dl>
           )}

@@ -384,7 +384,7 @@ export const LeaseExtensionSchema = z.object({
   review_id: z.string().regex(/^[0-9a-f]{64}$/).nullish(),
 }).strict()
 
-// Change of rent, CAM or an earlier end (POST /leases/:id/terms and /terms/preview). Dates are checked against the
+// Change of rent, CAM, free rent or an earlier end (POST /leases/:id/terms and /terms/preview). Dates are checked against the
 // stored lease by server/lib/lease-change.ts.
 export const LeaseChangeSchema = z.object({
   version: z.number().int().positive(),
@@ -394,6 +394,14 @@ export const LeaseChangeSchema = z.object({
     base_rent_monthly: monthlyLeaseAmount(positiveAmount),
   }).strict()).max(60).nullish(),
   cam: z.object({ effective_start: isoDate, amount_monthly: monthlyLeaseAmount(nonNegativeAmount) }).strict().nullish(),
+  free_rent: z.object({
+    add: z.array(z.object({ period_start: isoDate, period_end: isoDate }).strict()).max(60),
+    remove: z.array(z.string().uuid()).max(60),
+  }).strict().nullish(),
+  /** The active concessions the form showed; required with free_rent. */
+  concession_ids: z.array(z.string().uuid()).max(200).nullish(),
+  /** The active rent rows the form showed. */
+  rent_ids: z.array(z.string().uuid()).max(600).nullish(),
   new_end_date: isoDate.nullish(),
   /** The review_id the preview returned; required to save. */
   review_id: z.string().regex(/^[0-9a-f]{64}$/).nullish(),

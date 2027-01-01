@@ -45,8 +45,8 @@ leasesRouter.get('/:id', async (c) => {
   const db = getDb(c.env)
   const { data, error } = await db
     .from('leases')
-    // 0020 abstract rows (provisions, active rent schedule, critical dates) back the "Rights & Rules" tab.
-    .select('*, tenants(*), units(*, properties(*)), lease_amendments(*), lease_documents(*), broker_commissions(*), tenant_notices(*), lease_provisions(*), lease_rent_schedule(*), lease_critical_dates(*)')
+    // 0020 abstract rows (provisions, rent schedule, concessions, critical dates) back the "Rights & Rules" tab.
+    .select('*, tenants(*), units(*, properties(*)), lease_amendments(*), lease_documents(*), broker_commissions(*), tenant_notices(*), lease_provisions(*), lease_rent_schedule(*), lease_concessions(*), lease_critical_dates(*)')
     .eq('id', c.req.param('id'))
     .single()
   // Not-found is a 404, not a 500 — dbError always returns 500, so this
@@ -231,7 +231,7 @@ async function handleExtension(c: Context<{ Bindings: Env }>, save: boolean) {
 leasesRouter.post('/:id/extension/preview', (c) => handleExtension(c, false))
 leasesRouter.post('/:id/extension', (c) => handleExtension(c, true))
 
-// ── Change of terms: rent, CAM or an earlier end (server/lib/lease-change.ts) ──
+// ── Change of terms: rent, CAM, free rent or an earlier end (server/lib/lease-change.ts) ──
 async function loadChangeState(db: ReturnType<typeof getDb>, id: string): Promise<{ state: ChangeState } | { error: { message: string; code?: string } } | { missing: true }> {
   const { data: lease, error } = await db.from('leases')
     .select('id, status, start_date, end_date, base_rent_monthly, cam_estimate_monthly, autopay_enabled, version').eq('id', id).maybeSingle()
@@ -240,7 +240,7 @@ async function loadChangeState(db: ReturnType<typeof getDb>, id: string): Promis
   const [rent, recurring, concessions, cpi, posted, forward] = await Promise.all([
     db.from('lease_rent_schedule').select('id, effective_start, effective_end, base_rent_monthly, superseded_at').eq('lease_id', id).order('id'),
     db.from('lease_recurring_charges').select('id, type, charge_code, description, amount_monthly, effective_start, effective_end, superseded_at').eq('lease_id', id).order('id'),
-    db.from('lease_concessions').select('charge_type, period_start, period_end, kind, value, reason, clause_ref, superseded_at').eq('lease_id', id).order('id'),
+    db.from('lease_concessions').select('id, charge_type, period_start, period_end, kind, value, reason, clause_ref, superseded_at').eq('lease_id', id).order('id'),
     db.from('lease_escalation_rules').select('first_adjustment_date, cadence_months, applies_until, created_at').eq('lease_id', id).eq('kind', 'cpi').is('superseded_at', null).order('id'),
     fetchAllPages<ChangeState['posted'][number] & { id: string }>((after) => {
       let q = db.from('charges').select('id, type, amount, idempotency_key, period_start, voided_at').eq('lease_id', id)
@@ -293,7 +293,7 @@ async function handleChange(c: Context<{ Bindings: Env }>, save: boolean) {
   const active = (rows: { id: string; superseded_at?: string | null }[]) => rows.filter((r) => !r.superseded_at).map((r) => r.id)
   const { data, error } = await db.rpc('change_lease_terms', { p: {
     ...result.plan, lease_id: id, kind: input.kind, expected_version: state.lease.version, expected_rent_ids: active(state.rent),
-    expected_recurring_ids: active(state.recurring), end_date: result.preview.end_date,
+    expected_recurring_ids: active(state.recurring), expected_concession_ids: active(state.concessions), end_date: result.preview.end_date,
   } })
   if (error) return dbError(c, error, 'Failed to change the lease; nothing was saved')
   const outcome = String((data as { outcome?: string } | null)?.outcome ?? '')
