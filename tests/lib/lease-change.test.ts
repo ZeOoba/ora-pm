@@ -18,12 +18,14 @@ const stepped = (rest: Partial<ChangeState> = {}) => flat({}, {
 const posted = (month: string, type: string, amount: number, over: Partial<PostedCharge> = {}): PostedCharge =>
   ({ type, amount, idempotency_key: `auto:L:${month}-01:${type}`, period_start: `${month}-01`, voided_at: null, ...over })
 const change = (over: Partial<ChangeInput>): ChangeInput => ({ version: 3, kind: 'amendment', ...over })
+/** The form sends the concessions it showed; a test about a stale form passes its own. */
+const seen = (s: ChangeState, i: ChangeInput): ChangeInput => ({ concession_ids: s.concessions.filter((c) => !c.superseded_at).map((c) => c.id), ...i })
 const ok = (s: ChangeState, i: ChangeInput, today = TODAY) => {
-  const r = planLeaseChange(s, i, today)
+  const r = planLeaseChange(s, seen(s, i), today)
   if ('problem' in r) throw new Error(r.problem)
   return r
 }
-const problem = (s: ChangeState, i: ChangeInput) => { const r = planLeaseChange(s, i, TODAY); return 'problem' in r ? r.problem : null }
+const problem = (s: ChangeState, i: ChangeInput) => { const r = planLeaseChange(s, seen(s, i), TODAY); return 'problem' in r ? r.problem : null }
 /** What billing would post for a month once the plan is saved. */
 function bill(s: ChangeState, i: ChangeInput, month: string) {
   const r = ok(s, i)
@@ -171,6 +173,118 @@ describe('found in review', () => {
     const warn = (today: string) => ok(flat(), change({ new_end_date: '2026-12-01' }), today).preview.warnings.join()
     expect(warn('2026-12-02')).toMatch(/active until the 4th/)
     expect(warn('2026-12-05')).toMatch(/nothing more bills/)
+  })
+})
+
+const con = (id: string, period_start: string, period_end: string, over: Partial<ChangeState['concessions'][number]> = {}): ChangeState['concessions'][number] =>
+  ({ id, charge_type: 'rent', period_start, period_end, kind: 'full_waiver', value: null, reason: 'Free rent', clause_ref: null, superseded_at: null, ...over })
+const free = (add: [string, string][], remove: string[] = []) => ({ free_rent: { add: add.map(([period_start, period_end]) => ({ period_start, period_end })), remove } })
+
+describe('free rent', () => {
+  const october = change(free([['2027-10-01', '2027-10-31']]))
+  it('waives the base rent for those days and still bills CAM and the rest, on a flat lease and a scheduled one', () => {
+    for (const s of [flat(), stepped()]) {
+      const other = s.recurring.length > 0 ? { other: 25 } : {}
+      const rent = s.rent.length > 0 ? 1100 : 1000
+      expect([bill(s, october, '2027-09'), bill(s, october, '2027-10'), bill(s, october, '2027-11')]).toEqual([{ rent, cam_estimate: 100, ...other }, { cam_estimate: 100, ...other }, { rent, cam_estimate: 100, ...other }])
+    }
+    const r = ok(flat(), october)
+    expect(r.plan).toMatchObject({ effective_date: '2027-10-01', base_rent_today: 1000, cam_today: 100, supersede_rent: [], insert_recurring: [], supersede_concessions: [],
+      insert_concessions: [{ period_start: '2027-10-01', period_end: '2027-10-31' }], insert_rent: [{ copy_of: null, effective_start: '2026-01-01', effective_end: '2028-12-31', base_rent_monthly: 1000 }], what_changed: 'Base rent free from Oct 1, 2027 to Oct 31, 2027' })
+    expect(r.preview.upcoming).toEqual([{ period: '2027-01', before: 1100, after: 1100 }, { period: '2027-10', before: 1100, after: 100 }, { period: '2027-11', before: 1100, after: 1100 }])
+    expect(r.preview).toMatchObject({ free_rent: [{ period_start: '2027-10-01', period_end: '2027-10-31' }], waived: 1000, warnings: [] })
+    expect(ok(stepped(), october).plan.insert_rent).toEqual([])
+  })
+  it('takes several periods, in any order, with a new rent and a month-to-month end', () => {
+    const i = change({ ...free([['2028-10-01', '2028-10-31'], ['2027-04-01', '2027-05-31']]), rent_steps: [{ effective_start: '2027-05-01', base_rent_monthly: 1500 }] })
+    const s = flat({ end_date: OPEN_END })
+    expect(['2027-03', '2027-04', '2027-05', '2027-06', '2028-10'].map((m) => bill(s, i, m).rent)).toEqual([1000, undefined, undefined, 1500, undefined])
+    expect(ok(s, i).preview.upcoming.map((m) => m.period)).toEqual(['2027-01', '2027-04', '2027-05', '2027-06', '2028-10', '2028-11'])
+    expect(ok(s, i).plan).toMatchObject({ effective_date: '2027-04-01', insert_concessions: [{ period_start: '2027-04-01' }, { period_start: '2028-10-01' }] })
+  })
+  it('part of a month is prorated, and said so', () => {
+    const i = change(free([['2027-10-16', '2027-11-15']]))
+    expect(bill(flat(), i, '2027-10').rent).toBe(Math.round(1000 * 15 / 31 * 100) / 100)
+    expect(bill(flat(), i, '2027-11').rent).toBe(500)
+    expect(ok(flat(), i).preview.warnings).toEqual([expect.stringMatching(/part of October 2027 and November 2027/)])
+    // The lease's own first and last days are not a part month anyone chose.
+    expect(ok(flat({ start_date: '2027-02-10' }), change(free([['2027-02-10', '2027-02-28']]))).preview.warnings).toEqual([])
+  })
+  it('can be removed, and replaced in the same change', () => {
+    const s = flat({}, { rent: [row('r', '2026-01-01', '2028-12-31', 1000)], concessions: [con('f', '2027-10-01', '2027-10-31')] })
+    const gone = ok(s, change(free([], ['f'])))
+    expect(gone.plan).toMatchObject({ effective_date: '2027-10-01', supersede_concessions: ['f'], insert_concessions: [], insert_rent: [], what_changed: 'Free rent from Oct 1, 2027 to Oct 31, 2027 removed' })
+    expect(gone.preview.free_rent).toEqual([])
+    expect(bill(s, change(free([], ['f'])), '2027-10')).toEqual({ rent: 1000, cam_estimate: 100 })
+    expect(bill(s, change(free([['2027-10-01', '2027-11-30']], ['f'])), '2027-11')).toEqual({ cam_estimate: 100 })
+  })
+  it('lists a month billed already, and never plans a credit', () => {
+    const s = flat({}, { posted: [posted('2026-12', 'rent', 1000), posted('2026-12', 'cam_estimate', 100)] })
+    expect(ok(s, change(free([['2026-12-01', '2026-12-31']]))).preview).toMatchObject({ billed: [{ period: '2026-12', billed: 1100, now: 100 }], not_billed: [] })
+  })
+  it('two halves of a month are not a part month', () => {
+    expect(ok(flat(), change(free([['2027-10-01', '2027-10-15'], ['2027-10-16', '2027-10-31']]))).preview.warnings).toEqual([])
+    const s = flat({}, { rent: [row('r', '2026-01-01', '2028-12-31', 1000)], concessions: [con('f', '2027-10-01', '2027-10-15')] })
+    expect(ok(s, change(free([['2027-10-16', '2027-10-31']]))).preview).toMatchObject({ warnings: [], waived: 516.13 })
+  })
+  it('says part of a month still bills when what is on file and what is added leave a gap', () => {
+    const s = flat({}, { rent: [row('r', '2026-01-01', '2028-12-31', 1000)], concessions: [con('f', '2027-10-05', '2027-10-15')] })
+    expect(ok(s, change(free([['2027-10-16', '2027-10-31']]))).preview.warnings).toEqual([expect.stringMatching(/part of October 2027/)])
+  })
+  it('a cut-off in the middle of a month covers that month', () => {
+    expect(ok(flat({}, { cutoff: '2026-12-15' }), change(free([['2026-12-16', '2026-12-31']]))).preview.warnings.join()).toMatch(/opening balance/)
+  })
+  it('mentions an earlier rent and CAM waiver', () => {
+    const s = flat({}, { rent: [row('r', '2026-01-01', '2028-12-31', 1000)], concessions: [con('f', '2027-06-01', '2027-06-30', { charge_type: 'all' })] })
+    expect(ok(s, change(free([['2027-07-01', '2027-07-31']]))).preview.warnings).toEqual([expect.stringMatching(/Jun 1, 2027 to Jun 30, 2027/)])
+  })
+  it('totals the rent waived at the new rents, so a wrong year stands out', () => {
+    const i = change({ ...free([['2027-10-01', '2028-10-31']]), rent_steps: [{ effective_start: '2028-01-01', base_rent_monthly: 1200 }] })
+    expect(ok(flat(), i).preview.waived).toBe(3 * 1000 + 10 * 1200)
+  })
+  it('refuses a form opened before other free rent was saved, and always lists what is on file', () => {
+    const s = flat({}, { rent: [row('r', '2026-01-01', '2028-12-31', 1000)], concessions: [con('june', '2027-06-01', '2027-06-30')] })
+    for (const concession_ids of [[], undefined, null, ['other']]) expect(problem(s, change({ ...free([['2027-07-01', '2027-07-31']]), concession_ids }))).toMatch(/free rent on this lease changed/)
+    expect(problem(s, change({ cam: { effective_start: '2027-09-01', amount_monthly: 5 }, concession_ids: [] }))).toMatch(/free rent on this lease changed/)
+    expect(ok(s, change(free([['2027-07-01', '2027-07-31']]))).preview.free_rent.map((p) => p.period_start)).toEqual(['2027-06-01', '2027-07-01'])
+  })
+  it('says when autopay may hold, and when a month is inside the opening balance', () => {
+    const s = flat({ autopay_enabled: true, cam_estimate_monthly: 0 }, { rent: [row('r', '2026-01-01', '2028-12-31', 1000)], concessions: [con('f', '2026-12-01', '2026-12-31')] })
+    expect(ok(s, change(free([], ['f']))).preview).toMatchObject({ not_billed: ['2026-12'], warnings: [expect.stringMatching(/autopay.*not billed/)] })
+    expect(ok(flat({}, { cutoff: '2026-12-31' }), change(free([['2026-12-01', '2026-12-31']]))).preview.warnings).toEqual([expect.stringMatching(/Dec 31, 2026.*opening balance/)])
+  })
+  it('a partial reduction that stays is pointed out; full free rent is in the list', () => {
+    const s = flat({}, { rent: [row('r', '2026-01-01', '2028-12-31', 1000)], concessions: [con('f', '2027-10-01', '2027-10-31')] })
+    const w = ok(s, change({ ...free([['2028-10-01', '2028-10-31']]), cam: { effective_start: '2027-02-01', amount_monthly: 5 } })).preview
+    expect(w.warnings).toEqual([])
+    const half = { ...s, concessions: [con('f', '2027-10-01', '2027-10-31', { kind: 'pct', value: 0.5 })] }
+    expect(ok(half, change({ cam: { effective_start: '2027-02-01', amount_monthly: 5 } })).preview.warnings).toEqual([expect.stringMatching(/still applies from Oct 1, 2027 to Oct 31, 2027/)])
+    expect(w.free_rent).toHaveLength(2)
+  })
+  it('a removed period outside the lease term does not move the change outside it', () => {
+    const s = flat({}, { rent: [row('r', '2026-01-01', '2028-12-31', 1000)], concessions: [con('late', '2029-02-01', '2029-02-28'), con('early', '2025-12-01', '2026-01-31')] })
+    expect(ok(s, change(free([], ['late']))).plan.effective_date).toBe('2028-12-31')
+    expect(ok(s, change(free([], ['early']))).plan.effective_date).toBe('2026-01-01')
+  })
+  it('refuses what it cannot mean', () => {
+    const has = (c: ChangeState['concessions'][number]) => flat({}, { rent: [row('r', '2026-01-01', '2028-12-31', 1000)], concessions: [c] })
+    const cases: [ChangeState, ChangeInput, RegExp][] = [
+      [flat(), change(free([['2027-02-01', '2027-02-30']])), /real calendar date/],
+      [flat(), change(free([['2027-10-31', '2027-10-01']])), /cannot end before it starts/],
+      [flat(), change(free([['2025-12-01', '2025-12-31']])), /Free rent must be between/],
+      [flat(), change(free([['2028-12-01', '2029-01-31']])), /Free rent must be between/],
+      [flat(), change({ ...free([['2027-10-01', '2027-10-31']]), new_end_date: '2027-10-15' }), /Free rent must be between/],
+      [flat(), change(free([['2027-10-01', '2027-10-31'], ['2027-10-31', '2027-11-30']])), /overlap/],
+      [has(con('f', '2027-10-01', '2027-10-31')), october, /already free or reduced from Oct 1, 2027/],
+      [has(con('f', '2027-10-15', '2027-12-31', { charge_type: 'all', kind: 'pct', value: 0.5 })), october, /already free or reduced/],
+      [has(con('f', '2027-10-01', '2027-10-31')), change(free([['2027-10-01', '2027-10-31']], ['f'])), /same dates/],
+      [has(con('f', '2027-10-01', '2027-10-31', { kind: 'pct', value: 0.5 })), change(free([], ['f'])), /no longer on this lease/],
+      [has(con('f', '2027-10-01', '2027-10-31', { superseded_at: '2026-01-01' })), change(free([], ['f'])), /no longer on this lease/],
+      [flat(), change(free([])), /Nothing would change/],
+    ]
+    for (const [s, i, why] of cases) expect(problem(s, i)).toMatch(why)
+    // CAM relief at the same time is a different thing, and bills alongside it.
+    expect(bill(has(con('f', '2027-10-01', '2027-10-31', { charge_type: 'cam_estimate' })), october, '2027-10')).toEqual({})
   })
 })
 

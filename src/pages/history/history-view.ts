@@ -14,7 +14,7 @@ export type RecordChange = {
 
 export const KIND: Record<string, string> = {
   properties: 'Property', units: 'Unit', tenants: 'Tenant', leases: 'Lease',
-  lease_rent_schedule: 'Rent step', lease_recurring_charges: 'Recurring charge', admin_users: 'Team role',
+  lease_rent_schedule: 'Rent step', lease_recurring_charges: 'Recurring charge', lease_concessions: 'Concession', admin_users: 'Team role',
 }
 export const ACTION: Record<RecordChange['action'], string> = { insert: 'Added', update: 'Changed', delete: 'Deleted' }
 

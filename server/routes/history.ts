@@ -7,7 +7,7 @@ import { switchedOn } from '../lib/admin-env'
 
 type Env = { SUPABASE_URL: string; SUPABASE_SERVICE_ROLE_KEY: string; ADMIN_ROLES_ENFORCED?: string }
 
-export const HISTORY_TABLES = ['properties', 'units', 'tenants', 'leases', 'lease_rent_schedule', 'lease_recurring_charges', 'admin_users'] as const
+export const HISTORY_TABLES = ['properties', 'units', 'tenants', 'leases', 'lease_rent_schedule', 'lease_recurring_charges', 'lease_concessions', 'admin_users'] as const
 
 export const historyRouter = new Hono<{ Bindings: Env }>()
 
@@ -16,7 +16,7 @@ const whole = (v: string | undefined, fallback: number, max: number) => {
   return Number.isInteger(n) && n >= 0 ? Math.min(n, max) : fallback
 }
 
-/** ?record_id= also returns the units of a property and the rent steps and recurring charges of a lease. */
+/** ?record_id= also returns the units of a property and the rent steps, recurring charges and concessions of a lease. */
 historyRouter.get('/', async (c) => {
   const record = c.req.query('record_id')
   const table = c.req.query('table')

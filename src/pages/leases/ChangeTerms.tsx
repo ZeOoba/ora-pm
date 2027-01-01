@@ -9,12 +9,14 @@ import { Field } from '../../components/form/Field'
 import { Checkbox, DateInput, NumberInput, Select } from '../../components/form/inputs'
 import { formatCurrency, formatDate } from '../../lib/format'
 import { isOpenEnd } from '../../../server/lib/open-end'
-import { buildChangeBody, emptyChangeForm, monthSpans, type ChangeBody, type ChangeForm, type ChangeLease } from './change-terms-helpers'
+import { activeConcessions, buildChangeBody, emptyChangeForm, freeRentOnFile, monthSpans, type ChangeBody, type ChangeForm, type ChangeLease } from './change-terms-helpers'
 import { monthLabel } from './extend-lease-helpers'
 
 export interface ChangePreviewData {
   end_date: string
   rent: { effective_start: string; effective_end: string; base_rent_monthly: number }[]
+  free_rent: { period_start: string; period_end: string }[]
+  waived: number
   upcoming: { period: string; before: number | null; after: number | null }[]
   billed: { period: string; billed: number; now: number }[]
   open_month: { period: string; total: number } | null
@@ -59,6 +61,14 @@ export function ChangeReview({ preview }: { preview: ChangePreviewData }) {
           </dl>
         </section>
       )}
+      {preview.free_rent.length > 0 && (
+        <section>
+          <h3 className="mb-1 font-medium">Free base rent</h3>
+          <ul>{preview.free_rent.map((p) => <li key={p.period_start}>{formatDate(p.period_start)} – {formatDate(p.period_end)}</li>)}</ul>
+          {preview.waived > 0 && <p className="mt-1">The periods you are adding waive <strong>{formatCurrency(preview.waived)}</strong> of rent in total.</p>}
+          <p className="mt-1 text-muted-foreground">CAM and other monthly charges still bill.</p>
+        </section>
+      )}
       <p>The lease ends: <strong>{endLabel(preview.end_date)}</strong>.</p>
       {preview.open_month && (
         <p>{monthLabel(preview.open_month.period)} may still bill {formatCurrency(preview.open_month.total)} automatically in the next few days. Don&apos;t post it by hand before the 4th.</p>
@@ -88,7 +98,9 @@ export function ChangeTerms({ lease }: { lease: ChangeLease }) {
   const today = () => new Intl.DateTimeFormat('en-CA', { timeZone: 'America/New_York' }).format(new Date())
   const [open, setOpen] = useState(false)
   const [form, setForm] = useState<ChangeForm>(() => emptyChangeForm(lease, today()))
-  const [version, setVersion] = useState(lease.version)
+  // What the form opened with. A background refresh of the page must not make a stale form look current.
+  const opened = () => ({ version: lease.version, concession_ids: activeConcessions(lease).map((c) => c.id), onFile: freeRentOnFile(lease) })
+  const [seen, setSeen] = useState(opened)
   const [error, setError] = useState<string | null>(null)
   // The body that was reviewed is the body that is saved.
   const [reviewed, setReviewed] = useState<{ body: ChangeBody; preview: ChangePreviewData & { review_id: string } } | null>(null)
@@ -110,7 +122,7 @@ export function ChangeTerms({ lease }: { lease: ChangeLease }) {
   })
   function start() {
     setForm(emptyChangeForm(lease, today()))
-    setVersion(lease.version)
+    setSeen(opened())
     setReviewed(null)
     setError(null)
     review.reset()
@@ -121,11 +133,12 @@ export function ChangeTerms({ lease }: { lease: ChangeLease }) {
   const setStep = (i: number, patch: Partial<ChangeForm['steps'][number]>) => setForm((f) => ({ ...f, steps: f.steps.map((s, n) => (n === i ? { ...s, ...patch } : s)) }))
   function submit(e: React.FormEvent) {
     e.preventDefault()
-    const out = buildChangeBody(version, form)
+    const out = buildChangeBody(seen, form)
     if ('error' in out) { setError(out.error); return }
     setError(null)
     review.mutate(out.body)
   }
+  const setFree = (i: number, patch: Partial<ChangeForm['freePeriods'][number]>) => setForm((f) => ({ ...f, freePeriods: f.freePeriods.map((p, n) => (n === i ? { ...p, ...patch } : p)) }))
   const problem = reviewed ? save.error?.message : error ?? review.error?.message
 
   return (
@@ -172,6 +185,30 @@ export function ChangeTerms({ lease }: { lease: ChangeLease }) {
                   <div className="mb-4 grid grid-cols-1 gap-x-3 border-l-2 sm:grid-cols-2 border-border pl-3">
                     <Field label="New CAM starts" htmlFor="change-cam-start"><DateInput id="change-cam-start" value={form.camStart} onChange={(e) => set({ camStart: e.target.value })} /></Field>
                     <Field label="CAM per month" htmlFor="change-cam-amount"><NumberInput id="change-cam-amount" min="0" step="0.01" value={form.camAmount} onChange={(e) => set({ camAmount: e.target.value })} /></Field>
+                  </div>
+                )}
+                <Checkbox id="change-free" label="Free rent" checked={form.free} onChange={(e) => set({ free: e.target.checked })} />
+                {form.free && (
+                  <div className="mb-4 border-l-2 border-border pl-3">
+                    {seen.onFile.map((c) => (
+                      <Checkbox key={c.id} id={`change-free-remove-${c.id}`} label={`Remove ${formatDate(c.period_start)} – ${formatDate(c.period_end)}`} checked={form.freeRemove.includes(c.id)}
+                        onChange={(e) => set({ freeRemove: e.target.checked ? [...form.freeRemove, c.id] : form.freeRemove.filter((x) => x !== c.id) })} />
+                    ))}
+                    {form.freePeriods.map((p, i) => (
+                      <div key={i} className="grid grid-cols-1 gap-x-3 sm:grid-cols-2">
+                        <Field label="First free day" htmlFor={`change-free-from-${i}`}>
+                          <DateInput id={`change-free-from-${i}`} value={p.from} onChange={(e) => setFree(i, { from: e.target.value })} />
+                        </Field>
+                        <Field label="Last free day" htmlFor={`change-free-to-${i}`}>
+                          <DateInput id={`change-free-to-${i}`} value={p.to} onChange={(e) => setFree(i, { to: e.target.value })} />
+                        </Field>
+                        {i > 0 && (
+                          <Button type="button" variant="ghost" className="-mt-3 mb-2 justify-self-start sm:col-span-2" onClick={() => set({ freePeriods: form.freePeriods.filter((_, n) => n !== i) })}>Remove this period</Button>
+                        )}
+                      </div>
+                    ))}
+                    <Button type="button" variant="ghost" onClick={() => set({ freePeriods: [...form.freePeriods, { from: '', to: '' }] })}>+ Add another period</Button>
+                    <p className="mt-1 text-sm text-muted-foreground">Only base rent is free. CAM and other monthly charges still bill. If the lease takes free rent away from a tenant in default, check that before the month bills: this app doesn&apos;t.</p>
                   </div>
                 )}
                 <Checkbox id="change-end" label="End the lease early" checked={form.end} onChange={(e) => set({ end: e.target.checked })} />
