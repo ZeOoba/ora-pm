@@ -29,7 +29,10 @@ const BILLS = 8
 export const RECENT_PAYMENT = `INSERT INTO payments (lease_id, payment_date, amount, method, check_number)
   SELECT lease_id, CURRENT_DATE - 1, 1, 'check', 'recent' FROM ar_ledger ORDER BY balance DESC, lease_id LIMIT 1`
 
-export async function seedOwner(pg: PGlite, size: Size, today = new Date()): Promise<Seeded> {
+/** Today in Eastern time, as billing reads it: late on the last day of a month, UTC is already in the next one. */
+export const easternToday = () => new Intl.DateTimeFormat('en-CA', { timeZone: 'America/New_York' }).format(new Date())
+
+export async function seedOwner(pg: PGlite, size: Size, today = new Date(`${easternToday()}T12:00:00Z`)): Promise<Seeded> {
   const { companies: E, properties: P, tenants: T, years } = size
   const n = years * 12
   const first = (back: number) => new Date(Date.UTC(today.getUTCFullYear(), today.getUTCMonth() - back, 1)).toISOString().slice(0, 10)

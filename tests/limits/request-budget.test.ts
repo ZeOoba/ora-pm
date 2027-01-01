@@ -8,7 +8,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { startPgliteSupabase, TEST_ADMIN, type PgliteSupabase } from '../fixtures/pglite-supabase'
 import { createApp, type Env } from '../../server/index'
 import { localToken } from '../../demo/adapter/supabase'
-import { DOUBLE, OWNER, seedOwner } from './seed'
+import { DOUBLE, easternToday, OWNER, seedOwner } from './seed'
 import { scenarios, type Call, type Scenario } from './scenarios'
 
 export const FREE_PLAN_CALLS = 50
@@ -35,7 +35,7 @@ beforeAll(async () => {
   sb = await startPgliteSupabase()
   const size = double ? DOUBLE : OWNER
   const seeded = await seedOwner(sb.pg, size)
-  list = await scenarios(sb, seeded, size, new Date().toISOString().slice(0, 10))
+  list = await scenarios(sb, seeded, size, easternToday())
   local = globalThis.fetch
   globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
     const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url
