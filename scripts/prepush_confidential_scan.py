@@ -99,8 +99,9 @@ the roster check allows every push unscanned. It runs whether or not a deal is a
 the same new commit objects, file contents, paths, ref names and tags. It differs from the
 roster check in four ways:
   * an entry with a letter matches like an `always` term (case, separators, URL-encoding,
-    split markup). An entry without one (a number) matches literally in the raw text views,
-    next to commas and %20 / \\u00a0 / \\x20 style escapes too, but never inside a longer run
+    split markup), and a multi-word one also across commas, quotes, tags and comment markers
+    (# // * <!-- >), so an address split into fields or wrapped in a comment is caught. An entry without one
+    (a number) matches literally in the raw text views, next to commas and %20 / \\u00a0 / \\x20 style escapes too, but never inside a longer run
     of digits, a decimal (0.<n>, <n>.75) or a run of 32+ hex digits with a letter (a hash).
     In a name (path, ref, zip / tar member, gzip header) and in a commit or tag object a dot
     is a separator, not a decimal point, so `Loan <n>.2026` is caught there;
@@ -112,7 +113,8 @@ roster check in four ways:
     both sides edited a file that still holds a value (the merge makes a new version of it);
   * a file that cannot be fully decoded (a PDF, a corrupt archive) does not block: its raw
     bytes and readable members are checked and a note names it. With an active deal the
-    roster check still blocks it.
+    roster check still blocks it. One over the size or member cap always blocks: what lies
+    past it was never read.
 An ABSENT file skips this check with a note. One that exists but is unreadable, malformed,
 empty, or has an entry with fewer than 4 letters / digits BLOCKS, as does a ~/.ora-private
 that cannot be searched (access denied, not a folder, a dangling link). No environment variable
@@ -144,6 +146,9 @@ exposure denylist still runs. An active deal with context terms and no always te
 
 Residual (not covered):
   * denylist values inside PDF text streams or undecodable archives while no deal is active,
+    denylist words split by other punctuation (brackets, `=`, `:`, `%`, bullets), by words
+    between them or by an escape written as text (`\\n`, `\\u002c`, doubly encoded entities),
+    or glued together around a comma (`12AlderWay, Springfield`),
     and denylist numbers split by markup, digit grouping or escapes of their own digits;
   * a denylist number next to `.<digit>` inside file CONTENT (`see Loan <n>.2026.pdf`): it
     reads as a decimal there;
@@ -240,10 +245,21 @@ GIT_BASE = ["git", "--no-replace-objects", "-c", "core.quotepath=off",
 
 SEP_RE = re.compile(r"[\s_.\- ­‐-―]+")
 TAG_RE = re.compile(r"<[^<>]{0,4000}>")
+# Field separators, quotes and comment markers (# // * <!-- >), for the denylist only.
+SPLIT_RE = re.compile(r"[\s,;|\"'`\u2018-\u201f\u2039\u203a\u00ab\u00bb#*/<>!\\]+")
+
+# Tags that end a word; any other tag can sit inside one (`Al<b>der</b> Way<br>Springfield`).
+BREAK_TAG_RE = re.compile(
+    r"</?(?:\w{1,20}:)?(?:br|p|div|td|th|tr|li|tab|cr|h[1-6])\b[^<>]{0,4000}>", re.I)
 
 
 class Unscannable(Exception):
     pass
+
+
+class OverCap(Unscannable):
+    """Content past the size or member cap: never read, so it blocks even where content
+    that cannot be decoded does not."""
 
 
 def _git_env():
@@ -305,7 +321,7 @@ def _url_views(cands, plus_terms):
     return out
 
 
-def _scan_window(text, terms, found, plus_terms, tight=()):
+def _scan_window(text, terms, found, plus_terms, tight=(), split=()):
     cands = [text]
     if "&" in text:
         cands.append(html.unescape(text))
@@ -324,6 +340,15 @@ def _scan_window(text, terms, found, plus_terms, tight=()):
             if t in n or (" " in t and len(_squash(t)) >= MIN_SQUASHED_LEN
                           and _squash(t) in n):
                 found.add(i)
+        if split:
+            # Tags read as spaces too (`Way<br>Springfield` is two words, not one), and then
+            # only the ones that end a word.
+            views = [n]
+            if "<" in c:
+                views += [TAG_RE.sub(" ", c), TAG_RE.sub("", BREAK_TAG_RE.sub(" ", c))]
+            for v in views:
+                v = normalize(SPLIT_RE.sub(" ", v))
+                found.update(i for i, t in split if i not in found and t in v)
     # Anchors (`tight` indices) are also looked for in the guard's tight form of the raw and
     # entity-decoded text, as find_hit() does: `anchor<WORD JOINER>q7` and an anchor with a
     # stray combining mark are present. Only anchors: always / context terms are not.
@@ -338,10 +363,11 @@ def _scan_window(text, terms, found, plus_terms, tight=()):
                     found.add(i)
 
 
-def scan_text(text, terms, tight=()):
+def scan_text(text, terms, tight=(), split=()):
     """Sorted indices of (already-normalized) terms present in text -- never the terms.
     Raw presence only: Roster.blocking() decides which of them block. `tight`: indices
-    (anchors) also matched against the guard's tight form of the text.
+    (anchors) also matched against the guard's tight form of the text. `split`: (index, term)
+    pairs also matched with SPLIT_RE characters read as spaces.
 
     Large texts are scanned in overlapping windows: NFKC on one multi-MB string is
     super-linear (REFUTE round 2, N2: 16 s for 4 MB). The overlap (OVERLAP_FACTOR = 16x the
@@ -354,7 +380,7 @@ def scan_text(text, terms, tight=()):
     found = set()
     plus_terms = any("+" in t for t in terms)
     if len(text) <= WINDOW:
-        _scan_window(text, terms, found, plus_terms, tight)
+        _scan_window(text, terms, found, plus_terms, tight, split)
         return sorted(found)
     overlap = max(MIN_OVERLAP, OVERLAP_FACTOR * max((len(t) for t in terms), default=0))
     # A very long term (16x its length >= WINDOW, i.e. ~16K characters) would make the step
@@ -363,7 +389,7 @@ def scan_text(text, terms, tight=()):
     window = max(WINDOW, 2 * overlap)
     step = window - overlap
     for start in range(0, len(text), step):
-        _scan_window(text[start:start + window], terms, found, plus_terms, tight)
+        _scan_window(text[start:start + window], terms, found, plus_terms, tight, split)
         if len(found) == len(terms) or start + window >= len(text):
             break
     return sorted(found)
@@ -468,6 +494,8 @@ class Denylist:
             else:
                 numbers.setdefault(s.strip(), i)
         self.words, self.word_idx = list(words), list(words.values())
+        forms = [(i, normalize(SPLIT_RE.sub(" ", w)).strip()) for i, w in enumerate(self.words)]
+        self.split = tuple((i, f) for i, f in forms if " " in f)
         self.numbers = numbers
         # Not inside a longer number; a zero-cents tail is the same figure. A comma is NOT a
         # boundary failure (unlike exposure_leak_check): `1,<n>,250` is a CSV field.
@@ -478,7 +506,8 @@ class Denylist:
         self.name_number_re = re.compile(_NUMBER_START % "" + any_number + "(?![0-9])")
 
     def _scan(self, text, number_re):
-        found = {self.word_idx[i] for i in scan_text(text, self.words)} if self.words else set()
+        found = ({self.word_idx[i] for i in scan_text(text, self.words, split=self.split)}
+                 if self.words else set())
         if self.numbers:
             found.update(self.numbers[m.group(1)]
                          for m in number_re.finditer(_LONG_HEX_RE.sub(" ", text)))
@@ -953,8 +982,8 @@ def expand(data, budget, depth=0, skipped=None):
     name of every archive member (MemberName).
     RAISES Unscannable on anything that cannot be fully and reliably read. `budget` is a
     one-item list of decompressed bytes still allowed for the top-level blob.
-    With a `skipped` list nothing is raised: the reason is appended to it and whatever could
-    be read is returned."""
+    With a `skipped` list only OverCap is raised: any other reason is appended to it and
+    whatever could be read is returned."""
     import bz2
     import gzip
     import io
@@ -970,8 +999,8 @@ def expand(data, budget, depth=0, skipped=None):
     def take(n):
         budget[0] -= n
         if budget[0] < 0:
-            raise Unscannable("decompressed size over the %d MB per-file cap"
-                              % (MAX_DECOMPRESSED_BYTES // (1024 * 1024)))
+            raise OverCap("decompressed size over the %d MB per-file cap"
+                          % (MAX_DECOMPRESSED_BYTES // (1024 * 1024)))
 
     out = text_views(data)
     kind = sniff(data)
@@ -987,10 +1016,10 @@ def expand(data, budget, depth=0, skipped=None):
 
     def member(read):
         """Expand one archive member. Tolerant mode: a bad member does not hide the rest."""
-        if budget[0] < 0:  # tolerant mode only: the cap was already hit
-            raise Unscannable("decompressed size over the per-file cap")
         try:
             return expand(read(), budget, depth + 1, skipped)
+        except OverCap:
+            raise
         except Exception as e:
             if skipped is None:
                 raise
@@ -1014,7 +1043,7 @@ def expand(data, budget, depth=0, skipped=None):
             with tarfile.open(fileobj=io.BytesIO(data), mode="r:") as tf:
                 members = tf.getmembers()
                 if len(members) > MAX_MEMBERS:
-                    raise Unscannable("too many tar members")
+                    raise OverCap("too many tar members")
                 for m in members:
                     out += [MemberName(m.name), MemberName(m.linkname)]
                     if not m.isfile():
@@ -1030,7 +1059,7 @@ def expand(data, budget, depth=0, skipped=None):
             with zipfile.ZipFile(io.BytesIO(data)) as zf:
                 infos = zf.infolist()
                 if len(infos) > MAX_MEMBERS:
-                    raise Unscannable("too many zip members")
+                    raise OverCap("too many zip members")
                 for info in infos:
                     out.append(MemberName(info.filename))
                     if info.is_dir():
@@ -1042,6 +1071,8 @@ def expand(data, budget, depth=0, skipped=None):
                         take(len(mdata))
                         return mdata
                     out += member(read_zip)
+    except OverCap:
+        raise
     except Exception as e:  # corrupt stream, encrypted member, unsupported method, ...
         reason = str(e) if isinstance(e, Unscannable) else type(e).__name__
         if skipped is None:

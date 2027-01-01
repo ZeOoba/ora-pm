@@ -776,6 +776,51 @@ class ExposureDenylist(unittest.TestCase):
                 self.assertIn("exposure-denylist", err)
                 self.undo()
 
+    def test_address_split_by_commas_quotes_or_comment_lines_is_blocked(self):
+        words = DENY_ADDR.split(" ")
+        cases = [sep.join(words) for sep in (", ", ",", '","', "; ", " | ", "\n# ", "\n// ", "\n * ",
+                                             "\r\n    #   ", "%2C%20", "&#44; ")]
+        for i, text in enumerate(cases):
+            with self.subTest(i=i):
+                self.sb.commit("notes.py", "# at %s today\n" % text)
+                self.assertBlocked(*self.sb.push())
+                self.undo()
+
+    def test_address_split_by_tags_or_curly_quotes_is_found(self):
+        deny = scan.Denylist(["12 Alder Way Springfield VA"])
+        for text in ("12 Alder Way<br>Springfield, VA", "12 Alder Way<br>Springfield VA",
+                     "<td>12 Alder Way</td><td>Springfield, VA</td>",
+                     "&lt;b&gt;12 Alder Way&lt;/b&gt;&lt;i&gt;Springfield, VA",
+                     "<w:p><w:t>12 Alder Way</w:t></w:p><w:p><w:t>Springfield, VA</w:t></w:p>",
+                     "12 Al<b>der</b> Way Springfield VA", "12 Al<b>der</b> Way<br>Springfield VA",
+                     "<w:p><w:r><w:t>12 Al</w:t></w:r><w:r><w:t>der Way</w:t></w:r></w:p>"
+                     "<w:p><w:r><w:t>Springfield, VA</w:t></w:r></w:p>",
+                     "\u201e12 Alder Way\u201c Springfield VA",
+                     "12 \u201cAlder Way\u201d Springfield VA", "12 Alder Way&rdquo; Springfield VA"):
+            with self.subTest(text=text):
+                self.assertEqual(deny.scan(text), [0])
+
+    def test_entry_that_holds_a_comma_matches_without_it(self):
+        deny = scan.Denylist(["12 Alder Way, Unit 9"])
+        self.assertEqual(deny.scan("12 Alder Way Unit 9"), [0])
+        self.assertEqual(deny.scan("12 Alder Way, Unit 9"), [0])
+        self.assertEqual(deny.scan("12 Alder Way and Unit 9"), [])
+
+    def test_archive_over_a_cap_is_blocked_with_no_active_deal(self):
+        big = _zip(a__txt="y" * 5000, b__txt=DENY_ADDR)
+        import bz2
+        import gzip
+        import lzma
+        size, count = {"MAX_DECOMPRESSED_BYTES": 1000}, {"MAX_MEMBERS": 1}
+        cases = [(size, big), (count, big), (size, _zip(a__zip=big)), (count, _zip(a__zip=big))]
+        cases += [(size, c.compress(b"y" * 5000)) for c in (gzip, bz2, lzma)]
+        for i, (caps, big) in enumerate(cases):
+            with self.subTest(i=i), mock.patch.multiple(scan, **caps):
+                deny = scan.Denylist([DENY_ADDR])
+                with mock.patch.object(scan, "iter_objects", return_value=[("s", "blob", big)]):
+                    _hits, bad, _ = scan.scan_blob_entries([(None, "a.zip", "s")], deny)
+                self.assertEqual(len(bad), 1)
+
     def test_number_is_blocked(self):
         for text in ("loan %s.", "loan #%s", "LN%s", "bal %s.00", '{"n": %s}',
                      "1,%s,250", "First Bank,%s,2026-01-01", "[1,%s,2]", "q=loan%%20%s",
@@ -1074,11 +1119,10 @@ class ExposureDenylist(unittest.TestCase):
         n = "7" + "12345678" * 4
         self.assertEqual(scan.Denylist([n]).scan("acct %s." % n), [0])
         blob = _zip(a__bz2=bz2.compress(b"x" * 5000), b__txt="y" * 5000)
-        skipped, budget = [], [1000]
         with mock.patch.object(zipfile.ZipFile, "open", autospec=True,
                                side_effect=zipfile.ZipFile.open) as opened:
-            scan.expand(blob, budget, skipped=skipped)
-        self.assertTrue(skipped)
+            with self.assertRaises(scan.OverCap):
+                scan.expand(blob, [1000], skipped=[])
         self.assertEqual([c.args[1].filename for c in opened.call_args_list], ["a.bz2"],
                          "a member was read after the cap was hit")
 
